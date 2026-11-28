@@ -135,6 +135,117 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
         self.assertEqual(row['reason'],'HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
         self.assertGreater(row['line'],0);self.assertNotIn('private-package',stderr.getvalue())
 
+    def native_diagnostic_functions(self):
+        source = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
+        body = source.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+        names = {'native_process_metrics', 'diagnose_kernel_command'}
+        functions = [item for item in ast.parse(body).body if isinstance(item, ast.FunctionDef) and item.name in names]
+        self.assertEqual({item.name for item in functions}, names)
+        return functions
+
+    def test_native_process_counter_reader_is_bounded_and_checks_the_same_unreaped_pid(self):
+        function = next(item for item in self.native_diagnostic_functions() if item.name == 'native_process_metrics')
+        def stat_row(pid=987, start=42):
+            fields = ['Z'] + ['0'] * 19
+            fields[11], fields[12], fields[19] = '2', '3', str(start)
+            return str(pid) + ' (apk) ' + ' '.join(fields) + '\n'
+        good_io = 'rchar:44660000\nwchar:44615895\n'
+        cases = [(stat_row(), stat_row(), good_io, 100, True),
+                 ('missing separator', stat_row(), good_io, 100, False),
+                 (stat_row() + 'x' * 4097, stat_row(), good_io, 100, False),
+                 (stat_row(), stat_row(pid=988), good_io, 100, False),
+                 (stat_row(), stat_row(start=43), good_io, 100, False),
+                 (stat_row(), stat_row(), 'wchar:17\n', 100, False),
+                 (stat_row(), stat_row(), 'rchar:-1\nwchar:17\n', 100, False),
+                 (stat_row(), stat_row(), 'rchar:17\nwchar:' + str(2**40 + 1) + '\n', 100, False),
+                 (stat_row(), stat_row(), good_io + 'x' * 8193, 100, False),
+                 (stat_row(), stat_row(), good_io, 0, False)]
+        for before, after, io_text, frequency, success in cases:
+            with self.subTest(success=success, frequency=frequency, beforeLength=len(before), ioLength=len(io_text)):
+                remaining = [before, after]
+                class ProcFixture:
+                    def __init__(self, path): self.path = str(path)
+                    def __truediv__(self, part): return ProcFixture(self.path + '/' + str(part))
+                    def open(self):
+                        if self.path == '/proc/987/stat': return io.StringIO(remaining.pop(0))
+                        if self.path == '/proc/987/io': return io.StringIO(io_text)
+                        raise FileNotFoundError()
+                namespace = {'Path': ProcFixture, 'os': types.SimpleNamespace(sysconf=lambda _: frequency)}
+                exec(compile(ast.Module(body=[function], type_ignores=[]), '<native-counter-fixture>', 'exec'), namespace)
+                result = namespace['native_process_metrics'](987)
+                self.assertEqual(result, {'processCpuMs': 50, 'processReadChars': 44_660_000,
+                    'processWriteChars': 44_615_895} if success else {'processMetricsUnavailable': True})
+                self.assertNotIn('apk', json.dumps(result))
+                self.assertEqual(namespace['native_process_metrics'](True), {'processMetricsUnavailable': True})
+
+    def test_native_command_observation_keeps_arguments_limits_results_and_original_cleanup(self):
+        function = next(item for item in self.native_diagnostic_functions() if item.name == 'diagnose_kernel_command')
+        for status in (0, -9):
+            with self.subTest(status=status):
+                flags, calls, ticks = {'reaped': False, 'metrics': 0}, [], [100.0, 110.0]
+                body, error = b'PRIVATE_PACKAGE_STREAM\n', b'PRIVATE_ERROR_STREAM\n'
+                streams = {11: body, 12: error}
+                value, args = {'expiresAt': 2_059_000}, ['/sbin/apk', '--cache-dir', '/private/DO_NOT_EMIT', 'fetch', 'linux-virt']
+                def original_wait(*positional, **keywords):
+                    self.assertEqual(keywords, {'timeout': 2})
+                    flags['reaped'] = True
+                    return status
+                process = types.SimpleNamespace(pid=987, wait=original_wait)
+                original_popen = lambda *positional, **keywords: process
+                fake_module = types.SimpleNamespace(subprocess=types.SimpleNamespace(Popen=original_popen), digest=module.digest)
+                def original_command(actual, **keywords):
+                    calls.append((actual, keywords))
+                    current = fake_module.subprocess.Popen(actual,
+                        stdout=types.SimpleNamespace(fileno=lambda: 11), stderr=types.SimpleNamespace(fileno=lambda: 12))
+                    current.wait(timeout=2)
+                    if status: raise ValueError('HARDENING_KERNEL_STEP_TIMEOUT')
+                    return b'original-result'
+                def metrics(pid):
+                    self.assertEqual(pid, 987); self.assertFalse(flags['reaped'])
+                    flags['metrics'] += 1
+                    return {'processCpuMs': 8500, 'processReadChars': 44_660_000, 'processWriteChars': 44_615_895}
+                namespace = {'module': fake_module, 'original_command': original_command,
+                    'original_popen': original_popen, 'native_process_metrics': metrics, 'Path': Path,
+                    'time': types.SimpleNamespace(monotonic=lambda: ticks.pop(0), time=lambda: 2000.0),
+                    'os': types.SimpleNamespace(fstat=lambda fd: types.SimpleNamespace(st_size=len(streams[fd])),
+                                               pread=lambda fd, size, offset: streams[fd][offset:offset + size]),
+                    'base64': base64, 'sys': sys, 'json': json}
+                exec(compile(ast.Module(body=[function], type_ignores=[]), '<native-command-fixture>', 'exec'), namespace)
+                output = io.StringIO()
+                with contextlib.redirect_stderr(output):
+                    if status:
+                        with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_STEP_TIMEOUT$'):
+                            namespace['diagnose_kernel_command'](args, timeout=10, value=value, stdout_only=True)
+                    else:
+                        self.assertEqual(namespace['diagnose_kernel_command'](args, timeout=10, value=value, stdout_only=True),
+                                         b'original-result')
+                self.assertEqual(calls, [(args, {'timeout': 10, 'value': value, 'stdout_only': True})])
+                self.assertIs(calls[0][0], args); self.assertIs(calls[0][1]['value'], value)
+                self.assertIs(fake_module.subprocess.Popen, original_popen)
+                self.assertEqual(flags, {'reaped': True, 'metrics': 1})
+                diagnostic = process.kernel_test_diagnostic
+                self.assertEqual([diagnostic[key] for key in ('budgetMs', 'durationMs', 'requestRemainingMs')],
+                                 [10000, 10000, 59000])
+                self.assertEqual(diagnostic['processWriteChars'], 44_615_895)
+                self.assertEqual(base64.b64decode(diagnostic['stdoutBase64']), body)
+                public = self.lab.native_diagnostic_summary(diagnostic)
+                self.assertEqual(public['budgetMs'], 10000); self.assertEqual(public['durationMs'], 10000)
+                self.assertNotIn('PRIVATE', json.dumps(public)); self.assertNotIn('DO_NOT_EMIT', json.dumps(public))
+
+    def test_public_native_timing_and_io_facts_reject_unchecked_numbers_and_mark_unavailable(self):
+        original = {**self.diagnostic(b''), 'budgetMs': 10000, 'durationMs': 10123, 'requestRemainingMs': 59000,
+                    'processCpuMs': 8000, 'processReadChars': 44_660_000, 'processWriteChars': 44_615_895}
+        public = self.lab.native_diagnostic_summary(original)
+        for key in ('budgetMs', 'durationMs', 'requestRemainingMs', 'processCpuMs', 'processReadChars', 'processWriteChars'):
+            self.assertEqual(public[key], original[key])
+            for value in (True, -1, float('nan'), 'PRIVATE', 2**40 + 1):
+                self.assertIsNone(self.lab.native_diagnostic_summary({**original, key: value}))
+        for changes in [{'budgetMs': 900001}, {'durationMs': 900001}, {'requestRemainingMs': 60001},
+                        {'processMetricsUnavailable': 'PRIVATE'}, {'processMetricsUnavailable': False}]:
+            self.assertIsNone(self.lab.native_diagnostic_summary({**original, **changes}))
+        self.assertIs(self.lab.native_diagnostic_summary({**self.diagnostic(b''), 'processMetricsUnavailable': True})[
+                      'processMetricsUnavailable'], True)
+
 
 def base_request():
     return {'action': 'inspect', 'nodeId': str(uuid.uuid4()), 'requestId': str(uuid.uuid4()), 'identityHash': 'a' * 64,

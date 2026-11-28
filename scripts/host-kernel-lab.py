@@ -79,6 +79,17 @@ def native_diagnostic_summary(diagnostic):
             summary[key] = value
     if diagnostic.get('diagnosticUnavailable') is True:
         summary['diagnosticUnavailable'] = True
+    for key, limit in [('budgetMs', 900000), ('durationMs', 900000), ('requestRemainingMs', 60000),
+                       ('processCpuMs', 2**40), ('processReadChars', 2**40), ('processWriteChars', 2**40)]:
+        if key in diagnostic:
+            number = diagnostic[key]
+            if type(number) is not int or not 0 <= number <= limit:
+                return None
+            summary[key] = number
+    if 'processMetricsUnavailable' in diagnostic:
+        if diagnostic['processMetricsUnavailable'] is not True:
+            return None
+        summary['processMetricsUnavailable'] = True
     arguments = diagnostic.get('arguments', [])
     if not isinstance(arguments, list) or len(arguments) > 24 or any(not isinstance(arg, str) for arg in arguments):
         return None
