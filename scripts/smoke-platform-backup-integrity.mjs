@@ -106,6 +106,51 @@ async function withRestoreProcessIsolation(database, major, action) {
   }
 }
 
+async function verifyPg18ProducedArchive(source, directory) {
+  const folder = await mkdtemp(join(directory, 'producer18-'))
+  const dump = join(folder, 'database18.dump'), schema = join(folder, 'schema18.sql')
+  const runtime = db.postgresConnection()
+  const uid = Number((await exec('/usr/bin/id', ['-u', 'incudal'])).stdout.trim())
+  const gid = Number((await exec('/usr/bin/id', ['-g', 'incudal'])).stdout.trim())
+  assert.ok(uid > 0 && gid > 0)
+  const environment = { PATH: '/usr/bin:/bin', LC_ALL: 'C', PGHOST: runtime.url.hostname,
+    PGPORT: runtime.url.port || '5432', PGDATABASE: source, PGUSER: runtime.user,
+    PGPASSWORD: decodeURIComponent(runtime.url.password), PGCONNECT_TIMEOUT: '15' }
+  let captured
+  // The background fixture writer has stopped. Both real PG18 dumps use the
+  // same held export snapshot; capture the unchanged fixture with the product
+  // inventory and verify that complete report against the PG18 archive.
+  await db.pgRecoveryTransaction(async query => {
+    const [{ snapshot }] = await query('SELECT pg_export_snapshot() AS snapshot')
+    assert.match(snapshot, /^[0-9A-F]{8}-[0-9A-F]{8}-[1-9][0-9]*$/)
+    const native = async (args, path) => {
+      const { stdout } = await exec('/usr/lib/postgresql/18/bin/pg_dump', args, {
+        uid, gid, env: environment, encoding: 'buffer', timeout: 60000, maxBuffer: 16 * 1024 * 1024
+      })
+      await writeFile(path, stdout, { flag: 'wx', mode: 0o600 })
+    }
+    await native(['--format=custom', '--create', '--large-objects', `--snapshot=${snapshot}`], dump)
+    await native(['--schema-only', '--no-owner', '--no-privileges', '--no-tablespaces', `--snapshot=${snapshot}`], schema)
+    captured = await db.captureDatabaseBackup(join(folder, 'native-server.dump'), folder, source)
+  }, source)
+  const report = { ...captured.report, schemaSha256: db.publicSchemaFingerprint(await readFile(schema, 'utf8')) }
+  // This comparison also checks that the product inventory and the exported
+  // PG18 snapshot contain the same rows, counters, schema and large objects.
+  await db.verifyRestoredDatabase(source, report, await mkdtemp(join(folder, 'source-check-')), 'source18', dump)
+  await db.verifyDatabaseBackup(dump, report, await mkdtemp(join(folder, 'archive-check-')), randomUUID(), true)
+  const readable = await db.exportReadableDatabase(dump, report, await mkdtemp(join(folder, 'readable-')))
+  const sql = readable.find(item => item.name === 'database.sql')
+  assert.ok(sql)
+  const restored = `incudal_restore_${randomUUID().replaceAll('-', '')}`
+  await db.createBackupRestoreDatabase(restored)
+  try {
+    await withRestoreProcessIsolation(restored, captured.metadata.postgresMajor,
+      () => db.restoreDatabaseSql(sql.path, restored))
+    await db.verifyRestoredDatabase(restored, report, await mkdtemp(join(folder, 'sql-check-')), 'sql18', dump)
+  } finally { await db.localDatabaseAdmin(`DROP DATABASE ${db.quoteIdentifier(restored)} WITH (FORCE);`) }
+  console.log(`PASS: PG${captured.metadata.postgresMajor} server / PG18 producer restores native archive and readable SQL with complete source integrity and protected client credentials.`)
+}
+
 const originalUrl = process.env.DATABASE_URL
 const connection = db.postgresConnection()
 const suffix = randomUUID().replace(/-/g, '')
@@ -179,6 +224,7 @@ try {
   } finally { await db.localDatabaseAdmin(`DROP DATABASE ${q(sqlDatabase)} WITH (FORCE);`) }
   console.log('PASS: every table has readable SQL derived from the same archive; full SQL restores into an isolated database with matching integrity.')
   console.log('PASS: full shared-snapshot backup restores despite concurrent fixture writes; schema, every table, duplicate rows, numeric/Unicode/binary values, partitions, materialized view, large objects and authorization archive verified.')
+  await verifyPg18ProducedArchive(source, directory)
   {
     const archive = await import(process.env.INTEGRITY_ARCHIVE_MODULE || '/opt/incudal/server/dist/services/platform-backup-archive.js')
     const report = join(directory, 'database-integrity.json'), env = join(directory, 'runtime.env')

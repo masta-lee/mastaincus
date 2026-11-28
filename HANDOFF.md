@@ -9,10 +9,10 @@
 | 唯一维护仓库 | [masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，公开；main 与工作分支分批同步 |
 | 原正式版 | [v1.8.14](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.14)；原 tar、签名、校验及 tag 保持 |
 | 原配套 Agent | [v1.0.16](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.16) |
-| 安全候选源码 CI | 9289b823 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46164803993) 30 项通过；本次后续客户端准备源码另验 |
-| 最近完整成功预览 | 9289b823 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46164806093) 17 项必需任务通过，含两次首装、10 个原 worker 升级／回滚。正式发布步骤按预期跳过 |
+| 最近已核源码 CI | b607c83b 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46173891689) 成功；本批新增缓存与诊断另验 |
+| 最近完整成功预览 | b607c83b 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46173894080) 17 项必需任务通过，含两次首装、10 个原 worker 升级／回滚。正式发布步骤按预期跳过；该批实际双包独审仍待 |
 | 最近独立核过的测试包 | v1.8.14-test.9289b82。两包各有 321 份源码逐字节匹配，原发行/组件签名、权限、链接、完整 gzip 和 tar 尾块均通过；AMD64 SHA97b70559…、ARM64 d28844be… |
-| 最新已保存产品修复 | 6bb3f40d 按本机 dpkg 时间定位已安装版本，并校验历史索引的同源重定向、签名及目标 SHA。该包在 [Debian 13 KVM](https://github.com/masta-lee/mastaincus/actions/runs/46148100813) 完成安装，随后原资格检查拒绝活动的 systemd-networkd，尚未执行完整事务 |
+| 最新已保存产品修复 | b607c83b 完成可信 PostgreSQL16/17/18 客户端准备；同提交双首装及旧 worker 升级／回滚通过。当前缓存、历史归档恢复测试和命令诊断为下一批 |
 | 已保存 CI 修复 | 47accbab：原 v1.8.14 两个固定资产下载最多 3 次、每次独立临时目录；原 SHA 保持。真实 Bash 故障控制、同提交 CI／完整预览通过；线上该轮首次下载成功，不冒称发生过真实重试 |
 | 当前安装精修 | 31b10f94已推送main和工作分支。installer 3cc6304b…、guard 221a4506…；完整包认证后续接、原配置／证书保持、真实身份残留写前拒绝及失败传播。Windows完整守卫自然0（877.934秒），同提交Linux双架构各69续接／25文件操作／7升级控制通过且无跳过；未正式发布或生产部署 |
 | 本批实质修复 | 库存读取 template 87f84759…；测试 8a88d4a6…，Linux 89/89、零跳过、原环境保持；已随当前31b10f94通过源码CI及完整双架构预览 |
@@ -38,6 +38,14 @@
 资金链前一批的源码、真实 PG 篡改/回调/余额/购买/续费和加密备份往返证据见[资金报告](docs/financial-audit-2026-11-22.md)。未备份的较新交易不能凭空还原，主机/应用密钥整体失陷的信任边界见[安全事件](docs/security-incident-2026-11-24.md)。
 
 ## 本轮实机进展
+
+本批内核缓存修复已完成独立复审：保留已认证 canonical APK，并按原签名 APKINDEX 的缓存定位值生成原生 APK 缓存名；两份完整 SHA、原 APK 验证、payload、索引回读和两次离线计划审核继续保留。中断复制仅续接同一完整来源的前缀，损坏 scratch 先留证据，再同源重试一次；未知文件、链接、权限、过期请求均拒绝。模板 117,734 字节。Windows 110 项中 67 项为 Linux 专用而跳过；隔离 B 的新增 14 项全部通过、零跳过，八组原系统／服务／数据库／身份保护前后一致，临时文件已清理。证据为 logs/kernel-cache-native-20261129-r1/completion-summary.json，原始证据 SHA e89c84df322e290e951f60dfe5288ca419a2e86c57cb42eacc6a1183d2db8503。完整双架构内核启动／回滚仍待，自动许可未开放。
+
+本批新增真实 PG18 producer 归档回归：固定同一原生导出快照，比较完整源库存、归档、可读 SQL 和恢复数据库，并沿真实 restoreDatabaseSql 检查 root UID/GID 及普通 incudal 无法读取迁移凭据。语法及平台备份守卫已通过；新增 Linux PG16/18 组合的实际结果待同提交完整预览，不记作原3116已恢复。
+
+Debian 查询诊断现在区分原生命令非零退出、原期限超时和共同输出超限，保留原命令、期限及进程组收口行为。完整参数及有界两流仅存一次性 guest 的 root 私有文件，公开事件仅含固定程序分类、退出、失败类别、字节数和产品行号。20 项本机控制通过，其中 4 项真实 POSIX 进程测试明确跳过；已登记总守卫与 Linux CI。E03 完整事务仍未通过。
+
+B1 R16 失败已定位到原 atomic 布局缺少两份 seal，原启动来源检查拒绝；原备份3116仍未读取。R17 只在完整逐文件、硬链接和符号链接比对原签名包后补原独立 seal，再续接原 unit／HTTP／probe；尚未执行新窗口。PG R27 仅完成 67 项本地控制，步骤6–8及22场景未执行。原失败、停锚、身份与空间门槛保留。
 
 11 月 29 日客户端依赖精修：原可信安装器增加完整 PostgreSQL16/17/18 客户端准备，三工具按版本化路径核包登记、注册 MD5、权限与真实版本；正常安装用实际服务端 SQL 版本，不再把 psql 客户端版本当服务版本。已有服务器仅补客户端，核服务器身份/启动时间保持；自定义 PGDG 配置保留，旧官方 HTTP 拼写精确迁移。原已验 installer 的新受限模式供安装/原 worker 更新钩子/普通启动共用，恢复导入函数仍保持工具写前门禁。完整 Windows 安装守卫自然 0，新增纯客户端/停止服务/CLI18与server16/不受支持server15/自定义来源/服务身份改变拒绝控制通过；分层部署、安全修复、仓库来源守卫和语法通过。新依赖的双架构真实首装/旧worker、PG16旧18 producer档的真实恢复仍待新包，不宣称已部署。
 

@@ -1,13 +1,15 @@
-"""Check the disposable controller's native network JSON contract."""
+"""Check the disposable controller's native contracts and private diagnostics."""
 
 import copy
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import textwrap
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -275,6 +277,88 @@ class FailureReasonTests(unittest.TestCase):
     def test_unknown_exception_text_is_not_exported(self):
         self.assertEqual(lab.failure_reason(ValueError('/private/DO_NOT_EMIT')), 'VALUEERROR')
         self.assertEqual(lab.failure_reason(ValueError('PUBLIC_REFUSAL')), 'PUBLIC_REFUSAL')
+
+    def test_query_failures_distinguish_native_exit_timeout_and_output_limit(self):
+        for kind, status in [('exit', 7), ('timeout', -15), ('output_limit', 0)]:
+            with self.subTest(kind=kind):
+                diagnostic = {'program': 'dpkg-query', 'exit': status, 'failureKind': kind,
+                              'stdoutBytes': 37, 'stderrBytes': 21,
+                              'arguments': ['PRIVATE_ARGUMENT'], 'stdoutPrefixBase64': 'PRIVATE_OUTPUT',
+                              'stderrPrefixBase64': 'PRIVATE_ERROR', 'environment': 'PRIVATE_ENV'}
+                error = self.product_error('''
+                    def probe():
+                        process = child
+                        raise ValueError('SYSTEM_SECURITY_PACKAGE_QUERY_FAILED')
+                ''', {'child': SimpleNamespace(native_query_diagnostic=diagnostic)})
+                reason = lab.failure_reason(error)
+                self.assertIn('_DPKG_QUERY_' + kind.upper() + '_EXIT', reason)
+                self.assertTrue(reason.endswith('_OUT37_ERR21'))
+                self.assertRegex(reason, r'^[A-Z][A-Z0-9_]{1,199}$')
+                self.assertNotIn('PRIVATE', reason)
+
+    def test_query_diagnostics_reject_unknown_names_and_unbounded_metadata(self):
+        diagnostic = {'program': 'PRIVATE_PROGRAM', 'failureKind': 'PRIVATE_KIND',
+                      'exit': True, 'stdoutBytes': 10**300, 'stderrBytes': -1}
+        error = self.product_error('''
+            def probe():
+                process = child
+                raise ValueError('SYSTEM_SECURITY_PACKAGE_QUERY_FAILED')
+        ''', {'child': SimpleNamespace(native_query_diagnostic=diagnostic)})
+        self.assertRegex(lab.failure_reason(error), r'^SYSTEM_SECURITY_PACKAGE_QUERY_FAILED_L[0-9]+$')
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'actual POSIX subprocess groups and native pread')
+class NativeQueryDiagnosticsTests(unittest.TestCase):
+    def invoke(self, source, timeout=3, preserve_whitespace=False):
+        original_command, original_popen = inventory.command, inventory.subprocess.Popen
+        try:
+            with tempfile.TemporaryDirectory(prefix='native-query-diagnostics-') as temporary:
+                directory = Path(temporary)
+                directory.chmod(0o700)
+                lab.capture_native_query_diagnostics(inventory, directory)
+                error, result = None, None
+                try:
+                    result = inventory.command([sys.executable, '-c', source], timeout,
+                                               preserve_whitespace=preserve_whitespace)
+                except ValueError as caught:
+                    error = caught
+                self.assertIs(inventory.subprocess.Popen, original_popen)
+                path = directory / 'native-query-failure.json'
+                if error is None:
+                    self.assertFalse(path.exists())
+                    return result
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                diagnostic = json.loads(path.read_bytes())
+                self.assertLessEqual(len(__import__('base64').b64decode(diagnostic['stdoutPrefixBase64'])), 8192)
+                self.assertLessEqual(len(__import__('base64').b64decode(diagnostic['stderrPrefixBase64'])), 8192)
+                self.assertNotIn(source, lab.failure_reason(error))
+                self.assertEqual(str(error), 'SYSTEM_SECURITY_PACKAGE_QUERY_FAILED')
+                return diagnostic
+        finally:
+            inventory.command = original_command
+            inventory.subprocess.Popen = original_popen
+
+    def test_success_preserves_output_contract_without_failure_evidence(self):
+        source = 'import sys; sys.stdout.write(" leading\\n"); sys.stderr.write("private diagnostic")'
+        self.assertEqual(self.invoke(source), 'leading')
+        self.assertEqual(self.invoke(source, preserve_whitespace=True), ' leading\n')
+
+    def test_native_nonzero_exit_keeps_bounded_private_streams(self):
+        diagnostic = self.invoke('import sys; sys.stdout.write("private output"); sys.stderr.write("private error"); sys.exit(7)')
+        self.assertEqual(diagnostic['failureKind'], 'exit')
+        self.assertEqual(diagnostic['exit'], 7)
+        self.assertEqual((diagnostic['stdoutBytes'], diagnostic['stderrBytes']), (14, 13))
+
+    def test_native_deadline_retains_the_original_budget_and_exit(self):
+        diagnostic = self.invoke('import time; time.sleep(10)', timeout=0.05)
+        self.assertEqual(diagnostic['failureKind'], 'timeout')
+        self.assertEqual(diagnostic['windowSeconds'], 0.05)
+        self.assertLess(diagnostic['exit'], 0)
+
+    def test_native_output_limit_is_distinct_even_if_child_exits_zero(self):
+        diagnostic = self.invoke('import sys; sys.stdout.write("x" * (2 * 1024 * 1024 + 1))')
+        self.assertEqual(diagnostic['failureKind'], 'output_limit')
+        self.assertGreater(diagnostic['stdoutBytes'] + diagnostic['stderrBytes'], 2 * 1024 * 1024)
 
 
 if __name__ == '__main__':

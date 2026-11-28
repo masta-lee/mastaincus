@@ -7,6 +7,7 @@ The kernel journal is separate from AppArmor; the root lock is shared. Native
 VM boot acceptance is a controller gate, not inferred from an install receipt.
 """
 import fcntl
+import base64
 import gzip
 import hashlib
 import http.client
@@ -1042,6 +1043,119 @@ def package_base(directory):
             '--timeout', '8']
 
 
+def kernel_cache_locator(index_paths, flavor, version, architecture):
+    # apk update authenticated these immutable indexes. C is only a cache
+    # locator; the APK signature, full file SHA and payload checks remain.
+    found = []
+    for path in index_paths:
+        before = file_proof(path, private=True, limit=16 * 1024 * 1024)
+        payload, signed, expanded = None, False, 0
+        try:
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
+                with gzip.GzipFile(fileobj=stream) as decoder, tarfile.open(
+                        fileobj=decoder, mode='r|', ignore_zeros=True) as archive:
+                    for number, member in enumerate(archive, 1):
+                        expanded += member.size
+                        if number > 64 or expanded > 16 * 1024 * 1024:
+                            fail('HARDENING_KERNEL_CACHE_UNKNOWN')
+                        name = member.name.removeprefix('./')
+                        if name.startswith('.SIGN.'):
+                            if signed or not member.isfile() or member.size > 16384:
+                                fail('HARDENING_KERNEL_CACHE_UNKNOWN')
+                            signed = True
+                        elif name == 'APKINDEX':
+                            if payload is not None or not member.isfile() or member.size > 16 * 1024 * 1024:
+                                fail('HARDENING_KERNEL_CACHE_UNKNOWN')
+                            payload = archive.extractfile(member).read().decode('utf-8')
+                        elif name != 'DESCRIPTION' or not member.isfile() or member.size > 65536:
+                            fail('HARDENING_KERNEL_CACHE_UNKNOWN')
+        except (OSError, EOFError, tarfile.TarError, UnicodeError):
+            fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+        if file_proof(path, private=True, limit=16 * 1024 * 1024) != before or not signed or payload is None:
+            fail('HARDENING_KERNEL_CACHE_CHANGED')
+        for block in payload.split('\n\n'):
+            values = {}
+            for line in block.splitlines():
+                if len(line) >= 2 and line[:2] in {'P:', 'V:', 'A:', 'C:', 'S:'}:
+                    key = line[0]
+                    if key in values:
+                        fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
+                    values[key] = line[2:]
+            if all(values.get(key) == wanted for key, wanted in
+                   [('P', flavor), ('V', version), ('A', architecture)]):
+                checksum, size = values.get('C', ''), values.get('S', '')
+                if not checksum.startswith('Q1') or not re.fullmatch(r'[1-9][0-9]{0,8}', size):
+                    fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+                try:
+                    raw = base64.b64decode(checksum[2:], validate=True)
+                except ValueError:
+                    fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+                if len(raw) != 20 or int(size) > 256 * 1024 * 1024:
+                    fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+                found.append((flavor + '-' + version + '.' + raw.hex()[:8] + '.apk', int(size)))
+    if len(found) != 1:
+        fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
+    return found[0]
+
+
+def kernel_cache_space(size, index_bytes, canonical_ready=False, replica_ready=False):
+    # Two transaction copies and one atomic-copy scratch. Shared-cache files
+    # already occupying disk are not charged again when independently valid.
+    return 64 * 1024 * 1024 + (3 + int(not canonical_ready) + int(not replica_ready)) * size + 2 * index_bytes
+
+
+def preserve_kernel_cache_file(path, value):
+    proof = file_proof(path, private=True, limit=256 * 1024 * 1024)
+    evidence = ROOT / 'kernel-cache-evidence'
+    evidence.mkdir(mode=0o700, exist_ok=True)
+    protected(evidence, directory=True, private=True)
+    target = evidence / (path.name + '-' + proof['sha256'] + '-' + str(int(time.time() * 1000)))
+    if target.exists() or target.is_symlink() or file_proof(path, private=True) != proof:
+        fail('HARDENING_KERNEL_CACHE_CHANGED')
+    current_request(value)
+    os.rename(path, target)
+    sync_directory(path.parent)
+    sync_directory(evidence)
+
+
+def kernel_cache_replica(archive, native, value):
+    wanted = file_proof(archive, private=True, limit=256 * 1024 * 1024)
+    if journal_present(native) and file_proof(native, private=True) == wanted:
+        return
+    # A killed copy must not leave a dot-file in apk's strict shared cache.
+    # Reuse only the prefix tied to this exact authenticated full source SHA.
+    directory = ROOT / ('kernel-cache-copy-' + wanted['sha256'])
+    directory.mkdir(mode=0o700, exist_ok=True)
+    protected(directory, directory=True, private=True)
+    staged = directory / native.name
+    scratch = directory / ('.kernel-copy-' + native.name)
+    if {path.name for path in directory.iterdir()} - {staged.name, scratch.name}:
+        fail('HARDENING_KERNEL_CACHE_UNKNOWN')
+    if journal_present(staged) and file_proof(staged, private=True) != wanted:
+        preserve_kernel_cache_file(staged, value)
+    try:
+        copy_checked(archive, staged, wanted)
+    except ValueError as error:
+        if str(error) != 'HARDENING_KERNEL_COPY_CHANGED' or not journal_present(scratch):
+            raise
+        # Preserve only this root-owned regular cache scratch, then retry the
+        # same signed source once. Links/owners/modes still fail file_proof.
+        preserve_kernel_cache_file(scratch, value)
+        copy_checked(archive, staged, wanted)
+    if file_proof(archive, private=True) != wanted or file_proof(staged, private=True) != wanted:
+        fail('HARDENING_KERNEL_CACHE_CHANGED')
+    if journal_present(native):
+        preserve_kernel_cache_file(native, value)
+    current_request(value)
+    os.replace(staged, native)
+    sync_directory(directory)
+    sync_directory(native.parent)
+    if file_proof(native, private=True) != wanted:
+        fail('HARDENING_KERNEL_CACHE_CHANGED')
+    directory.rmdir()
+    sync_directory(ROOT)
+
+
 def signed_policy_candidate(output, flavor, branch, architecture, installed):
     lines = output.decode().splitlines() if isinstance(output, bytes) else output.splitlines()
     if not lines or lines[0] != flavor + ' policy:' or len(lines) > 128:
@@ -1095,7 +1209,15 @@ def signed_planning_cache(value, directory, branch, flavor, expected, base):
     candidate = installation_changes(text, expected, flavor)
     if candidate != policy_candidate:
         fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
+    index_files = [path for path in shared.iterdir() if path.name.endswith(('.tar.gz', '.adb'))]
+    if not 1 <= len(index_files) <= 8:
+        fail('HARDENING_KERNEL_CACHE_UNKNOWN')
+    if any(path.name.endswith('.adb') for path in index_files):
+        fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+    native_name, package_size = kernel_cache_locator(index_files, flavor, candidate, value['architecture'])
+    index_bytes = sum(file_proof(path, private=True)['size'] for path in index_files)
     archive = shared / (flavor + '-' + candidate + '.apk')
+    native = shared / native_name
     verified = False
     if journal_present(archive):
         before = file_proof(archive, private=True, limit=256 * 1024 * 1024)
@@ -1120,6 +1242,7 @@ def signed_planning_cache(value, directory, branch, flavor, expected, base):
             kernel_payload(archive, flavor, candidate)
             verified = True
     if not verified:
+        resources(kernel_cache_space(package_size, index_bytes), 16 * 1024 * 1024)
         # APK 3's non-recursive MATCH_EXACT compares a package name, not a
         # version constraint. Fetch only this fixed kernel name: recursive
         # fetch would also pull initramfs dependencies outside our plan.
@@ -1131,10 +1254,15 @@ def signed_planning_cache(value, directory, branch, flavor, expected, base):
             fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
         command([trusted_program('apk')['path'], '--no-network', 'verify', str(archive)], timeout=8, value=value)
         kernel_payload(archive, flavor, candidate)
-    index_files = [path for path in shared.iterdir() if path.name.endswith(('.tar.gz', '.adb'))]
-    if not 1 <= len(index_files) <= 8:
-        fail('HARDENING_KERNEL_CACHE_UNKNOWN')
-    for source in [*index_files, archive]:
+    canonical = file_proof(archive, private=True, limit=256 * 1024 * 1024)
+    if canonical['size'] != package_size:
+        fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
+    replica_ready = journal_present(native) and file_proof(native, private=True) == canonical
+    resources(kernel_cache_space(package_size, index_bytes, True, replica_ready), 16 * 1024 * 1024)
+    kernel_cache_replica(archive, native, value)
+    if kernel_cache_locator(index_files, flavor, candidate, value['architecture']) != (native_name, package_size):
+        fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
+    for source in [*index_files, archive, native]:
         proof = file_proof(source, private=True)
         copy_checked(source, directory / 'cache' / source.name, proof)
     return candidate

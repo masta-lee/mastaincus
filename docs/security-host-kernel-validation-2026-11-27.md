@@ -6,6 +6,10 @@
 
 ## 修复
 
+最新缓存修复解决原 APK 离线模拟读取原生缓存名时误选不到已下载候选的问题。由已认证 APKINDEX 精确定位 flavor／version／architecture／size，缓存定位短值仅用于文件名；完整文件 SHA、APK 签名与 payload 仍各自验证。canonical 与原生缓存副本都进入事务缓存，再核原索引和两次原离线计划。受限原子 scratch 位于共享缓存之外，中断只续接相同来源前缀，损坏先私有留证据后同源重试一次。
+
+最终源码 SHA256 为 2fde203c4d3d4a04834de34754e4d6e5bd78dc1d9e1f8c7794bc0c4c86a005c1，模板117,734字节；测试 SHA256 c7c932592f8b8e80667fa0e29275b5bbb86a03b290eb0dec177677c8c2c7d0c1。Windows110项中67项Linux专用跳过；隔离B新增14项全部通过、零跳过，包含7项解析/控制与7项真实Linux文件系统控制。原服务、数据库、boot、身份、包库、防火墙和版本保持，临时目录清理确认。证据为 logs/kernel-cache-native-20261129-r1/completion-summary.json；解析器的 mock 签名不是官方签名证据。完整AMD64/ARM64激活与两类回滚仍待实测，原下载期限和生产许可不改。
+
 已认证的 Alpine LTS APK 还包含 `/boot/config-<release>`、`/boot/System.map-<release>` 与 `/usr/share/kernel/<flavor>/kernel.release`。旧解析器拒绝这些成员。新解析器只接受同一内核 flavor/release 的三条固定路径；`kernel.release` 的大小、完整 SHA256 和内容必须对应候选 release 加换行。原 APK 签名、datahash、路径、属主、权限和其它成员检查保持。
 
 新事务保存三项原 metadata 的证明或明确缺失，先私有备份，再执行原已认证 APK。中断重入分别核对原值、已登记候选值和缺失状态；安装、启动准备、回滚、再次激活和终态归档均复核。未知修改阻止写入。旧 journal 未包含该字段时保持原结构及 plan hash。

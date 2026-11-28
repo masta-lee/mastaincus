@@ -61,12 +61,85 @@ def guest_event(scope, phase, status, reason=''):
         serial.write(msg.encode())
 
 
+def capture_native_query_diagnostics(module, directory):
+    original_command, original_popen = module.command, module.subprocess.Popen
+    def checked_command(args, timeout=90, *, preserve_whitespace=False):
+        last = None
+        started = time.monotonic()
+        def launch(*positional, **keywords):
+            nonlocal last
+            process = original_popen(*positional, **keywords)
+            last = process
+            original_poll, original_wait = process.poll, process.wait
+            def capture():
+                try:
+                    output, errors = keywords['stdout'], keywords['stderr']
+                    stdout_size, stderr_size = os.fstat(output.fileno()).st_size, os.fstat(errors.fileno()).st_size
+                    out, err = os.pread(output.fileno(), min(stdout_size, 8192), 0), os.pread(errors.fileno(), min(stderr_size, 8192), 0)
+                    process.native_query_diagnostic = {
+                        'program': Path(args[0]).name, 'arguments': [str(value) for value in args[1:]],
+                        'exit': process.returncode, 'windowSeconds': timeout,
+                        'elapsedSeconds': time.monotonic() - started,
+                        'stdoutBytes': stdout_size, 'stderrBytes': stderr_size,
+                        'stdoutPrefixSha256': hashlib.sha256(out).hexdigest(),
+                        'stderrPrefixSha256': hashlib.sha256(err).hexdigest(),
+                        'stdoutPrefixBase64': base64.b64encode(out).decode(),
+                        'stderrPrefixBase64': base64.b64encode(err).decode()}
+                except (OSError, ValueError, KeyError):
+                    process.native_query_diagnostic = {'program': Path(args[0]).name, 'exit': process.returncode,
+                        'windowSeconds': timeout, 'elapsedSeconds': time.monotonic() - started, 'captureUnavailable': True}
+            def poll(*values, **options):
+                value = original_poll(*values, **options)
+                if value is not None:
+                    capture()
+                return value
+            def wait(*values, **options):
+                value = original_wait(*values, **options)
+                capture()
+                return value
+            process.poll, process.wait = poll, wait
+            return process
+        module.subprocess.Popen = launch
+        try:
+            return original_command(args, timeout=timeout, preserve_whitespace=preserve_whitespace)
+        except BaseException as error:
+            diagnostic = getattr(last, 'native_query_diagnostic', None)
+            if diagnostic is not None:
+                trace, command_frame = error.__traceback__, None
+                while trace is not None:
+                    if trace.tb_frame.f_code is original_command.__code__:
+                        command_frame = trace.tb_frame.f_locals
+                        break
+                    trace = trace.tb_next
+                output_size = diagnostic.get('stdoutBytes', 0) + diagnostic.get('stderrBytes', 0)
+                if output_size > 2 * 1024 * 1024:
+                    kind = 'output_limit'
+                elif command_frame is not None and command_frame.get('failed') is True:
+                    kind = 'timeout'
+                elif str(error) == 'SYSTEM_SECURITY_PACKAGE_CHILD_PENDING':
+                    kind = 'child_pending'
+                elif type(diagnostic.get('exit')) is int and diagnostic['exit'] != 0:
+                    kind = 'exit'
+                else:
+                    kind = 'unclassified'
+                diagnostic['failureKind'] = kind
+                # Full command arguments and bounded native prefixes are kept
+                # only in this disposable guest's root-private result file.
+                save(directory / 'native-query-failure.json', diagnostic)
+                (directory / 'native-query-failure.json').chmod(0o600)
+            raise
+        finally:
+            module.subprocess.Popen = original_popen
+    module.command = checked_command
+
+
 def failure_reason(error):
     reason = str(error)
     if not re.fullmatch(r'[A-Z][A-Z0-9_]{1,100}', reason):
         return type(error).__name__.upper()
     archive_error = reason == 'SYSTEM_SECURITY_ARCHIVE_UNREVIEWED'
-    if not archive_error and reason != 'SYSTEM_SECURITY_UNTRUSTED_PATH':
+    query_error = reason == 'SYSTEM_SECURITY_PACKAGE_QUERY_FAILED'
+    if not archive_error and not query_error and reason != 'SYSTEM_SECURITY_UNTRUSTED_PATH':
         return reason
     # Report the checked product line and fixed file attributes only. Never
     # emit the raw pathname, command, traceback, file contents or environment.
@@ -93,6 +166,27 @@ def failure_reason(error):
     if caller is not None:
         reason += '_FROM' + str(caller.tb_lineno)
     frame = rejected.tb_frame.f_locals
+    if query_error:
+        diagnostic = getattr(frame.get('process'), 'native_query_diagnostic', None)
+        if not isinstance(diagnostic, dict):
+            return reason
+        program = diagnostic.get('program')
+        programs = {'apt-get', 'apt-cache', 'dpkg-query', 'dpkg', 'gpgv', 'node', 'psql', 'pg_dump', 'pg_restore', 'gpg', 'curl', 'tar', 'localedef'}
+        if program in programs:
+            reason += '_' + program.replace('-', '_').upper()
+        kind = diagnostic.get('failureKind')
+        if kind in ('timeout', 'output_limit', 'exit', 'child_pending', 'unclassified'):
+            reason += '_' + kind.upper()
+        status = diagnostic.get('exit')
+        if type(status) is int and -255 <= status <= 255:
+            reason += '_EXIT' + ('NEG' + str(-status) if status < 0 else str(status))
+        for key, label in (('stdoutBytes', 'OUT'), ('stderrBytes', 'ERR')):
+            value = diagnostic.get(key)
+            if type(value) is int and 0 <= value < 10**12:
+                reason += '_' + label + str(value)
+        if len(reason) > 199:
+            return 'SYSTEM_SECURITY_PACKAGE_QUERY_FAILED_L' + str(rejected.tb_lineno)
+        return reason
     if archive_error:
         def detail(token):
             nonlocal reason
@@ -263,6 +357,7 @@ def runtime(root):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     need(module.AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED is False, 'AUTOMATIC_RUNTIME_GATE_CHANGED')
+    capture_native_query_diagnostics(module, GUEST)
     return module
 
 

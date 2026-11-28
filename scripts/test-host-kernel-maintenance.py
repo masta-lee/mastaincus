@@ -39,6 +39,26 @@ apparmor_module = importlib.util.module_from_spec(apparmor_spec)
 apparmor_spec.loader.exec_module(apparmor_module)
 
 
+def mock_apkindex(payload, *, signed=True, extra=()):
+    """Parser-only fixture; .SIGN is deliberately not a valid APK signature."""
+    body = io.BytesIO()
+    members = ([('.SIGN.RSA.test-only', b'unit fixture; no signature trust')] if signed else [])
+    members += [('APKINDEX', payload.encode() if isinstance(payload, str) else payload), *extra]
+    with tarfile.open(fileobj=body, mode='w', format=tarfile.USTAR_FORMAT) as archive:
+        for name, data in members:
+            entry = tarfile.TarInfo(name)
+            entry.size, entry.mode, entry.uid, entry.gid = len(data), 0o600, 0, 0
+            archive.addfile(entry, io.BytesIO(data))
+    return gzip.compress(body.getvalue(), mtime=0)
+
+
+def mock_apkindex_record(flavor='linux-virt', version='6.12.118-r0', architecture='x86_64', size=17):
+    # The prefix is a fixed captured cache-name example; the remaining bytes
+    # and record are synthetic, not an authenticated Alpine package index.
+    checksum = 'Q1' + base64.b64encode(bytes.fromhex('d09fb3a0' + '11' * 16)).decode()
+    return '\n'.join(['P:' + flavor, 'V:' + version, 'A:' + architecture, 'C:' + checksum, 'S:' + str(size)]) + '\n'
+
+
 @unittest.skipUnless(Path(__file__).with_name('host-kernel-lab.py').is_file() and
                      Path(__file__).with_name('test-host-kernel-boot-native.sh').is_file(),
                      'native test-entry diagnostics are checked from their repository sources')
@@ -355,6 +375,85 @@ WARNING: opening from cache https://dl-cdn.alpinelinux.org/alpine/v3.24/communit
 
 
 class KernelPlanTests(unittest.TestCase):
+    def kernel_index_fixture(self, body, *, suffix='.tar.gz'):
+        stack = ExitStack()
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='kernel-index-parser-'))).resolve()
+        index = root / ('APKINDEX.mock' + suffix)
+        index.write_bytes(body)
+        def proof(path, **unused):
+            path = Path(path)
+            self.assertTrue(path.is_relative_to(root))
+            data = path.read_bytes()
+            return {'sha256': module.digest(data), 'size': len(data), 'mode': 0o600, 'uid': 0, 'gid': 0}
+        stack.enter_context(patch.object(module, 'file_proof', side_effect=proof))
+        stack.enter_context(patch.object(module.os, 'O_NOFOLLOW', getattr(os, 'O_NOFOLLOW', 0), create=True))
+        return stack, index, proof
+
+    def test_signed_index_locator_uses_the_native_hash_name_and_exact_size(self):
+        for flavor in ('linux-virt', 'linux-lts'):
+            for architecture in ('x86_64', 'aarch64'):
+                with self.subTest(flavor=flavor, architecture=architecture):
+                    stack, index, _ = self.kernel_index_fixture(mock_apkindex(
+                        mock_apkindex_record(flavor, architecture=architecture, size=44_615_895)))
+                    with stack:
+                        self.assertEqual(module.kernel_cache_locator([index], flavor, '6.12.118-r0', architecture),
+                            (flavor + '-6.12.118-r0.d09fb3a0.apk', 44_615_895))
+
+    def test_kernel_index_locator_rejects_duplicate_identity_fields_and_records(self):
+        record = mock_apkindex_record()
+        for body in [record + 'P:linux-virt\n', record + 'V:6.13.1-r0\n', record + 'A:aarch64\n',
+                     record + 'C:Q1unknown\n', record + 'S:99\n', record + '\n' + record]:
+            with self.subTest(body=body):
+                stack, index, _ = self.kernel_index_fixture(mock_apkindex(body))
+                with stack, self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_PACKAGE_PLAN_CHANGED$'):
+                    module.kernel_cache_locator([index], 'linux-virt', '6.12.118-r0', 'x86_64')
+        stack, index, _ = self.kernel_index_fixture(mock_apkindex(record))
+        with stack, self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_PACKAGE_PLAN_CHANGED$'):
+            module.kernel_cache_locator([index, index], 'linux-virt', '6.12.118-r0', 'x86_64')
+
+    def test_kernel_index_locator_rejects_unknown_checksums_sizes_and_wrong_identity(self):
+        record = mock_apkindex_record()
+        checksum = next(line for line in record.splitlines() if line.startswith('C:'))
+        for delta in ['C:Q2' + checksum[4:], 'C:Q1bad!', 'C:Q1' + base64.b64encode(b'x' * 19).decode(),
+                      'C:Q1' + base64.b64encode(b'x' * 21).decode(), 'S:0', 'S:01', 'S:-1',
+                      'S:268435457', 'S:9999999999']:
+            body = record.replace(checksum if delta.startswith('C:') else 'S:17', delta)
+            with self.subTest(delta=delta):
+                stack, index, _ = self.kernel_index_fixture(mock_apkindex(body))
+                with stack, self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED$'):
+                    module.kernel_cache_locator([index], 'linux-virt', '6.12.118-r0', 'x86_64')
+        for flavor, version, architecture in [('linux-lts', '6.12.118-r0', 'x86_64'),
+                ('linux-virt', '6.12.119-r0', 'x86_64'), ('linux-virt', '6.12.118-r0', 'aarch64')]:
+            stack, index, _ = self.kernel_index_fixture(mock_apkindex(record))
+            with stack, self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_PACKAGE_PLAN_CHANGED$'):
+                module.kernel_cache_locator([index], flavor, version, architecture)
+
+    def test_kernel_index_locator_rejects_unknown_formats_members_and_source_changes(self):
+        for data, code in [(b'ADB fixture', 'HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED'),
+                (mock_apkindex(mock_apkindex_record(), extra=[('unknown', b'no')]), 'HARDENING_KERNEL_CACHE_UNKNOWN'),
+                (mock_apkindex(mock_apkindex_record(), signed=False), 'HARDENING_KERNEL_CACHE_CHANGED'),
+                (mock_apkindex(b'\xff'), 'HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')]:
+            stack, index, _ = self.kernel_index_fixture(data)
+            with stack, self.assertRaisesRegex(ValueError, '^' + code + '$'):
+                module.kernel_cache_locator([index], 'linux-virt', '6.12.118-r0', 'x86_64')
+        stack, index, proof = self.kernel_index_fixture(mock_apkindex(mock_apkindex_record()))
+        with stack, patch.object(module, 'file_proof', side_effect=[proof(index), {**proof(index), 'sha256': '0' * 64}]), \
+                self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_CACHE_CHANGED$'):
+            module.kernel_cache_locator([index], 'linux-virt', '6.12.118-r0', 'x86_64')
+
+    def test_kernel_cache_space_accounts_for_both_transaction_copies_and_atomic_scratch(self):
+        size, indexes, margin = 44_615_895, 528_746, 64 * 1024 * 1024
+        self.assertEqual(module.kernel_cache_space(size, indexes), margin + 5 * size + 2 * indexes)
+        self.assertEqual(module.kernel_cache_space(size, indexes, True, False), margin + 4 * size + 2 * indexes)
+        self.assertEqual(module.kernel_cache_space(size, indexes, True, True), margin + 3 * size + 2 * indexes)
+
+    def test_kernel_index_member_count_and_expanded_size_are_bounded(self):
+        for data in [mock_apkindex(mock_apkindex_record(), extra=[('DESCRIPTION', b'') for _ in range(63)]),
+                     mock_apkindex(mock_apkindex_record() + 'x' * (16 * 1024 * 1024))]:
+            stack, index, _ = self.kernel_index_fixture(data)
+            with stack, self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_CACHE_UNKNOWN$'):
+                module.kernel_cache_locator([index], 'linux-virt', '6.12.118-r0', 'x86_64')
+
     def test_inventory_timeout_rechecks_tool_and_retries_once_with_original_request(self):
         request = base_request()
         calls = []
@@ -540,7 +639,8 @@ class KernelPlanTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 module.signed_policy_candidate(data, 'linux-virt', '3.22', 'x86_64', '6.12.100-r0')
 
-    def signed_kernel_cache_fixture(self, flavor, *, selected=None, cached=False, unreadable=False, unsupported=False):
+    def signed_kernel_cache_fixture(self, flavor, *, selected=None, cached=False, unreadable=False, unsupported=False,
+                                    native_cached=False):
         before, expected = '6.12.100-r0', '6.12.118-r0'
         value = base_request()
         with tempfile.TemporaryDirectory(prefix='kernel-exact-download-') as name:
@@ -550,10 +650,14 @@ class KernelPlanTests(unittest.TestCase):
             shared = root / ('kernel-planning-cache-3.22-' + flavor + '-x86_64')
             shared.mkdir(mode=0o700)
             archive = shared / (flavor + '-' + expected + '.apk')
+            native = shared / (flavor + '-' + expected + '.d09fb3a0.apk')
             if cached or unreadable:
                 archive.write_bytes(b'original signed-package fixture; no native signature claim')
+            if native_cached:
+                native.write_bytes(archive.read_bytes())
             original_archive = archive.read_bytes() if archive.is_file() else None
-            calls = []
+            calls, copies, spaces = [], [], []
+            package_size = len(original_archive if original_archive is not None else b'candidate fixture')
             policy = (flavor + ' policy:\n  ' + before + ':\n    /lib/apk/db/installed\n  ' + expected +
                       ':\n    https://dl-cdn.alpinelinux.org/alpine/v3.22/main\n').encode()
             def command(args, **unused):
@@ -568,7 +672,8 @@ class KernelPlanTests(unittest.TestCase):
                     self.assertEqual(args.count('--no-scripts'), 1)
                     self.assertEqual(args.count('--no-commit-hooks'), 1)
                 if args[-1] == 'update':
-                    (shared / 'APKINDEX.abc.tar.gz').write_bytes(b'index fixture')
+                    (shared / 'APKINDEX.abc.tar.gz').write_bytes(mock_apkindex(
+                        mock_apkindex_record(flavor, size=package_size)))
                     return b''
                 if 'policy' in args:
                     return policy
@@ -594,7 +699,10 @@ class KernelPlanTests(unittest.TestCase):
                 return {'sha256': module.digest(body), 'size': len(body), 'mode': 0o600, 'uid': 0, 'gid': 0}
             def copy(source, destination, wanted):
                 self.assertEqual(proof(source), wanted)
-                self.assertTrue(Path(destination).is_relative_to(directory / 'cache'))
+                destination = Path(destination)
+                stage = root / ('kernel-cache-copy-' + proof(archive)['sha256'])
+                self.assertTrue(destination.is_relative_to(directory / 'cache') or destination == stage / native.name)
+                copies.append(destination)
                 Path(destination).write_bytes(Path(source).read_bytes())
             real_lstat = Path.lstat
             def lstat(path, *args, **kwargs):
@@ -608,8 +716,10 @@ class KernelPlanTests(unittest.TestCase):
             with ExitStack() as stack:
                 for key, replacement in [('ROOT', root), ('protected', lambda path, **unused: Path(path)),
                     ('private_cache_permissions', lambda *_: None), ('trusted_program', lambda *_: {'path': '/sbin/apk'}),
-                    ('command', command), ('file_proof', proof), ('copy_checked', copy), ('kernel_payload', payload)]:
+                    ('command', command), ('file_proof', proof), ('copy_checked', copy), ('kernel_payload', payload),
+                    ('resources', lambda *args: spaces.append(args)), ('sync_directory', lambda *_: None)]:
                     stack.enter_context(patch.object(module, key, replacement))
+                stack.enter_context(patch.object(module.os, 'O_NOFOLLOW', getattr(os, 'O_NOFOLLOW', 0), create=True))
                 stack.enter_context(patch.object(Path, 'lstat', lstat))
                 expected_error = ValueError if unreadable or selected and selected != expected or unsupported else None
                 if expected_error:
@@ -622,7 +732,16 @@ class KernelPlanTests(unittest.TestCase):
                     self.assertEqual(module.signed_planning_cache(value, directory, '3.22', flavor, {flavor: before},
                         module.package_base(directory)), expected)
                     self.assertEqual({path.name for path in (directory / 'cache').iterdir()},
-                        {'APKINDEX.abc.tar.gz', flavor + '-' + expected + '.apk'})
+                        {'APKINDEX.abc.tar.gz', archive.name, native.name})
+                    self.assertEqual(native.read_bytes(), archive.read_bytes())
+                    self.assertEqual((directory / 'cache' / native.name).read_bytes(), archive.read_bytes())
+                    self.assertEqual(len([path for path in copies if path.parent.name.startswith('kernel-cache-copy-')]),
+                                     0 if native_cached else 1)
+                    index_bytes = (shared / 'APKINDEX.abc.tar.gz').stat().st_size
+                    self.assertEqual(spaces[-1], (module.kernel_cache_space(package_size, index_bytes, True, native_cached),
+                                                 16 * 1024 * 1024))
+                    if not cached:
+                        self.assertEqual(spaces[0], (module.kernel_cache_space(package_size, index_bytes), 16 * 1024 * 1024))
             fetches = [args for args in calls if 'fetch' in args]
             self.assertEqual(len(fetches), 0 if cached or unreadable else 1)
             if original_archive is not None:
@@ -641,6 +760,9 @@ class KernelPlanTests(unittest.TestCase):
 
     def test_unreadable_original_kernel_cache_never_becomes_download_authority(self):
         self.signed_kernel_cache_fixture('linux-virt', unreadable=True)
+
+    def test_valid_native_kernel_cache_replica_is_reused_without_another_shared_copy(self):
+        self.signed_kernel_cache_fixture('linux-virt', cached=True, native_cached=True)
 
     def test_openrc_service_uses_the_installed_daemon_or_legacy_name(self):
         for names, aliases, expected in [
@@ -2471,6 +2593,145 @@ class KernelFilesystemTests(unittest.TestCase):
             rolled = module.execute({**request, 'action': 'rollback'})
             self.assertEqual(rolled['phase'], 'rolled-back')
             self.assertEqual(original.read_bytes(), b'old-module'); self.assertFalse(temporary.exists())
+
+
+@unittest.skipUnless(os.name == 'posix' and hasattr(os, 'getuid') and os.getuid() == 0,
+                     'requires isolated Linux root filesystem fixtures')
+class KernelCacheReplicaFilesystemTests(unittest.TestCase):
+    def fixture(self):
+        stack = ExitStack()
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='kernel-cache-copy-unit-', dir='/var/lib')))
+        root.chmod(0o700)
+        shared = root / 'shared'
+        shared.mkdir(mode=0o700)
+        archive = shared / 'linux-virt-6.12.118-r0.apk'
+        archive.write_bytes(b'unit payload; signature trust is tested separately by native APK')
+        archive.chmod(0o600)
+        native = shared / 'linux-virt-6.12.118-r0.d09fb3a0.apk'
+        stack.enter_context(patch.object(module, 'ROOT', root))
+        return stack, root, archive, native, base_request()
+
+    def stage(self, root, archive, native):
+        directory = root / ('kernel-cache-copy-' + module.file_proof(archive)['sha256'])
+        directory.mkdir(mode=0o700)
+        return directory, directory / native.name, directory / ('.kernel-copy-' + native.name)
+
+    def put(self, path, data, mode=0o600):
+        path.write_bytes(data)
+        path.chmod(mode)
+        return module.file_proof(path)
+
+    def test_missing_native_replica_is_atomically_published_and_valid_one_is_reused(self):
+        for present in (False, True):
+            with self.subTest(present=present):
+                stack, root, archive, native, value = self.fixture()
+                with stack:
+                    before = module.file_proof(archive, private=True)
+                    if present:
+                        self.put(native, archive.read_bytes())
+                    with patch.object(module, 'copy_checked', wraps=module.copy_checked) as copies:
+                        module.kernel_cache_replica(archive, native, value)
+                    self.assertEqual(copies.call_count, 0 if present else 1)
+                    self.assertEqual(module.file_proof(archive, private=True), before)
+                    self.assertEqual(module.file_proof(native, private=True), before)
+                    self.assertEqual({path.name for path in root.iterdir()}, {'shared'})
+
+    def test_valid_interrupted_prefix_is_completed_from_the_same_full_source(self):
+        stack, root, archive, native, value = self.fixture()
+        with stack:
+            before = module.file_proof(archive, private=True)
+            directory, _, scratch = self.stage(root, archive, native)
+            self.put(scratch, archive.read_bytes()[:13])
+            module.kernel_cache_replica(archive, native, value)
+            self.assertEqual(module.file_proof(native, private=True), before)
+            self.assertEqual(module.file_proof(archive, private=True), before)
+            self.assertFalse(directory.exists())
+            self.assertFalse((root / 'kernel-cache-evidence').exists())
+
+    def test_unknown_scratch_bytes_are_preserved_then_same_signed_source_is_retried_once(self):
+        stack, root, archive, native, value = self.fixture()
+        with stack:
+            before = module.file_proof(archive, private=True)
+            directory, _, scratch = self.stage(root, archive, native)
+            bad = b'not a prefix of the authenticated source'
+            rejected = self.put(scratch, bad)
+            with patch.object(module, 'copy_checked', wraps=module.copy_checked) as copies:
+                module.kernel_cache_replica(archive, native, value)
+            self.assertEqual(copies.call_count, 2)
+            evidence = list((root / 'kernel-cache-evidence').iterdir())
+            self.assertEqual(len(evidence), 1)
+            self.assertEqual(evidence[0].read_bytes(), bad)
+            self.assertEqual(module.file_proof(evidence[0], private=True), rejected)
+            self.assertEqual(module.file_proof(native, private=True), before)
+            self.assertEqual(module.file_proof(archive, private=True), before)
+            self.assertFalse(directory.exists())
+
+    def test_staged_and_shared_corrupt_replicas_are_preserved_before_replacing_them(self):
+        stack, root, archive, native, value = self.fixture()
+        with stack:
+            before = module.file_proof(archive, private=True)
+            directory, staged, _ = self.stage(root, archive, native)
+            proofs = [self.put(staged, b'bad private staged replica'), self.put(native, b'bad shared native replica')]
+            module.kernel_cache_replica(archive, native, value)
+            evidence = list((root / 'kernel-cache-evidence').iterdir())
+            self.assertEqual(sorted(module.file_proof(path, private=True)['sha256'] for path in evidence),
+                             sorted(proof['sha256'] for proof in proofs))
+            self.assertEqual(module.file_proof(native, private=True), before)
+            self.assertEqual(module.file_proof(archive, private=True), before)
+            self.assertFalse(directory.exists())
+
+    def test_unknown_staging_files_fail_without_deleting_or_overwriting_any_of_them(self):
+        stack, root, archive, native, value = self.fixture()
+        with stack:
+            before = module.file_proof(archive, private=True)
+            _, _, scratch = self.stage(root, archive, native)
+            unknown = scratch.parent / 'unrelated'
+            unknown_proof = self.put(unknown, b'keep this evidence')
+            prefix = self.put(scratch, archive.read_bytes()[:5])
+            with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_CACHE_UNKNOWN$'):
+                module.kernel_cache_replica(archive, native, value)
+            self.assertFalse(native.exists())
+            self.assertEqual(module.file_proof(unknown, private=True), unknown_proof)
+            self.assertEqual(module.file_proof(scratch, private=True), prefix)
+            self.assertEqual(module.file_proof(archive, private=True), before)
+
+    def test_links_and_nonprivate_scratch_do_not_become_repair_authority(self):
+        for name in ('native', 'staged', 'scratch', 'hardlink', 'mode'):
+            with self.subTest(name=name):
+                stack, root, archive, native, value = self.fixture()
+                with stack:
+                    before = module.file_proof(archive, private=True)
+                    _, staged, scratch = self.stage(root, archive, native)
+                    other = root / 'other'
+                    other_proof = self.put(other, b'keep this unrelated file')
+                    target = {'native': native, 'staged': staged, 'scratch': scratch,
+                              'hardlink': native, 'mode': scratch}[name]
+                    if name == 'hardlink':
+                        os.link(other, target)
+                    elif name == 'mode':
+                        self.put(target, archive.read_bytes()[:5], 0o640)
+                    else:
+                        os.symlink(other, target)
+                    with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_UNTRUSTED_PATH$'):
+                        module.kernel_cache_replica(archive, native, value)
+                    self.assertEqual(module.file_proof(archive, private=True), before)
+                    self.assertEqual(other.read_bytes(), b'keep this unrelated file')
+                    self.assertTrue(target.exists())
+                    if name != 'hardlink':
+                        self.assertEqual(module.file_proof(other, private=True), other_proof)
+
+    def test_expired_request_keeps_complete_staging_for_a_same_source_continuation(self):
+        stack, root, archive, native, value = self.fixture()
+        with stack:
+            before = module.file_proof(archive, private=True)
+            with self.assertRaisesRegex(ValueError, '^HARDENING_REQUEST_EXPIRED$'):
+                module.kernel_cache_replica(archive, native, {**value, 'expiresAt': 1})
+            self.assertFalse(native.exists())
+            stage = root / ('kernel-cache-copy-' + before['sha256']) / native.name
+            self.assertEqual(module.file_proof(stage, private=True), before)
+            module.kernel_cache_replica(archive, native, value)
+            self.assertEqual(module.file_proof(native, private=True), before)
+            self.assertEqual(module.file_proof(archive, private=True), before)
 
 
 if __name__ == '__main__':
