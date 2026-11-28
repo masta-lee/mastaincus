@@ -174,7 +174,7 @@ def failure_reason(error):
         if not isinstance(diagnostic, dict):
             return reason
         program = diagnostic.get('program')
-        programs = {'apt-get', 'apt-cache', 'dpkg-query', 'dpkg', 'gpgv', 'node', 'psql', 'pg_dump', 'pg_restore', 'gpg', 'curl', 'tar', 'localedef'}
+        programs = {'apt-get', 'apt-cache', 'dpkg-query', 'dpkg', 'gpgv', 'node', 'psql', 'pg_dump', 'pg_restore', 'gpg', 'curl', 'tar', 'localedef', 'systemctl'}
         if program in programs:
             reason += '_' + program.replace('-', '_').upper()
         kind = diagnostic.get('failureKind')
@@ -509,6 +509,136 @@ def observe(process, path, scope):
         time.sleep(.5)
     raise TimeoutError('NATIVE_TEST_WINDOW_EXPIRED')
 
+def wait_original_database_start(module, before, cut, identity, report=None):
+    """Observe only the original current-boot PG start, within its 20s query window."""
+    need(isinstance(before, dict) and isinstance(cut, dict) and isinstance(identity, dict),
+         'ORIGINAL_PG_INPUT_CHANGED')
+    database, original = before.get('database'), before.get('identity')
+    policy = cut.get('systemdPolicy')
+    need(isinstance(database, dict) and isinstance(original, dict) and isinstance(policy, dict)
+         and cut.get('database') == database and type(database.get('major')) is int
+         and database['major'] == 16 and database.get('unit') == 'postgresql@16-main.service'
+         and isinstance(database.get('unitHash'), str) and re.fullmatch('[a-f0-9]{64}', database['unitHash'])
+         and not database.get('sharedReadOnly')
+         and identity.get('id') == original.get('id') and identity.get('machine') == original.get('machine')
+         and isinstance(identity.get('id'), str) and re.fullmatch('[a-f0-9]{32}', identity['id'])
+         and isinstance(identity.get('machine'), str) and re.fullmatch('[a-f0-9]{64}', identity['machine'])
+         and isinstance(identity.get('boot'), str)
+         and re.fullmatch('[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', identity['boot'])
+         and isinstance(original.get('boot'), str)
+         and re.fullmatch('[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', original['boot'])
+         and policy.get('bootId') == original.get('boot') != identity['boot']
+         and (report is None or callable(report)), 'ORIGINAL_PG_PROOF_CHANGED')
+    unit = database['unit']
+    fields = ('Id', 'LoadState', 'ActiveState', 'SubState', 'Result', 'MainPID', 'InvocationID',
+              'ExecMainPID', 'ExecMainStartTimestampMonotonic', 'FragmentPath', 'DropInPaths',
+              'ExecStart', 'ExecStop', 'Job')
+    deadline, queries = time.monotonic() + 20, 0
+    bound, states = {}, []
+    original_job, job_verified = None, False
+
+    def lineage():
+        need(BOOT_ID.read_text().strip() == identity['boot'], 'ORIGINAL_PG_BOOT_CHANGED')
+        need(digest(Path('/etc/machine-id')) == identity['machine'], 'ORIGINAL_PG_MACHINE_CHANGED')
+
+    def query(args):
+        nonlocal queries
+        lineage()
+        remaining = deadline - time.monotonic()
+        need(remaining > 0, 'ORIGINAL_PG_START_NOT_READY')
+        value = module.command(args, min(20, remaining))
+        queries += 1
+        need(time.monotonic() < deadline, 'ORIGINAL_PG_START_NOT_READY')
+        lineage()
+        need(isinstance(value, str) and len(value) <= 16384, 'ORIGINAL_PG_QUERY_INVALID')
+        return value
+
+    def snapshot():
+        raw = {}
+        # --all is necessary: native systemctl emits Job= and DropInPaths= for empty properties.
+        output = query(['systemctl', 'show', unit, '--all', '--no-pager', '--property=' + ','.join(fields)])
+        for line in output.splitlines():
+            key, separator, value = line.partition('=')
+            need(separator and key in fields and key not in raw, 'ORIGINAL_PG_UNIT_INVALID')
+            raw[key] = value
+        need(set(raw) == set(fields) and raw['Id'] == unit and raw['LoadState'] == 'loaded'
+             and raw['FragmentPath'] in ('/lib/systemd/system/postgresql@.service',
+                                         '/usr/lib/systemd/system/postgresql@.service')
+             and raw['DropInPaths'] == '', 'ORIGINAL_PG_UNIT_CHANGED')
+        need(raw['Result'] == 'success' and raw['ActiveState'] != 'failed', 'ORIGINAL_PG_START_FAILED')
+        for name, arguments in (('ExecStart', '--skip-systemctl-redirect 16-main start'),
+                                ('ExecStop', '--skip-systemctl-redirect -m fast 16-main stop')):
+            need(raw[name].count('argv[]=') == 1 and raw[name].count('path=') == 1
+                 and 'path=/usr/bin/pg_ctlcluster ;' in raw[name]
+                 and 'argv[]=/usr/bin/pg_ctlcluster ' + arguments + ' ;' in raw[name],
+                 'ORIGINAL_PG_COMMAND_CHANGED')
+        need(module.protected_hash(raw['FragmentPath']) == database['unitHash'], 'ORIGINAL_PG_UNIT_CHANGED')
+        state = raw['ActiveState']
+        need(state in ('inactive', 'activating', 'active')
+             and raw['SubState'] in {'inactive': ('dead',), 'activating': ('start-pre', 'start', 'start-post'),
+                                    'active': ('running',)}[state], 'ORIGINAL_PG_STATE_CHANGED')
+        for key in ('MainPID', 'ExecMainPID', 'ExecMainStartTimestampMonotonic'):
+            need(re.fullmatch('[0-9]{1,20}', raw[key]) and int(raw[key]) <= 2**64 - 1,
+                 'ORIGINAL_PG_PROCESS_CHANGED')
+            value = int(raw[key])
+            need(key not in ('MainPID', 'ExecMainPID') or value == 0 or 2 <= value <= 2**31 - 1,
+                 'ORIGINAL_PG_PROCESS_CHANGED')
+            if key in bound:
+                need(value == bound[key], 'ORIGINAL_PG_PROCESS_CHANGED')
+            elif value:
+                bound[key] = value
+            raw[key] = value
+        invocation = raw['InvocationID']
+        need(invocation == '' or re.fullmatch('[a-f0-9]{32}', invocation), 'ORIGINAL_PG_INVOCATION_CHANGED')
+        if 'InvocationID' in bound:
+            need(invocation == bound['InvocationID'], 'ORIGINAL_PG_INVOCATION_CHANGED')
+        elif invocation and invocation != '0' * 32:
+            bound['InvocationID'] = invocation
+        need(raw['Job'] == '' or re.fullmatch('0|[1-9][0-9]{0,9}', raw['Job']), 'ORIGINAL_PG_JOB_INVALID')
+        raw['Job'] = int(raw['Job'] or '0')
+        need(raw['Job'] <= 2**32 - 1, 'ORIGINAL_PG_JOB_INVALID')
+        if not states or states[-1] != state:
+            states.append(state)
+            if report is not None:
+                report(state)
+        return raw
+
+    current = snapshot()
+    while True:
+        job = current['Job']
+        if job:
+            need(original_job is None or original_job == job, 'ORIGINAL_PG_JOB_CHANGED')
+            original_job = job
+            rows = query(['systemctl', 'list-jobs', '--no-legend', '--plain', '--full', '--no-pager', unit]).splitlines()
+            need(len(rows) <= 1, 'ORIGINAL_PG_JOB_CHANGED')
+            if rows:
+                parts = rows[0].split()
+                need(len(parts) == 4 and parts[0] == str(job) and parts[1] == unit
+                     and parts[2] == 'start' and parts[3] in ('waiting', 'running'), 'ORIGINAL_PG_JOB_CHANGED')
+                job_verified = True
+            else:
+                # An original job may finish between the two native queries. Confirm ready, without a new job.
+                current = snapshot()
+                need(current['Job'] == 0 and current['ActiveState'] == 'active', 'ORIGINAL_PG_JOB_LOST')
+                continue
+        else:
+            need(current['ActiveState'] == 'active', 'ORIGINAL_PG_JOB_LOST')
+            current = snapshot()
+            need(current['Job'] == 0 and current['ActiveState'] == 'active', 'ORIGINAL_PG_JOB_CHANGED')
+            need(current['MainPID'] > 1 and current['ExecMainPID'] == current['MainPID']
+                 and current['ExecMainStartTimestampMonotonic'] > 0 and 'InvocationID' in bound,
+                 'ORIGINAL_PG_PROCESS_CHANGED')
+            lineage()
+            return {'unit': unit, 'bootId': identity['boot'], 'states': states, 'job': original_job,
+                    'jobVerifiedWhilePresent': job_verified, 'pid': current['MainPID'],
+                    'invocationId': current['InvocationID'], 'queries': queries,
+                    'windowSeconds': 20, 'readOnly': True, 'serviceActions': 0}
+        remaining = deadline - time.monotonic()
+        need(remaining > 0, 'ORIGINAL_PG_START_NOT_READY')
+        time.sleep(min(.1, remaining))
+        current = snapshot()
+
+
 def guest():
     import importlib.util
     scope = json.loads((GUEST / 'scope.json').read_bytes())
@@ -554,6 +684,10 @@ def guest():
         module = runtime(Path(before['root']))
         phase = 'database'
         guest_event(scope, phase, 'begin')
+        readiness = wait_original_database_start(
+            module, before, cut, identity,
+            report=lambda state: guest_event(scope, phase, 'begin', 'ORIGINAL_PG_' + state.upper()))
+        save(GUEST / 'original-pg-readiness.json', readiness)
         client, retained = tx.fault(module, before, cut, identity, save)
         guest_event(scope, phase, 'pass')
         phase = 'client'

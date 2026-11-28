@@ -107,6 +107,215 @@ class NetworkProfileTests(unittest.TestCase):
                     self.check()
 
 
+class OriginalDatabaseReadinessTests(unittest.TestCase):
+    def setUp(self):
+        self.original_boot = '00000000-0000-0000-0000-000000000001'
+        self.boot = '00000000-0000-0000-0000-000000000002'
+        self.machine = 'b' * 64
+        self.identity = {'id': 'a' * 32, 'machine': self.machine, 'boot': self.boot}
+        self.before = {'identity': {**self.identity, 'boot': self.original_boot},
+                       'database': {'major': 16, 'unit': 'postgresql@16-main.service', 'unitHash': 'c' * 64}}
+        self.cut = {'database': copy.deepcopy(self.before['database']),
+                    'systemdPolicy': {'bootId': self.original_boot}}
+        self.unit = {
+            'Id': 'postgresql@16-main.service', 'LoadState': 'loaded', 'ActiveState': 'active',
+            'SubState': 'running', 'Result': 'success', 'MainPID': '42', 'ExecMainPID': '42',
+            'InvocationID': 'd' * 32, 'ExecMainStartTimestampMonotonic': '100',
+            'FragmentPath': '/usr/lib/systemd/system/postgresql@.service', 'DropInPaths': '', 'Job': '',
+            'ExecStart': '{ path=/usr/bin/pg_ctlcluster ; argv[]=/usr/bin/pg_ctlcluster --skip-systemctl-redirect 16-main start ; }',
+            'ExecStop': '{ path=/usr/bin/pg_ctlcluster ; argv[]=/usr/bin/pg_ctlcluster --skip-systemctl-redirect -m fast 16-main stop ; }',
+        }
+        self.snapshots = [dict(self.unit)]
+        self.job_outputs = None
+        self.unit_index = self.job_index = 0
+        self.clock = 0.0
+        self.command_seconds = .01
+        self.commands, self.states = [], []
+        self.command_hook = None
+        self.module = SimpleNamespace(command=Mock(side_effect=self.native),
+                                      protected_hash=Mock(return_value='c' * 64),
+                                      database_runtime_proof=Mock(side_effect=AssertionError('No SQL while waiting')))
+
+    def starting(self, job='7', **changes):
+        return {**self.unit, 'ActiveState': 'activating', 'SubState': 'start', 'Job': job, **changes}
+
+    def native(self, args, timeout):
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 20)
+        self.commands.append((list(args), timeout))
+        self.clock += self.command_seconds
+        if self.command_hook:
+            self.command_hook()
+        if args[:3] == ['systemctl', 'show', self.unit['Id']]:
+            self.assertIn('--all', args)
+            self.current = self.snapshots[min(self.unit_index, len(self.snapshots) - 1)]
+            self.unit_index += 1
+            return '\n'.join(key + '=' + value for key, value in self.current.items())
+        self.assertEqual(args, ['systemctl', 'list-jobs', '--no-legend', '--plain', '--full',
+                                '--no-pager', self.unit['Id']])
+        if self.job_outputs is not None:
+            value = self.job_outputs[min(self.job_index, len(self.job_outputs) - 1)]
+            self.job_index += 1
+            return value
+        state = 'waiting' if self.current['ActiveState'] == 'inactive' else 'running'
+        return self.current['Job'] + ' ' + self.unit['Id'] + ' start ' + state
+
+    def wait(self):
+        with patch.object(lab, 'BOOT_ID', SimpleNamespace(read_text=lambda: self.boot)), \
+                patch.object(lab, 'digest', side_effect=lambda path: self.machine), \
+                patch.object(lab.time, 'monotonic', side_effect=lambda: self.clock), \
+                patch.object(lab.time, 'sleep', side_effect=lambda seconds: setattr(self, 'clock', self.clock + seconds)):
+            return lab.wait_original_database_start(self.module, self.before, self.cut, self.identity,
+                                                    report=self.states.append)
+
+    def assert_no_actions(self):
+        self.assertTrue(all(args[:2] in (['systemctl', 'show'], ['systemctl', 'list-jobs'])
+                            for args, timeout in self.commands))
+        self.module.database_runtime_proof.assert_not_called()
+
+    def test_already_ready_native_empty_job_is_confirmed_twice_without_sql_or_actions(self):
+        ready = self.wait()
+        self.assertEqual((ready['pid'], ready['job'], ready['states']), (42, None, ['active']))
+        self.assertEqual(ready['queries'], 2)
+        self.assertEqual((ready['windowSeconds'], ready['serviceActions'], ready['readOnly']), (20, 0, True))
+        self.assert_no_actions()
+
+    def test_original_start_job_becomes_active_without_another_start(self):
+        self.snapshots = [self.starting(), dict(self.unit)]
+        ready = self.wait()
+        self.assertEqual((ready['job'], ready['jobVerifiedWhilePresent']), (7, True))
+        self.assertEqual(ready['states'], ['activating', 'active'])
+        self.assertEqual(self.states, ready['states'])
+        self.assert_no_actions()
+
+    def test_original_queued_start_can_wait_then_adopt_only_its_first_nonzero_pid(self):
+        pending = self.starting(ActiveState='inactive', SubState='dead', MainPID='0', ExecMainPID='0',
+                                ExecMainStartTimestampMonotonic='0', InvocationID='')
+        self.snapshots = [pending, self.starting(), dict(self.unit)]
+        ready = self.wait()
+        self.assertEqual(ready['states'], ['inactive', 'activating', 'active'])
+        self.assertEqual(ready['pid'], 42)
+        self.assert_no_actions()
+
+    def test_job_completion_between_native_queries_requires_ready_same_unit(self):
+        self.snapshots = [self.starting(), dict(self.unit)]
+        self.job_outputs = ['']
+        ready = self.wait()
+        self.assertEqual((ready['job'], ready['jobVerifiedWhilePresent']), (7, False))
+        self.assert_no_actions()
+
+    def test_lost_job_without_ready_unit_is_refused(self):
+        for snapshots, outputs in [([self.starting(), self.starting(job='')], None),
+                                   ([self.starting()], [''])]:
+            with self.subTest(outputs=outputs):
+                self.snapshots, self.job_outputs = snapshots, outputs
+                self.unit_index = self.job_index = 0
+                with self.assertRaisesRegex(ValueError, 'ORIGINAL_PG_JOB_LOST'):
+                    self.wait()
+                self.assert_no_actions()
+
+    def test_changed_or_unreviewed_job_never_becomes_a_new_permission(self):
+        cases = [([self.starting(), self.starting(job='8')], None),
+                 ([self.starting()], ['8 postgresql@16-main.service start running']),
+                 ([self.starting()], ['7 another.service start running']),
+                 ([self.starting()], ['7 postgresql@16-main.service restart running']),
+                 ([self.starting()], ['7 postgresql@16-main.service start failed']),
+                 ([self.starting()], ['7 postgresql@16-main.service start running\n7 postgresql@16-main.service start running'])]
+        for snapshots, output in cases:
+            with self.subTest(output=output):
+                self.snapshots, self.job_outputs = snapshots, output
+                self.unit_index = self.job_index = 0
+                with self.assertRaisesRegex(ValueError, 'ORIGINAL_PG_JOB_CHANGED'):
+                    self.wait()
+                self.assert_no_actions()
+
+    def test_failed_inactive_or_nonstarting_states_are_not_repaired_by_the_fixture(self):
+        for state, substate, result in [('failed', 'failed', 'exit-code'), ('active', 'running', 'signal'),
+                                        ('inactive', 'dead', 'success'), ('reloading', 'reload', 'success')]:
+            with self.subTest(state=state, result=result):
+                self.snapshots = [{**self.unit, 'ActiveState': state, 'SubState': substate, 'Result': result}]
+                self.unit_index = 0
+                with self.assertRaisesRegex(ValueError, 'ORIGINAL_PG_START_FAILED|ORIGINAL_PG_JOB_LOST|ORIGINAL_PG_STATE_CHANGED'):
+                    self.wait()
+                self.assert_no_actions()
+
+    def test_original_unit_definition_and_loaded_commands_must_match(self):
+        for changes in [{'Id': 'postgresql@17-main.service'}, {'LoadState': 'not-found'},
+                        {'FragmentPath': '/private/another.service'}, {'DropInPaths': '/private/override.conf'},
+                        {'ExecStart': self.unit['ExecStart'] + self.unit['ExecStart']},
+                        {'ExecStop': self.unit['ExecStop'].replace('-m fast', '-m immediate')}]:
+            with self.subTest(changes=changes):
+                self.snapshots = [self.starting(), {**self.unit, **changes}]
+                self.unit_index = 0
+                with self.assertRaisesRegex(ValueError, 'ORIGINAL_PG_UNIT_CHANGED|ORIGINAL_PG_COMMAND_CHANGED'):
+                    self.wait()
+                self.assert_no_actions()
+        self.snapshots, self.unit_index = [dict(self.unit)], 0
+        self.module.protected_hash.return_value = 'e' * 64
+        with self.assertRaisesRegex(ValueError, 'ORIGINAL_PG_UNIT_CHANGED'):
+            self.wait()
+
+    def test_pid_invocation_or_start_time_change_during_original_job_is_refused(self):
+        for changes in [{'MainPID': '43', 'ExecMainPID': '43'}, {'MainPID': '0'},
+                        {'ExecMainStartTimestampMonotonic': '101'}, {'InvocationID': 'e' * 32},
+                        {'ExecMainPID': '1'}, {'MainPID': '-42'}]:
+            with self.subTest(changes=changes):
+                self.snapshots = [self.starting(), {**self.unit, **changes}]
+                self.unit_index = 0
+                with self.assertRaisesRegex(ValueError, 'ORIGINAL_PG_PROCESS_CHANGED|ORIGINAL_PG_INVOCATION_CHANGED'):
+                    self.wait()
+                self.assert_no_actions()
+
+    def test_ready_unit_is_rechecked_for_pid_or_job_change(self):
+        for changes in [{'MainPID': '43', 'ExecMainPID': '43'}, {'Job': '8'}]:
+            with self.subTest(changes=changes):
+                self.snapshots = [dict(self.unit), {**self.unit, **changes}]
+                self.unit_index = 0
+                with self.assertRaisesRegex(ValueError, 'ORIGINAL_PG_PROCESS_CHANGED|ORIGINAL_PG_JOB_CHANGED'):
+                    self.wait()
+
+    def test_boot_or_machine_changes_abort_without_commands_on_another_identity(self):
+        for field in ('boot', 'machine'):
+            with self.subTest(field=field):
+                self.unit_index = 0
+                self.boot, self.machine = self.identity['boot'], self.identity['machine']
+                self.command_hook = lambda: setattr(self, field, 'f' * 64 if field == 'machine' else self.original_boot)
+                with self.assertRaisesRegex(ValueError, 'ORIGINAL_PG_BOOT_CHANGED|ORIGINAL_PG_MACHINE_CHANGED'):
+                    self.wait()
+                self.assert_no_actions()
+
+    def test_changed_original_proof_is_refused_before_native_queries(self):
+        original = copy.deepcopy(self.before)
+        for changes in [{'major': True}, {'major': 17}, {'unit': 'postgresql@16-other.service'},
+                        {'unitHash': 'not-a-hash'}, {'sharedReadOnly': True}]:
+            with self.subTest(changes=changes):
+                self.before = copy.deepcopy(original)
+                self.before['database'].update(changes)
+                with self.assertRaisesRegex(ValueError, 'ORIGINAL_PG_PROOF_CHANGED'):
+                    self.wait()
+                self.assertFalse(self.commands)
+
+    def test_original_twenty_second_window_is_not_reset_by_polling(self):
+        self.snapshots = [self.starting()]
+        with self.assertRaisesRegex(ValueError, 'ORIGINAL_PG_START_NOT_READY'):
+            self.wait()
+        self.assertLessEqual(self.clock, 20.01)
+        self.assertTrue(all(0 < timeout <= 20 for args, timeout in self.commands))
+        self.assert_no_actions()
+
+    def test_command_at_deadline_and_native_error_never_become_ready(self):
+        self.command_seconds = 20
+        with self.assertRaisesRegex(ValueError, 'ORIGINAL_PG_START_NOT_READY'):
+            self.wait()
+        self.command_seconds = .01
+        self.clock = 0
+        self.module.command.side_effect = ValueError('SYSTEM_SECURITY_PACKAGE_QUERY_FAILED')
+        with self.assertRaisesRegex(ValueError, 'SYSTEM_SECURITY_PACKAGE_QUERY_FAILED'):
+            self.wait()
+        self.assertEqual(self.unit_index, 1)
+        self.assert_no_actions()
+
+
 class VendorBeforeTests(unittest.TestCase):
     def setUp(self):
         self.paths = {'nodejs': '/usr/bin/node',
@@ -305,6 +514,23 @@ class FailureReasonTests(unittest.TestCase):
                 raise ValueError('SYSTEM_SECURITY_PACKAGE_QUERY_FAILED')
         ''', {'child': SimpleNamespace(native_query_diagnostic=diagnostic)})
         self.assertRegex(lab.failure_reason(error), r'^SYSTEM_SECURITY_PACKAGE_QUERY_FAILED_L[0-9]+$')
+
+    def test_systemctl_failure_exports_fixed_program_and_counts_without_raw_state_or_arguments(self):
+        diagnostic = {'program': 'systemctl', 'failureKind': 'exit', 'exit': 3,
+                      'stdoutBytes': 11, 'stderrBytes': 0,
+                      'arguments': ['is-active', 'PRIVATE_UNIT'],
+                      'stdoutPrefixBase64': __import__('base64').b64encode(b'activating\n').decode()}
+        error = self.product_error('''
+            def probe():
+                process = child
+                raise ValueError('SYSTEM_SECURITY_PACKAGE_QUERY_FAILED')
+        ''', {'child': SimpleNamespace(native_query_diagnostic=diagnostic)})
+        reason = lab.failure_reason(error)
+        self.assertIn('_SYSTEMCTL_EXIT_EXIT3_OUT11_ERR0', reason)
+        self.assertRegex(reason, r'^[A-Z][A-Z0-9_]{1,199}$')
+        self.assertNotIn('PRIVATE', reason)
+        self.assertNotIn('activating', reason)
+        self.assertNotIn(diagnostic['stdoutPrefixBase64'], reason)
 
     def test_database_and_other_checked_refusals_keep_the_exact_product_line(self):
         for code in ['SYSTEM_SECURITY_DATABASE_CLUSTER_UNREVIEWED',

@@ -9,10 +9,10 @@
 | 唯一维护仓库 | [masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，公开；main 与工作分支分批同步 |
 | 原正式版 | [v1.8.14](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.14)；原 tar、签名、校验及 tag 保持 |
 | 原配套 Agent | [v1.0.16](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.16) |
-| 最近已核源码 CI | 70d4c722 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46179020171) 30 项全部成功；前批0618ab1a的CI46177758276同样30项成功 |
-| 最近完整成功预览 | 70d4c722 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46179106501) 17 项必需任务通过，含两次首装、10 个原 worker 升级／回滚。正式发布步骤按预期跳过 |
-| 最近独立核过的测试包 | v1.8.14-test.70d4c72。各321份源码、8个ELF、原签名和反控、权限／链接及完整归档通过；AMD64 SHAdb7f6d70…、ARM64 62123474…。原b607双包也已独审，报告分别保留 |
-| 最新已保存产品修复 | 0618ab1a保存内核原生缓存名、历史PG18 producer恢复实测和私有命令诊断；70d4c722保存原生CPU／IO观察入口。新的PG整数版本与模块目录umask修复已本地／隔离核验，正合批保存 |
+| 最近已核源码 CI | 86719712 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46191269792) 30项全部成功；原70d4c722及0618ab1a的完整成功证据保留 |
+| 最近完整成功预览 | 86719712 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46191332953) 17项必需任务通过，含两次首装、10个原worker升级／回滚。正式发布步骤按预期跳过 |
+| 最近独立核过的测试包 | v1.8.14-test.8671971。各321源码、8个ELF、原签名与反控、权限／全部链接／完整归档通过；AMD64 SHA4584215a…、ARM64 e7564ca2…。原70d4及b607双包审计分别保留 |
+| 最新已保存产品修复 | 86719712已推送main和工作分支，保存PG原生整数版本兼容、模块备份／回滚目录umask修复及精确诊断。CI／完整预览／双包独审通过；Debian完整事务与双架构内核实机尚待，不代表正式发行 |
 | 已保存 CI 修复 | 47accbab：原 v1.8.14 两个固定资产下载最多 3 次、每次独立临时目录；原 SHA 保持。真实 Bash 故障控制、同提交 CI／完整预览通过；线上该轮首次下载成功，不冒称发生过真实重试 |
 | 当前安装精修 | 31b10f94已推送main和工作分支。installer 3cc6304b…、guard 221a4506…；完整包认证后续接、原配置／证书保持、真实身份残留写前拒绝及失败传播。Windows完整守卫自然0（877.934秒），同提交Linux双架构各69续接／25文件操作／7升级控制通过且无跳过；未正式发布或生产部署 |
 | 本批实质修复 | 库存读取 template 87f84759…；测试 8a88d4a6…，Linux 89/89、零跳过、原环境保持；已随当前31b10f94通过源码CI及完整双架构预览 |
@@ -38,6 +38,16 @@
 资金链前一批的源码、真实 PG 篡改/回调/余额/购买/续费和加密备份往返证据见[资金报告](docs/financial-audit-2026-11-22.md)。未备份的较新交易不能凭空还原，主机/应用密钥整体失陷的信任边界见[安全事件](docs/security-incident-2026-11-24.md)。
 
 ## 本轮实机进展
+
+接续已保存86719712e4cfc4c285a036d1903fb247be0778a6，CI30/30、预览17/17及新双包独审完成。AMD64包221417896B／SHA4584215a7da8e3aad9e2a9baf7a60c8befd2a920639bceb40a1cde0aac1dab3d，ARM64包220480786B／SHAe7564ca267aa73eb7d593fca1d83a747882ef956faa0ee1e89682abbca389b9a；completion SHAadd6506d67172ab77a91f767233e89b0c22eb0c701ef99846b4a17866f0a0157。两包库存9304966、内核b04均与Git完整字节一致，RAM缓冲区已释放，归档落盘0；新Debian事务使用此固定run／完整候选SHA。
+
+B1原R17完成repair／atomic，原a241包／环境／身份完全匹配且原task seal自然0。后续完整enrollment两组件核验自然0，但实际30.339511659秒未达到原<25秒余量，因此verifier阶段失败、3116未读。原QEMU2152及actor均正常退出0、无强制清理、端口／日志收口通过；当前停止盘8184266752B／SHA2e010e893a37a3b7489fe5de0e0b555f7028c21c8c752ccf56fc6c81d8076659。原enroll／verify-package与a241字节相同，继续定位完整核验性能，不放宽25／30秒、不改旧包或信任。
+
+PG新e7e7d756续接实际完成原6–8，三个回执完整保存，随后B第3176行新的孤立巡检失败被严格保护拒绝。该行为failed／failureCount4／EXPIRY_OBSOLETE_SUSPENSION_RETRY，整行SHA9da79d4d…，原3123前缀及全SQL投影3a2f4cfe…保持；没有排除auth表或更改B数据。原37来源／七处必要变化／78控制、五旧回执和本次失败保留，两个自有VM与launcher均完整收口，实际启动总数23／20。原1–8不重跑；新的具名9–22／原native API续接正按真实停止锚、原顺序与精确额外启动需求审查，Linux4／3／72h及产品期限保持，尚未重新启动。
+
+Debian867实机完成install／candidate／installed／reboot四阶段，之后在database阶段3567原unit is-active命令exit3／stdout11B拒绝；原字节未导出，不认定一定是activating。新入口只在tx.fault前有界观察当前已提交原PG启动，20秒总窗口、只show／list-jobs、完整unit／boot／PID／Job／Invocation保持，不改产品proof或提交服务动作。14专项及37完整控制自然0（后者4个原Linux专用跳过），原Ubuntu24.04／systemd255 B的15字段／空Job／空job-list真实只读控制自然0；没有宣称B重启或Debian257已通过。新脚本d90b0991…、守卫69a903b2…；复用已核867签名包，以本批新入口再次完成真实事务。
+
+E04同提交双架构均失败：AMD在pre-rollback命令非零；ARM的原10秒fetch自然0／7142ms，之后kernel_payload第996行目录记录拒绝。多调用器depmod／reboot调用及诊断正在源码精修；ARM实际签名包目录取证继续，许可与原期限保持。
 
 当前接续已核两批源码CI终态全成功和70d4完整双包。新PG18 producer回归在真实PG18及PG16服务器上都完整通过归档／可读SQL恢复、全库指纹和真实root客户端凭据隔离，证据为预览46179106501两首装日志的固定PASS；原3116完整平台恢复仍未完成。实际70d4两包为221,417,093B／db7f6d7085257095c2f25f23b5892f9f749b4c2d597fb3627d9c1d19e8106c30，以及220,476,105B／6212347452bfc00fb5a354e00e1dbe3d824d9406c69d6c19f88509c5e0fc4d21。独审仅RAM，两份缓冲区关闭；完整completion SHA c1cb962e90e56d2494fa7a143778d8a8f308ea85cd16cd4250bfc01aaf2d88cc。
 
@@ -120,8 +130,8 @@ Debian 历史包取证修复：5bafea47 已用原发行身份完成 [30 项源�
 
 ## 接下来的顺序
 
-1. 保存本批 PostgreSQL 恢复兼容、APK3 参数与 Debian 验收入口修复，跟进同提交源码 CI、具名完整双架构预览及实际签名包。
-2. 先核 B1 R14 的原后端就绪失败并精修入口；完成 PG22 的原计划兼容入口和真实平台服务恢复验证，以及 E03 Debian 完整事务和 E04 双架构内核四阶段。原失败、身份、预算和回执继续保留。
+1. 跟进86719712同提交源码CI、具名完整双架构预览及RAM实际签名包独审；保持已完成70d4来源的证据，不重复无变化验证。
+2. 继续唯一B1 R17原进程到完整3116恢复与正常收口；再执行已独审e7e7d756续接的PG6–22及native API。E03必须使用包含9304966库存修复的新成功签名候选；E04跟进86719712双架构四阶段。原失败、身份、预算和回执保持。
 3. 主控任务 68 与指定账户 95.00 实购回归已完成，沿用其实际证据。剩余相关验收通过后，再通过原可信 worker 更新到最终候选，复验受影响流程。
 4. 全部本轮验收完成后正式发新版；当前正式版仍为 v1.8.14。
 
