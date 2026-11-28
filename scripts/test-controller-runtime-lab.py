@@ -306,6 +306,27 @@ class FailureReasonTests(unittest.TestCase):
         ''', {'child': SimpleNamespace(native_query_diagnostic=diagnostic)})
         self.assertRegex(lab.failure_reason(error), r'^SYSTEM_SECURITY_PACKAGE_QUERY_FAILED_L[0-9]+$')
 
+    def test_database_and_other_checked_refusals_keep_the_exact_product_line(self):
+        for code in ['SYSTEM_SECURITY_DATABASE_CLUSTER_UNREVIEWED',
+                     'SYSTEM_SECURITY_DATABASE_CONFIGURATION_CHANGED']:
+            error = self.product_error('''
+                def probe():
+                    clusters = [{'password': 'PRIVATE_VALUE'}]
+                    value = {'connection': 'PRIVATE_CONNECTION'}
+                    argv = ['PRIVATE_COMMAND']
+                    raise ValueError(code)
+            ''', {'code': code})
+            self.assertRegex(lab.failure_reason(error), '^' + code + r'_L[0-9]+$')
+            self.assertNotIn('PRIVATE', lab.failure_reason(error))
+
+    def test_generic_checked_refusals_do_not_invent_a_foreign_product_location(self):
+        code = 'SYSTEM_SECURITY_DATABASE_CLUSTER_UNREVIEWED'
+        error = self.product_error('''
+            def probe():
+                raise ValueError(code)
+        ''', {'code': code}, filename='foreign-file.py')
+        self.assertEqual(lab.failure_reason(error), code)
+
 
 @unittest.skipUnless(sys.platform == 'linux', 'actual POSIX subprocess groups and native pread')
 class NativeQueryDiagnosticsTests(unittest.TestCase):

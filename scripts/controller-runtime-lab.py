@@ -139,7 +139,8 @@ def failure_reason(error):
         return type(error).__name__.upper()
     archive_error = reason == 'SYSTEM_SECURITY_ARCHIVE_UNREVIEWED'
     query_error = reason == 'SYSTEM_SECURITY_PACKAGE_QUERY_FAILED'
-    if not archive_error and not query_error and reason != 'SYSTEM_SECURITY_UNTRUSTED_PATH':
+    untrusted_error = reason == 'SYSTEM_SECURITY_UNTRUSTED_PATH'
+    if not reason.startswith('SYSTEM_SECURITY_'):
         return reason
     # Report the checked product line and fixed file attributes only. Never
     # emit the raw pathname, command, traceback, file contents or environment.
@@ -166,6 +167,8 @@ def failure_reason(error):
     if caller is not None:
         reason += '_FROM' + str(caller.tb_lineno)
     frame = rejected.tb_frame.f_locals
+    if not archive_error and not query_error and not untrusted_error:
+        return reason
     if query_error:
         diagnostic = getattr(frame.get('process'), 'native_query_diagnostic', None)
         if not isinstance(diagnostic, dict):

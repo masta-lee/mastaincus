@@ -224,6 +224,8 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
                 self.assertIs(fake_module.subprocess.Popen, original_popen)
                 self.assertEqual(flags, {'reaped': True, 'metrics': 1})
                 diagnostic = process.kernel_test_diagnostic
+                self.assertTrue(output.getvalue().startswith('E04_NATIVE_COMMAND_FAILURE ' if status else
+                                                             'E04_NATIVE_COMMAND_TRACE '))
                 self.assertEqual([diagnostic[key] for key in ('budgetMs', 'durationMs', 'requestRemainingMs')],
                                  [10000, 10000, 59000])
                 self.assertEqual(diagnostic['processWriteChars'], 44_615_895)
@@ -245,6 +247,42 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
             self.assertIsNone(self.lab.native_diagnostic_summary({**original, **changes}))
         self.assertIs(self.lab.native_diagnostic_summary({**self.diagnostic(b''), 'processMetricsUnavailable': True})[
                       'processMetricsUnavailable'], True)
+
+    def test_native_cpu_fixture_only_disables_pauth_for_arm_tcg_and_keeps_host_kvm(self):
+        self.assertEqual(self.lab.native_qemu_cpu('aarch64', 'tcg'), 'max,pauth=off')
+        for architecture in ('x86_64', 'aarch64'):
+            self.assertEqual(self.lab.native_qemu_cpu(architecture, 'kvm'), 'host')
+        for architecture, accelerator in [('x86_64', 'tcg'), ('unknown', 'kvm'), ('aarch64', 'unknown'),
+                                         (None, 'kvm'), (['aarch64'], 'tcg'), ('aarch64', True), ('aarch64', ['tcg'])]:
+            with self.subTest(architecture=architecture, accelerator=accelerator), self.assertRaises(ValueError):
+                self.lab.native_qemu_cpu(architecture, accelerator)
+
+    def test_first_and_latest_native_timing_summaries_keep_original_caps_and_private_log(self):
+        bodies = []
+        for index in range(13):
+            row = {**self.diagnostic(('PRIVATE_STREAM_' + str(index)).encode()), 'durationMs': index}
+            bodies.append(b'E04_NATIVE_COMMAND_TRACE ' + json.dumps(row).encode() + b'\n')
+        raw = b''.join(bodies)
+        with tempfile.TemporaryDirectory(prefix='native-timing-cap-') as directory:
+            path = Path(directory) / 'private.log'; path.write_bytes(raw)
+            first = self.lab.native_diagnostic_summaries(path, first=True)
+            latest = self.lab.native_diagnostic_summaries(path)
+            self.assertEqual([row['durationMs'] for row in first], list(range(12)))
+            self.assertEqual([row['durationMs'] for row in latest], list(range(1, 13)))
+            self.assertEqual(path.read_bytes(), raw)
+            self.assertNotIn('PRIVATE_STREAM', json.dumps(first + latest))
+            self.assertNotIn('stdoutBase64', json.dumps(first + latest))
+            with patch.object(self.lab.os, 'fstat', return_value=types.SimpleNamespace(st_size=32*1024**2+1)):
+                self.assertEqual(self.lab.native_diagnostic_summaries(path, first=True), [])
+            # A later oversized line still rejects the whole read, even when
+            # the first twelve valid summaries have already been collected.
+            large = raw + b'x' * (8*1024**2+1)
+            class MemoryLog(io.BytesIO):
+                def fileno(self): return 91
+            fake_path = types.SimpleNamespace(open=lambda *_: MemoryLog(large))
+            with patch.object(self.lab.os, 'fstat', return_value=types.SimpleNamespace(st_size=len(large))):
+                self.assertEqual(self.lab.native_diagnostic_summaries(fake_path, first=True), [])
+                self.assertEqual(self.lab.native_diagnostic_summaries(fake_path), [])
 
 
 def base_request():
@@ -2843,6 +2881,278 @@ class KernelCacheReplicaFilesystemTests(unittest.TestCase):
             module.kernel_cache_replica(archive, native, value)
             self.assertEqual(module.file_proof(native, private=True), before)
             self.assertEqual(module.file_proof(archive, private=True), before)
+
+
+@unittest.skipUnless(os.name == 'posix' and hasattr(os, 'getuid') and os.getuid() == 0,
+                     'requires isolated Linux root module-backup fixtures')
+class KernelModuleBackupDirectoryFilesystemTests(unittest.TestCase):
+    def fixture(self):
+        stack = ExitStack()
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='kernel-module-backup-unit-', dir='/var/lib')))
+        root.chmod(0o700)
+        source, target = root / 'source', root / 'private-backup'
+        source.mkdir(mode=0o700)
+        (source / 'kernel').mkdir(mode=0o755); (source / 'kernel').chmod(0o755)
+        (source / 'kernel/drivers').mkdir(mode=0o750); (source / 'kernel/drivers').chmod(0o750)
+        for name, body in [('kernel/original.ko', b'original root-owned module'),
+                           ('kernel/drivers/other.ko', b'original second module')]:
+            path = source / name
+            path.write_bytes(body); path.chmod(0o644)
+        manifest = module.module_manifest(source, flavor='linux-virt')
+        if not hasattr(self, '_source_stats'): self._source_stats = {}
+        self._source_stats[source] = self.source_stats(source)
+        return stack, root, source, target, manifest
+
+    def source_stats(self, source):
+        result = {}
+        for path in [source, *source.rglob('*')]:
+            info = path.lstat()
+            result[str(path.relative_to(source))] = (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+                                                     info.st_mtime_ns, info.st_ctime_ns)
+        return result
+
+    def assert_source_preserved(self, source, manifest):
+        self.assertEqual(module.module_manifest(source, flavor='linux-virt'), manifest)
+        self.assertEqual(self.source_stats(source), self._source_stats[source])
+
+    def test_new_backup_directories_preserve_original_modes_with_restrictive_umask(self):
+        stack, _, source, target, manifest = self.fixture()
+        with stack:
+            previous = os.umask(0o077)
+            try: module.copy_modules(source, target, manifest, flavor='linux-virt')
+            finally: os.umask(previous)
+            self.assertEqual(module.module_manifest(target, flavor='linux-virt'), manifest)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o700)
+            self.assert_source_preserved(source, manifest)
+
+    def test_known_umask077_partial_directories_and_original_file_prefix_resume(self):
+        stack, _, source, target, manifest = self.fixture()
+        with stack:
+            target.mkdir(mode=0o700)
+            (target / 'kernel').mkdir(mode=0o700)
+            (target / 'kernel/drivers').mkdir(mode=0o700)
+            complete = target / 'kernel/original.ko'
+            complete.write_bytes((source / 'kernel/original.ko').read_bytes()); complete.chmod(0o644)
+            complete_before = complete.stat()
+            partial = target / 'kernel/drivers/.kernel-copy-other.ko'
+            partial.write_bytes((source / 'kernel/drivers/other.ko').read_bytes()[:9]); partial.chmod(0o644)
+            previous = os.umask(0o077)
+            try: module.copy_modules(source, target, manifest, flavor='linux-virt')
+            finally: os.umask(previous)
+            self.assertEqual(module.module_manifest(target, flavor='linux-virt'), manifest)
+            self.assertEqual((complete.stat().st_ino, complete.stat().st_mtime_ns, complete.stat().st_ctime_ns),
+                             (complete_before.st_ino, complete_before.st_mtime_ns, complete_before.st_ctime_ns))
+            self.assertFalse(partial.exists())
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o700)
+            self.assert_source_preserved(source, manifest)
+
+    def test_unknown_existing_directory_mode_is_refused_without_repairing_it(self):
+        stack, _, source, target, manifest = self.fixture()
+        with stack:
+            target.mkdir(mode=0o700)
+            child = target / 'kernel'; child.mkdir(mode=0o710); child.chmod(0o710)
+            before = child.stat()
+            with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_BACKUP_CHANGED$'):
+                module.copy_modules(source, target, manifest, flavor='linux-virt')
+            after = child.stat()
+            self.assertEqual((after.st_ino, after.st_mode, after.st_mtime_ns, after.st_ctime_ns),
+                             (before.st_ino, before.st_mode, before.st_mtime_ns, before.st_ctime_ns))
+            self.assert_source_preserved(source, manifest)
+
+    def test_links_and_unknown_backup_entries_remain_preserved_and_refused(self):
+        for kind in ('directory-link', 'unknown-file'):
+            with self.subTest(kind=kind):
+                stack, root, source, target, manifest = self.fixture()
+                with stack:
+                    target.mkdir(mode=0o700)
+                    if kind == 'directory-link':
+                        other = root / 'unrelated'; other.mkdir(mode=0o700)
+                        os.symlink(other, target / 'kernel')
+                        before = other.stat()
+                        with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_UNTRUSTED_PATH$'):
+                            module.copy_modules(source, target, manifest, flavor='linux-virt')
+                        after = other.stat()
+                        self.assertEqual((after.st_ino, after.st_mode, after.st_ctime_ns),
+                                         (before.st_ino, before.st_mode, before.st_ctime_ns))
+                        self.assertEqual(os.readlink(target / 'kernel'), str(other))
+                    else:
+                        other = target / 'unknown'; other.write_bytes(b'preserve unknown bytes'); other.chmod(0o600)
+                        proof = module.file_proof(other, private=True)
+                        with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_MODULES_CHANGED$'):
+                            module.copy_modules(source, target, manifest, flavor='linux-virt')
+                        self.assertEqual(module.file_proof(other, private=True), proof)
+                    self.assert_source_preserved(source, manifest)
+
+    def test_replaced_directory_fd_is_refused_before_changing_new_inode_permissions(self):
+        stack, root, source, target, manifest = self.fixture()
+        with stack:
+            target.mkdir(mode=0o700)
+            child = target / 'kernel'; child.mkdir(mode=0o700)
+            real_open, swapped = os.open, [False]
+            def open_directory(path, flags, *args, **kwargs):
+                if Path(path) == child and flags & os.O_DIRECTORY and not swapped[0]:
+                    swapped[0] = True
+                    os.rename(child, root / 'original-private-directory')
+                    child.mkdir(mode=0o700)
+                return real_open(path, flags, *args, **kwargs)
+            with patch.object(module.os, 'open', side_effect=open_directory), \
+                    self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_BACKUP_CHANGED$'):
+                module.copy_modules(source, target, manifest, flavor='linux-virt')
+            self.assertTrue(swapped[0]); self.assertEqual(stat.S_IMODE(child.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE((root / 'original-private-directory').stat().st_mode), 0o700)
+            self.assert_source_preserved(source, manifest)
+
+    def test_complete_original_backup_is_reused_without_rechmod_or_inode_replacement(self):
+        stack, _, source, target, manifest = self.fixture()
+        with stack:
+            module.copy_modules(source, target, manifest, flavor='linux-virt')
+            paths = [target / name for name, proof in manifest.items() if proof.get('directory') is True]
+            before = {path: (path.stat().st_ino, path.stat().st_mtime_ns, path.stat().st_ctime_ns) for path in paths}
+            with patch.object(module.os, 'fchmod', wraps=os.fchmod) as chmod:
+                module.copy_modules(source, target, manifest, flavor='linux-virt')
+            self.assertEqual(chmod.call_count, 0)
+            self.assertEqual({path: (path.stat().st_ino, path.stat().st_mtime_ns, path.stat().st_ctime_ns) for path in paths}, before)
+            self.assert_source_preserved(source, manifest)
+
+    def test_nonroot_directory_owner_is_not_changed_or_accepted(self):
+        stack, _, source, target, manifest = self.fixture()
+        with stack:
+            target.mkdir(mode=0o700)
+            child = target / 'kernel'; child.mkdir(mode=0o700)
+            os.chown(child, 65534, 65534)
+            with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_UNTRUSTED_PATH$'):
+                module.copy_modules(source, target, manifest, flavor='linux-virt')
+            self.assertEqual((child.stat().st_uid, child.stat().st_gid, stat.S_IMODE(child.stat().st_mode)),
+                             (65534, 65534, 0o700))
+            self.assert_source_preserved(source, manifest)
+
+
+@unittest.skipUnless(os.name == 'posix' and hasattr(os, 'getuid') and os.getuid() == 0,
+                     'requires isolated Linux root rollback-directory fixtures')
+class KernelModuleRestoreDirectoryFilesystemTests(unittest.TestCase):
+    def fixture(self):
+        stack = ExitStack()
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='kernel-module-restore-unit-', dir='/var/lib')))
+        root.chmod(0o700)
+        run = root / 'run'; run.mkdir(mode=0o700)
+        backup = run / 'old-modules'; backup.mkdir(mode=0o700)
+        (backup / 'kernel').mkdir(mode=0o755); (backup / 'kernel').chmod(0o755)
+        (backup / 'kernel/drivers').mkdir(mode=0o750); (backup / 'kernel/drivers').chmod(0o750)
+        for name, body in [('kernel/original.ko', b'original module backup'),
+                           ('kernel/drivers/other.ko', b'original nested module backup')]:
+            path = backup / name; path.write_bytes(body); path.chmod(0o644)
+        manifest = module.module_manifest(backup, flavor='linux-virt')
+        state = {'transaction': {'baseline': {'modules': manifest}},
+                 'plan': {'flavor': 'linux-virt', 'runningRelease': '6.12.100-0-virt'}}
+        original_parent = root / 'fake-lib-modules'; original_parent.mkdir(mode=0o755)
+        original = original_parent / state['plan']['runningRelease']
+        original_path = Path
+        def mapped(value): return original_parent if str(value) == '/lib/modules' else original_path(value)
+        stack.enter_context(patch.object(module, 'Path', side_effect=mapped))
+        stack.enter_context(patch.object(module, 'run_directory', return_value=run))
+        before = KernelModuleBackupDirectoryFilesystemTests.source_stats(self, backup)
+        return stack, root, state, backup, original, manifest, before
+
+    def assert_backup_preserved(self, backup, manifest, before):
+        self.assertEqual(module.module_manifest(backup, flavor='linux-virt'), manifest)
+        self.assertEqual(KernelModuleBackupDirectoryFilesystemTests.source_stats(self, backup), before)
+
+    def test_new_original_rollback_directories_preserve_modes_under_umask077(self):
+        stack, _, state, backup, original, manifest, before = self.fixture()
+        with stack:
+            saved_state = copy.deepcopy(state)
+            previous = os.umask(0o077)
+            try: module.restore_module_tree(state)
+            finally: os.umask(previous)
+            self.assertEqual(module.module_manifest(original, flavor='linux-virt'), manifest)
+            self.assertEqual(stat.S_IMODE(original.stat().st_mode), 0o755)
+            self.assertEqual(state, saved_state)
+            self.assert_backup_preserved(backup, manifest, before)
+
+    def test_original_rollback_resumes_known077_directories_and_authenticated_file_prefix(self):
+        stack, _, state, backup, original, manifest, before = self.fixture()
+        with stack:
+            original.mkdir(mode=0o700)
+            (original / 'kernel').mkdir(mode=0o700)
+            (original / 'kernel/drivers').mkdir(mode=0o700)
+            ready = original / 'kernel/original.ko'
+            ready.write_bytes((backup / 'kernel/original.ko').read_bytes()); ready.chmod(0o644)
+            ready_before = ready.stat()
+            partial = original / 'kernel/drivers/.kernel-copy-other.ko'
+            partial.write_bytes((backup / 'kernel/drivers/other.ko').read_bytes()[:11]); partial.chmod(0o644)
+            previous = os.umask(0o077)
+            try: module.restore_module_tree(state)
+            finally: os.umask(previous)
+            self.assertEqual(module.module_manifest(original, flavor='linux-virt'), manifest)
+            self.assertEqual(stat.S_IMODE(original.stat().st_mode), 0o755)
+            self.assertEqual((ready.stat().st_ino, ready.stat().st_mtime_ns, ready.stat().st_ctime_ns),
+                             (ready_before.st_ino, ready_before.st_mtime_ns, ready_before.st_ctime_ns))
+            self.assertFalse(partial.exists())
+            self.assert_backup_preserved(backup, manifest, before)
+
+    def test_unknown_original_directory_modes_are_rejected_without_mutation(self):
+        for which in ('root', 'child'):
+            with self.subTest(which=which):
+                stack, _, state, backup, original, manifest, before = self.fixture()
+                with stack:
+                    original.mkdir(mode=0o710 if which == 'root' else 0o755)
+                    original.chmod(0o710 if which == 'root' else 0o755)
+                    if which == 'child':
+                        (original / 'kernel').mkdir(mode=0o710); (original / 'kernel').chmod(0o710)
+                    live_before = KernelModuleBackupDirectoryFilesystemTests.source_stats(self, original)
+                    with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_MODULES_CHANGED$'):
+                        module.restore_module_tree(state)
+                    self.assertEqual(KernelModuleBackupDirectoryFilesystemTests.source_stats(self, original), live_before)
+                    self.assert_backup_preserved(backup, manifest, before)
+
+    def test_unknown_original_owner_link_and_content_are_not_repaired_or_deleted(self):
+        for kind in ('owner', 'link', 'content'):
+            with self.subTest(kind=kind):
+                stack, root, state, backup, original, manifest, before = self.fixture()
+                with stack:
+                    original.mkdir(mode=0o755)
+                    if kind == 'link':
+                        other = root / 'unrelated'; other.mkdir(mode=0o700)
+                        os.symlink(other, original / 'kernel')
+                    else:
+                        (original / 'kernel').mkdir(mode=0o700)
+                        if kind == 'owner': os.chown(original / 'kernel', 65534, 65534)
+                        else:
+                            other = original / 'unknown'; other.write_bytes(b'preserve these unknown live bytes'); other.chmod(0o600)
+                    live_before = KernelModuleBackupDirectoryFilesystemTests.source_stats(self, original)
+                    code = 'HARDENING_KERNEL_MODULES_CHANGED' if kind == 'content' else 'HARDENING_KERNEL_UNTRUSTED_PATH'
+                    with self.assertRaisesRegex(ValueError, '^' + code + '$'):
+                        module.restore_module_tree(state)
+                    self.assertEqual(KernelModuleBackupDirectoryFilesystemTests.source_stats(self, original), live_before)
+                    self.assert_backup_preserved(backup, manifest, before)
+
+    def test_original_destination_fd_replacement_is_refused_before_chmod(self):
+        stack, root, state, backup, original, manifest, before = self.fixture()
+        with stack:
+            original.mkdir(mode=0o755)
+            child = original / 'kernel'; child.mkdir(mode=0o700)
+            real_open, swapped = os.open, [False]
+            def open_directory(path, flags, *args, **kwargs):
+                if Path(path) == child and flags & os.O_DIRECTORY and not swapped[0]:
+                    swapped[0] = True; os.rename(child, root / 'interrupted-original-directory'); child.mkdir(mode=0o700)
+                return real_open(path, flags, *args, **kwargs)
+            with patch.object(module.os, 'open', side_effect=open_directory), \
+                    self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_BACKUP_CHANGED$'):
+                module.restore_module_tree(state)
+            self.assertTrue(swapped[0]); self.assertEqual(stat.S_IMODE(child.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE((root / 'interrupted-original-directory').stat().st_mode), 0o700)
+            self.assert_backup_preserved(backup, manifest, before)
+
+    def test_complete_original_rollback_is_idempotent_without_rechmod(self):
+        stack, _, state, backup, original, manifest, before = self.fixture()
+        with stack:
+            module.restore_module_tree(state)
+            live_before = KernelModuleBackupDirectoryFilesystemTests.source_stats(self, original)
+            with patch.object(module.os, 'fchmod', wraps=os.fchmod) as chmod:
+                module.restore_module_tree(state)
+            self.assertEqual(chmod.call_count, 0)
+            self.assertEqual(KernelModuleBackupDirectoryFilesystemTests.source_stats(self, original), live_before)
+            self.assert_backup_preserved(backup, manifest, before)
 
 
 if __name__ == '__main__':

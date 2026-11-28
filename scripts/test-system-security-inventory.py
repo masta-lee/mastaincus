@@ -921,15 +921,51 @@ class RuntimeDatabaseClients(unittest.TestCase):
             if args[:2]==['systemctl','is-active']:return 'active'
             self.assertEqual(args[:3],['systemctl','show','postgresql@16-main.service'])
             return 'MainPID=33\nFragmentPath=/usr/lib/systemd/system/postgresql@.service\nDropInPaths=\nExecStart={ argv[]=/usr/bin/pg_ctlcluster --skip-systemctl-redirect 16-main start ; }\nExecStop={ argv[]=/usr/bin/pg_ctlcluster --skip-systemctl-redirect -m fast 16-main stop ; }'
-        with patch.object(module.pathlib,'Path',side_effect=File),patch.object(module,'protected_hash',return_value='f'*64),patch.object(module,'runtime_database_client_files',return_value=self.tools())as files,patch.object(module,'command',side_effect=run)as commands:
-            proof=module.database_runtime_proof()
-        self.assertEqual(proof['major'],16);self.assertEqual(commands.call_args_list[0].args[0],['pg_lsclusters','--json'])
-        self.assertEqual([call.args for call in files.call_args_list],[(16,('psql',)),(16,('psql',))])
-        self.assertFalse(any('19'in str(call.args)for call in files.call_args_list))
-        for invalid in [[{**rows[0],'running':True}],[{**rows[0],'port':5433}],[{**rows[0],'version':'19'}],[rows[0],{**rows[0],'cluster':'second'}],[]]:
+        for representation in ['16',16]:
+            rows[0]['version']=representation
+            with self.subTest(nativeVersion=representation),patch.object(module.pathlib,'Path',side_effect=File),patch.object(module,'protected_hash',return_value='f'*64),patch.object(module,'runtime_database_client_files',return_value=self.tools())as files,patch.object(module,'command',side_effect=run)as commands:
+                proof=module.database_runtime_proof()
+            self.assertEqual(proof['major'],16);self.assertEqual(commands.call_args_list[0].args[0],['pg_lsclusters','--json'])
+            self.assertEqual([call.args for call in files.call_args_list],[(16,('psql',)),(16,('psql',))])
+            self.assertFalse(any('19'in str(call.args)for call in files.call_args_list))
+        rows[0]['version']='16'
+        invalid_rows=[[{**rows[0],'running':True}],[{**rows[0],'port':5433}],[{**rows[0],'version':'19'}],[rows[0],{**rows[0],'cluster':'second'}],[]]
+        invalid_rows.extend([[{**rows[0],'version':value}]for value in [True,False,None,16.0,19,'016','16 ','-16',[],{}]])
+        for invalid in invalid_rows:
             with patch.object(module,'command',return_value=json.dumps(invalid))as commands,patch.object(module,'runtime_database_client_files')as files,self.assertRaisesRegex(ValueError,'CLUSTER'):
                 module.database_runtime_proof()
             self.assertEqual(commands.call_count,1);files.assert_not_called()
+
+    def test_native_cluster_versions_keep_original_canonical_boot_proofs(self):
+        import copy,json
+        rows=[{'version':16,'cluster':'main','port':'5432','running':0,'nativeMetadata':True},
+              {'version':19,'cluster':'unused','port':5433,'running':0}]
+        original=copy.deepcopy(rows)
+        expected=[{'version':'16','cluster':'main','port':5432,'running':0},
+                  {'version':'19','cluster':'unused','port':5433,'running':0}]
+        with patch.object(module,'command',return_value=json.dumps(rows))as command:
+            self.assertEqual(module.runtime_boot_database_empty_clusters({'major':16}),expected)
+            command.assert_called_once_with(['pg_lsclusters','--json'],20)
+        self.assertEqual(rows,original)
+        frozen=json.dumps(expected,sort_keys=True)
+        with patch.object(module,'command')as command:
+            self.assertEqual(module.runtime_boot_database_empty_clusters({'major':16},expected),expected)
+            command.assert_not_called()
+            self.assertEqual(json.dumps(expected,sort_keys=True),frozen)
+            uncanonical=[{**expected[0],'version':16},expected[1]]
+            with self.assertRaisesRegex(ValueError,'CLUSTER_UNREVIEWED'):
+                module.runtime_boot_database_empty_clusters({'major':16},uncanonical)
+            command.assert_not_called()
+        for version in [True,False,None,16.0,'016','16 ','-16',[],{}]:
+            with self.subTest(version=version),patch.object(module,'command',return_value=json.dumps([{**rows[0],'version':version}])),self.assertRaisesRegex(ValueError,'CLUSTER_UNREVIEWED'):
+                module.runtime_boot_database_empty_clusters({'major':16})
+        for changes in [{'running':True},{'port':True}]:
+            with patch.object(module,'command',return_value=json.dumps([{**rows[0],**changes}])),self.assertRaisesRegex(ValueError,'CLUSTER_UNREVIEWED'):
+                module.runtime_boot_database_empty_clusters({'major':16})
+        with patch.object(module,'command',return_value=json.dumps([{**rows[0],'running':1}])),self.assertRaisesRegex(ValueError,'PROCESS_CHANGED'):
+            module.runtime_boot_database_empty_clusters({'major':16})
+        with patch.object(module,'command',return_value=json.dumps([rows[0],{**rows[0],'version':'16'}])),self.assertRaisesRegex(ValueError,'CLUSTER_UNREVIEWED'):
+            module.runtime_boot_database_empty_clusters({'major':16})
 
     def test_dump_uses_the_bound_major_and_preserves_output_when_the_client_changes_during_execution(self):
         database={**self.database(),'clientTools':self.tools()};tools=self.tools();changed=self.tools(digest='b')

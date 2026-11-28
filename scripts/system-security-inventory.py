@@ -1851,6 +1851,14 @@ def runtime_boot_database_recovery_context(journal,recovery):
     original=runtime_boot_database_identity(journal,recovery,runtime_boot_database_authority(journal,recovery))
     return {'version':1,'bootId':recovery['bootId'],'token':recovery['token'],'originHash':runtime_systemd_origin_hash(journal['systemdPolicy']),'originalDumpsHash':runtime_boot_record_hash(journal['dumpEvidence']),'originalDatabaseHash':runtime_boot_record_hash(original)}
 
+def native_pg_cluster_version(value):
+    # pg_lsclusters' Perl JSON backends encode its numeric major either as a
+    # string (XS) or an integer (PP). Only native CLI data uses this decoder;
+    # persisted proofs keep their original canonical string representation.
+    if type(value)is int and 0<=value<=99:return str(value)
+    if isinstance(value,str)and re.fullmatch(r'[0-9]{1,2}',value):return value
+    raise ValueError('SYSTEM_SECURITY_DATABASE_CLUSTER_UNREVIEWED')
+
 def runtime_boot_database_empty_clusters(database,proof=None):
     native=proof is None
     rows=json.loads(command(['pg_lsclusters','--json'],20))if native else proof
@@ -1858,9 +1866,10 @@ def runtime_boot_database_empty_clusters(database,proof=None):
     if not isinstance(rows,list)or not 1<=len(rows)<=64:raise ValueError('SYSTEM_SECURITY_DATABASE_CLUSTER_UNREVIEWED')
     normalized=[]
     for row in rows:
-        if not isinstance(row,dict)or not native and set(row)!=fields or not isinstance(row.get('version'),str)or not re.fullmatch(r'[0-9]{1,2}',row['version'])or not isinstance(row.get('cluster'),str)or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',row['cluster'])or type(row.get('running'))is not int or row['running']not in [0,1]or not isinstance(row.get('port'),(str,int))or type(row['port'])is bool or not str(row['port']).isdecimal()or not 1<=int(row['port'])<=65535:raise ValueError('SYSTEM_SECURITY_DATABASE_CLUSTER_UNREVIEWED')
+        version=native_pg_cluster_version(row.get('version'))if native and isinstance(row,dict)else row.get('version')if isinstance(row,dict)else None
+        if not isinstance(row,dict)or not native and set(row)!=fields or not isinstance(version,str)or not re.fullmatch(r'[0-9]{1,2}',version)or not isinstance(row.get('cluster'),str)or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',row['cluster'])or type(row.get('running'))is not int or row['running']not in [0,1]or not isinstance(row.get('port'),(str,int))or type(row['port'])is bool or not str(row['port']).isdecimal()or not 1<=int(row['port'])<=65535:raise ValueError('SYSTEM_SECURITY_DATABASE_CLUSTER_UNREVIEWED')
         if row['running']:raise ValueError('SYSTEM_SECURITY_DATABASE_PROCESS_CHANGED')
-        normalized.append({'version':row['version'],'cluster':row['cluster'],'port':int(row['port']),'running':0})
+        normalized.append({'version':version,'cluster':row['cluster'],'port':int(row['port']),'running':0})
     if len([row for row in normalized if row['version']==str(database['major'])and row['cluster']=='main'and row['port']==5432])!=1:raise ValueError('SYSTEM_SECURITY_DATABASE_CLUSTER_UNREVIEWED')
     return sorted(normalized,key=lambda row:(row['version'],row['cluster'],row['port']))
 
@@ -3532,8 +3541,9 @@ def database_runtime_proof(shared_read_only=False,journal=None):
     if not isinstance(clusters,list)or any(not isinstance(row,dict)or type(row.get('running'))is not int or row['running']not in [0,1]for row in clusters):raise ValueError('SYSTEM_SECURITY_DATABASE_CLUSTER_UNREVIEWED')
     running=[row for row in clusters if row['running']==1]
     if len(running)>1:raise ValueError('SYSTEM_SECURITY_DATABASE_MULTIPLE_CLUSTERS')
-    if not running or running[0].get('version')not in [str(major)for major in [14,15,16,17,18]]or running[0].get('cluster')!='main'or str(running[0].get('port'))!='5432':raise ValueError('SYSTEM_SECURITY_DATABASE_CLUSTER_UNREVIEWED')
-    selected=int(running[0]['version'])
+    version=native_pg_cluster_version(running[0].get('version'))if running else None
+    if not running or version not in [str(major)for major in [14,15,16,17,18]]or running[0].get('cluster')!='main'or str(running[0].get('port'))!='5432':raise ValueError('SYSTEM_SECURITY_DATABASE_CLUSTER_UNREVIEWED')
+    selected=int(version)
     if journal is None:client=runtime_database_client_files(selected,('psql',));psql=runtime_database_client_paths(selected)['psql']
     else:psql,client=verify_runtime_database_psql(journal,selected)
     def query(sql,strict=False):

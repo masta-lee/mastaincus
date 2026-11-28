@@ -726,6 +726,39 @@ def manifest_size(manifest):
     return sum(row.get('size', 0) for row in manifest.values())
 
 
+def module_destination_directory(path, mode, allow_masked):
+    # Only an owned private backup or the verified original rollback tree.
+    # mkdir applies umask; restore its approved mode through the same FD.
+    try:
+        path.mkdir(mode=mode)
+        created = True
+    except FileExistsError:
+        created = False
+    before = protected(path, directory=True)
+    current = stat.S_IMODE(before.st_mode)
+    allowed = {mode, mode & ~0o077} if allow_masked else {mode}
+    if not created and current not in allowed:
+        fail('HARDENING_KERNEL_BACKUP_CHANGED')
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        opened = os.fstat(fd)
+        fields = lambda info: (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid, info.st_ctime_ns)
+        if fields(opened) != fields(before):
+            fail('HARDENING_KERNEL_BACKUP_CHANGED')
+        if current != mode:
+            os.fchmod(fd, mode)
+            os.fsync(fd)
+        after = os.fstat(fd)
+        actual = protected(path, directory=True)
+        if fields(actual) != fields(after) or (after.st_dev, after.st_ino, after.st_uid, after.st_gid) != \
+                (opened.st_dev, opened.st_ino, opened.st_uid, opened.st_gid) or stat.S_IMODE(after.st_mode) != mode:
+            fail('HARDENING_KERNEL_BACKUP_CHANGED')
+    finally:
+        os.close(fd)
+    if created:
+        sync_directory(path.parent)
+
+
 def copy_modules(source, target, manifest, value=None, flavor=None):
     if module_manifest(source, flavor=flavor) != manifest:
         fail('HARDENING_KERNEL_MODULES_CHANGED')
@@ -736,8 +769,7 @@ def copy_modules(source, target, manifest, value=None, flavor=None):
             current_request(value)
         destination = target / name
         if proof.get('directory') is True:
-            destination.mkdir(mode=proof['mode'], exist_ok=True)
-            protected(destination, directory=True)
+            module_destination_directory(destination, proof['mode'], allow_masked=True)
         elif proof.get('symlink') is True:
             if name != 'vmlinuz':
                 fail('HARDENING_KERNEL_UNTRUSTED_PATH')
@@ -1986,12 +2018,19 @@ def restore_module_tree(state):
     if module_manifest(backup, flavor=flavor) != manifest:
         fail('HARDENING_KERNEL_BACKUP_CHANGED')
     if original.exists() or original.is_symlink():
+        root = protected(original, directory=True)
+        if stat.S_IMODE(root.st_mode) not in {0o755, 0o700}:
+            fail('HARDENING_KERNEL_MODULES_CHANGED')
         actual = module_manifest(original, require_modules=False, flavor=flavor)
         partial = []
         for path, proof in actual.items():
             if path in manifest:
                 if proof != manifest[path]:
-                    fail('HARDENING_KERNEL_MODULES_CHANGED')
+                    expected = manifest[path]
+                    if not (set(proof) == set(expected) == {'directory', 'mode'} and
+                            proof.get('directory') is True and expected.get('directory') is True and
+                            proof['mode'] == expected['mode'] & ~0o077):
+                        fail('HARDENING_KERNEL_MODULES_CHANGED')
                 continue
             name = Path(path)
             if not name.name.startswith('.kernel-copy-'):
@@ -2003,18 +2042,18 @@ def restore_module_tree(state):
             if target.exists() and file_proof(target) != manifest[restored]:
                 fail('HARDENING_KERNEL_MODULES_CHANGED')
             partial.append(restored)
+        # The full existing tree has passed the original manifest/prefix
+        # checks. Only its exact original 0755 or old umask077 mode is eligible.
+        module_destination_directory(original, 0o755, allow_masked=True)
         for path in partial:
             copy_checked(backup / path, original / path, manifest[path])
     else:
         protected(original.parent, directory=True)
-        original.mkdir(mode=0o755)
+        module_destination_directory(original, 0o755, allow_masked=False)
     for path, proof in sorted(manifest.items(), key=lambda pair: (pair[0].count('/'), pair[0])):
         target = original / path
         if proof.get('directory') is True:
-            target.mkdir(mode=proof['mode'], exist_ok=True)
-            protected(target, directory=True)
-            if stat.S_IMODE(target.stat().st_mode) != proof['mode']:
-                fail('HARDENING_KERNEL_MODULES_CHANGED')
+            module_destination_directory(target, proof['mode'], allow_masked=True)
         elif proof.get('symlink') is True:
             if path != 'vmlinuz':
                 fail('HARDENING_KERNEL_UNTRUSTED_PATH')

@@ -158,7 +158,7 @@ def diagnose_kernel_command(args, timeout=8, value=None, *, stdout_only=False):
     module.subprocess.Popen = launch
     try:
         result = original_command(args, timeout=timeout, value=value, stdout_only=stdout_only)
-        if Path(args[0]).name == 'apk' and ('policy' in args or '--simulate' in args):
+        if Path(args[0]).name == 'apk' and ('policy' in args or '--simulate' in args or 'fetch' in args or 'verify' in args):
             diagnostic = getattr(last_process, 'kernel_test_diagnostic', None)
             if diagnostic is not None:
                 # Full bounded output remains in the host's private.log only.

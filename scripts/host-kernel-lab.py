@@ -54,6 +54,17 @@ def open_kvm():
         os.close(fd)
 
 
+def native_qemu_cpu(architecture, accelerator):
+    require(isinstance(architecture, str) and architecture in SOURCES and isinstance(accelerator, str) and
+            accelerator in {'kvm', 'tcg'}, 'Unsupported native CPU fixture')
+    if accelerator == 'kvm':
+        return 'host'
+    require(architecture == 'aarch64', 'AMD64 runner requires KVM')
+    # The ARM fixture does not require optional pointer authentication. Avoid
+    # max's emulated QARMA5; the same native command budgets still apply.
+    return 'max,pauth=off'
+
+
 def native_diagnostic_summary(diagnostic):
     if not isinstance(diagnostic, dict):
         return None
@@ -127,7 +138,7 @@ def native_diagnostic_summary(diagnostic):
     return summary
 
 
-def native_diagnostic_summaries(path):
+def native_diagnostic_summaries(path, first=False):
     result = []
     with path.open('rb') as log:
         if os.fstat(log.fileno()).st_size > 32 * 1024**2:
@@ -147,8 +158,10 @@ def native_diagnostic_summaries(path):
             except (ValueError, TypeError):
                 continue
             if summary is not None:
-                result.append(summary)
-                result = result[-12:]
+                if not first or len(result) < 12:
+                    result.append(summary)
+                if not first:
+                    result = result[-12:]
     return result
 
 
@@ -236,11 +249,11 @@ class Lab:
         self.boot_console_start = 0
         if self.accel == 'kvm':
             open_kvm()
-            machine, cpu, accel = ('virt,gic-version=host' if self.arm else 'q35'), 'host', 'kvm'
+            machine, cpu, accel = ('virt,gic-version=host' if self.arm else 'q35'), native_qemu_cpu(self.arch, 'kvm'), 'kvm'
         else:
             require(self.arm, 'AMD64 runner requires KVM')
-            machine, cpu, accel = 'virt,gic-version=3', 'max', 'tcg,thread=multi'
-        print(f'Booting {self.arch} using {self.accel}, disk boot {self.boots}', flush=True)
+            machine, cpu, accel = 'virt,gic-version=3', native_qemu_cpu(self.arch, 'tcg'), 'tcg,thread=multi'
+        print(f'Booting {self.arch} using {self.accel}, CPU {cpu}, disk boot {self.boots}', flush=True)
         args = ['qemu-system-' + self.arch, '-nodefaults', '-no-user-config', '-accel', accel, '-cpu', cpu,
                 '-machine', machine, '-m', '3072', '-smp', '2',
                 '-drive', f'if=pflash,format=raw,readonly=on,file={self.code}',
@@ -345,6 +358,13 @@ class Lab:
             reasons = ', '.join(dict.fromkeys(code.decode() for code in codes[-6:]))
             raise ValueError(name + ' failed' + (': ' + reasons if reasons else ''))
         if not reboot:
+            if name == 'pre-rollback':
+                self.log.flush()
+                # Keep the first cold source/download timings as well as the
+                # existing final failure diagnostics; both use the same cap.
+                for summary in native_diagnostic_summaries(self.dir / 'private.log', first=True):
+                    kind = 'PRODUCT' if 'function' in summary else 'COMMAND'
+                    print('E04_NATIVE_' + kind + '_SUMMARY ' + json.dumps(summary, separators=(',', ':')), flush=True)
             print(name + ' passed', flush=True)
 
     def poweroff(self):

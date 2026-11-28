@@ -9,10 +9,10 @@
 | 唯一维护仓库 | [masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，公开；main 与工作分支分批同步 |
 | 原正式版 | [v1.8.14](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.14)；原 tar、签名、校验及 tag 保持 |
 | 原配套 Agent | [v1.0.16](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.16) |
-| 最近已核源码 CI | b607c83b 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46173891689) 成功；本批新增缓存与诊断另验 |
-| 最近完整成功预览 | b607c83b 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46173894080) 17 项必需任务通过，含两次首装、10 个原 worker 升级／回滚。正式发布步骤按预期跳过；该批实际双包独审仍待 |
-| 最近独立核过的测试包 | v1.8.14-test.9289b82。两包各有 321 份源码逐字节匹配，原发行/组件签名、权限、链接、完整 gzip 和 tar 尾块均通过；AMD64 SHA97b70559…、ARM64 d28844be… |
-| 最新已保存产品修复 | b607c83b 完成可信 PostgreSQL16/17/18 客户端准备；同提交双首装及旧 worker 升级／回滚通过。当前缓存、历史归档恢复测试和命令诊断为下一批 |
+| 最近已核源码 CI | 70d4c722 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46179020171) 30 项全部成功；前批0618ab1a的CI46177758276同样30项成功 |
+| 最近完整成功预览 | 70d4c722 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46179106501) 17 项必需任务通过，含两次首装、10 个原 worker 升级／回滚。正式发布步骤按预期跳过 |
+| 最近独立核过的测试包 | v1.8.14-test.70d4c72。各321份源码、8个ELF、原签名和反控、权限／链接及完整归档通过；AMD64 SHAdb7f6d70…、ARM64 62123474…。原b607双包也已独审，报告分别保留 |
+| 最新已保存产品修复 | 0618ab1a保存内核原生缓存名、历史PG18 producer恢复实测和私有命令诊断；70d4c722保存原生CPU／IO观察入口。新的PG整数版本与模块目录umask修复已本地／隔离核验，正合批保存 |
 | 已保存 CI 修复 | 47accbab：原 v1.8.14 两个固定资产下载最多 3 次、每次独立临时目录；原 SHA 保持。真实 Bash 故障控制、同提交 CI／完整预览通过；线上该轮首次下载成功，不冒称发生过真实重试 |
 | 当前安装精修 | 31b10f94已推送main和工作分支。installer 3cc6304b…、guard 221a4506…；完整包认证后续接、原配置／证书保持、真实身份残留写前拒绝及失败传播。Windows完整守卫自然0（877.934秒），同提交Linux双架构各69续接／25文件操作／7升级控制通过且无跳过；未正式发布或生产部署 |
 | 本批实质修复 | 库存读取 template 87f84759…；测试 8a88d4a6…，Linux 89/89、零跳过、原环境保持；已随当前31b10f94通过源码CI及完整双架构预览 |
@@ -38,6 +38,16 @@
 资金链前一批的源码、真实 PG 篡改/回调/余额/购买/续费和加密备份往返证据见[资金报告](docs/financial-audit-2026-11-22.md)。未备份的较新交易不能凭空还原，主机/应用密钥整体失陷的信任边界见[安全事件](docs/security-incident-2026-11-24.md)。
 
 ## 本轮实机进展
+
+当前接续已核两批源码CI终态全成功和70d4完整双包。新PG18 producer回归在真实PG18及PG16服务器上都完整通过归档／可读SQL恢复、全库指纹和真实root客户端凭据隔离，证据为预览46179106501两首装日志的固定PASS；原3116完整平台恢复仍未完成。实际70d4两包为221,417,093B／db7f6d7085257095c2f25f23b5892f9f749b4c2d597fb3627d9c1d19e8106c30，以及220,476,105B／6212347452bfc00fb5a354e00e1dbe3d824d9406c69d6c19f88509c5e0fc4d21。独审仅RAM，两份缓冲区关闭；完整completion SHA c1cb962e90e56d2494fa7a143778d8a8f308ea85cd16cd4250bfc01aaf2d88cc。
+
+E03新修复原生PG集群整数版本误拒：Perl JSON::XS／PP在相同数值路径分别输出str／int，原生B对照与官方实现已核。仅原生CLI解码精确整数／合法旧str，真实SQL、主cluster／端口、固定工具、服务、进程和配置全核不变，旧proof保持原字符串及字节。18项专项和235项Windows守卫自然0，其中54项Linux专用跳过。原失败Debian46179114737仍保留candidate／DATABASE_CLUSTER_UNREVIEWED，源行导出已补；完整新签名包事务待重验。
+
+E04实际70d4：AMD越过缓存后在copy_modules末尾因umask077把0755／0750备份目录变0700而拒绝；该缺口及回滚树的同类缺口都已在原pin B的纯私有FS映射复现。新代码只通过已核FD恢复新目录／严格077中断模式，未知owner／权限／链接／内容／替换仍拒绝，源和journal不变。最终13项Linux控制零跳过全过，八组保护前后相同且临时目录清理；模板119,715B／b04d1688…，私有结果SHA52c1e813bb866061b746d99597e51eff210b7badc03058ee5ad3d938f62a4e73。ARM原fetch的CPU9910ms／10s表明模拟CPU饱和；fixture仅改TCG max,pauth=off，SVE和KVM不改，原10s／59s保持。128项Windows守卫自然0（80项Linux专用跳过），完整四阶段与加速因果待新run，生产许可未开放。
+
+B1 R17已独审16份执行来源、9份控制来源及原8,183,873,536B停止盘完整SHA，原44控制及离线25,744文件／1,180链接匹配保持。首个启动请求在prepare前因C空间跌破原8,643,158,016B门槛拒绝，未开VM。随后沿owner清理授权核原报告、签名、完整SHA和未过期原GitHub资产后删除六份已结束旧preview tar缓存，共1,325,682,633B；原签名／审计／代码／正式包／a241包／备份／盘／seed／key保持，实际C可用从8,568,524,800B升至9,894,211,584B。该条件修正后仅续接原R17一次，当前已prepare并启动原盘，资格／原3116读取与恢复尚待。
+
+PG R27原aecd窗口在B只读日志预检失败、零QEMU、实际boot仍22／19。已实际定位新3051日志为配对3050的expiry scan retry；旧2818／2901失败保持。严格续接副本仅改必要IO保存、短leaf和明确配对桥接，完整SQL投影仍等于原守卫，auth表未排除。原37份冻结及五回执不改，新freeze e7e7d7560ebdc4b4ceb00f16ff4d1878422f72e8a77181171cbac4da479cbdb2、78本地控制全过；新预检／步骤6–22与native API还未运行，继续原25／22有限总数与Linux4／3／72h。
 
 本批内核缓存修复已完成独立复审：保留已认证 canonical APK，并按原签名 APKINDEX 的缓存定位值生成原生 APK 缓存名；两份完整 SHA、原 APK 验证、payload、索引回读和两次离线计划审核继续保留。中断复制仅续接同一完整来源的前缀，损坏 scratch 先留证据，再同源重试一次；未知文件、链接、权限、过期请求均拒绝。模板 117,734 字节。Windows 110 项中 67 项为 Linux 专用而跳过；隔离 B 的新增 14 项全部通过、零跳过，八组原系统／服务／数据库／身份保护前后一致，临时文件已清理。证据为 logs/kernel-cache-native-20261129-r1/completion-summary.json，原始证据 SHA e89c84df322e290e951f60dfe5288ca419a2e86c57cb42eacc6a1183d2db8503。完整双架构内核启动／回滚仍待，自动许可未开放。
 
