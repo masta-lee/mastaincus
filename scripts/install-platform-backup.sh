@@ -10,11 +10,15 @@ done
 repository_installer="$root/scripts/install-panel.sh"
 [[ -f "$repository_installer" && ! -L "$repository_installer" && $(stat -c '%u:%h' "$repository_installer") == 0:1 && -z $(find "$repository_installer" -perm /022 -print -quit) ]] || { echo 'Untrusted repository startup guard installer.' >&2; exit 1; }
 grep -Fq -- '--install-repository-startup-guard)' "$repository_installer" || { echo 'Repository startup guard is missing from the verified package.' >&2; exit 1; }
+grep -Fq -- '--install-postgresql-backup-clients)' "$repository_installer" || { echo 'PostgreSQL backup client preparation is missing from the verified package.' >&2; exit 1; }
 # An unsupported DB/Node patch must fail before any persistent service/helper
 # replacement, so an installed old worker can still roll back normally.
 if [[ -f "$root/scripts/harden-database.py" && ! -e /var/lib/incudal-backup/recovery-hold.json && -f /opt/incudal/.env ]] && /usr/bin/pg_isready -q -d incudal; then
   INCUDAL_DATABASE_PREFLIGHT=1 /usr/bin/python3 -I -B "$root/scripts/harden-database.py"
 fi
+# The same authenticated installer prepares matching dump/read/fingerprint
+# clients on first install, upgrade and ordinary startup, never during import.
+/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/var/cache/incudal-ota /usr/bin/bash "$repository_installer" --install-postgresql-backup-clients
 install -d -o root -g root -m 0755 /usr/local/libexec/incudal
 if [[ -f "$root/scripts/harden-nginx-logging.py" ]] && command -v nginx >/dev/null 2>&1; then
   /usr/bin/python3 -I -B "$root/scripts/harden-nginx-logging.py"

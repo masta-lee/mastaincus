@@ -9,9 +9,9 @@
 | 唯一维护仓库 | [masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，公开；main 与工作分支分批同步 |
 | 原正式版 | [v1.8.14](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.14)；原 tar、签名、校验及 tag 保持 |
 | 原配套 Agent | [v1.0.16](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.16) |
-| 安全候选源码 CI | bc07782e 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46160692809) 30 项通过；本次后续源码另验 |
-| 最近完整成功预览 | bc07782e 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46160727069) 17 项必需任务通过，含两次首装、10 个原 worker 升级／回滚。正式发布步骤按预期跳过 |
-| 最近独立核过的测试包 | v1.8.14-test.6bb3f40。AMD64 与 ARM64 的实际 tar 各有 321 份源码逐字节匹配，原发行签名、组件签名、权限、链接与归档完整性均通过；bc07782e 双包尚未独审 |
+| 安全候选源码 CI | 9289b823 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46164803993) 30 项通过；本次后续客户端准备源码另验 |
+| 最近完整成功预览 | 9289b823 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46164806093) 17 项必需任务通过，含两次首装、10 个原 worker 升级／回滚。正式发布步骤按预期跳过 |
+| 最近独立核过的测试包 | v1.8.14-test.9289b82。两包各有 321 份源码逐字节匹配，原发行/组件签名、权限、链接、完整 gzip 和 tar 尾块均通过；AMD64 SHA97b70559…、ARM64 d28844be… |
 | 最新已保存产品修复 | 6bb3f40d 按本机 dpkg 时间定位已安装版本，并校验历史索引的同源重定向、签名及目标 SHA。该包在 [Debian 13 KVM](https://github.com/masta-lee/mastaincus/actions/runs/46148100813) 完成安装，随后原资格检查拒绝活动的 systemd-networkd，尚未执行完整事务 |
 | 已保存 CI 修复 | 47accbab：原 v1.8.14 两个固定资产下载最多 3 次、每次独立临时目录；原 SHA 保持。真实 Bash 故障控制、同提交 CI／完整预览通过；线上该轮首次下载成功，不冒称发生过真实重试 |
 | 当前安装精修 | 31b10f94已推送main和工作分支。installer 3cc6304b…、guard 221a4506…；完整包认证后续接、原配置／证书保持、真实身份残留写前拒绝及失败传播。Windows完整守卫自然0（877.934秒），同提交Linux双架构各69续接／25文件操作／7升级控制通过且无跳过；未正式发布或生产部署 |
@@ -38,6 +38,14 @@
 资金链前一批的源码、真实 PG 篡改/回调/余额/购买/续费和加密备份往返证据见[资金报告](docs/financial-audit-2026-11-22.md)。未备份的较新交易不能凭空还原，主机/应用密钥整体失陷的信任边界见[安全事件](docs/security-incident-2026-11-24.md)。
 
 ## 本轮实机进展
+
+11 月 29 日客户端依赖精修：原可信安装器增加完整 PostgreSQL16/17/18 客户端准备，三工具按版本化路径核包登记、注册 MD5、权限与真实版本；正常安装用实际服务端 SQL 版本，不再把 psql 客户端版本当服务版本。已有服务器仅补客户端，核服务器身份/启动时间保持；自定义 PGDG 配置保留，旧官方 HTTP 拼写精确迁移。原已验 installer 的新受限模式供安装/原 worker 更新钩子/普通启动共用，恢复导入函数仍保持工具写前门禁。完整 Windows 安装守卫自然 0，新增纯客户端/停止服务/CLI18与server16/不受支持server15/自定义来源/服务身份改变拒绝控制通过；分层部署、安全修复、仓库来源守卫和语法通过。新依赖的双架构真实首装/旧worker、PG16旧18 producer档的真实恢复仍待新包，不宣称已部署。
+
+9289b823 实际双包独审自然 0、仅 RAM 下载，各321份源码及8个ELF检查通过。AMD64为221,407,680字节、SHA256 97b70559f49bade1dcc25d251b06242d296b796be884e7a9afde01d869bf38d8；ARM64为220,468,097字节、SHA256 d28844be331423d2b89764de81cddbe4e0f6276a2d2443b3e4550df8dbe6f952。Debian46171260526使用同一新包已越过conffile拒绝，后续返回SYSTEM_SECURITY_PACKAGE_QUERY_FAILED，正在保留实际命令诊断，未通过完整事务。六种配置迁移的独立Linux原生23.969秒/零跳过通过，原B完整before-after与清理通过。
+
+B1 R16 的原repair、unit启动127.755秒、HTTP业务就绪161.961秒与原运行probe通过，同一PID4009，未重复start。原atomic前六动作通过，第七条start返回1；QEMU5064正常关机、actor0、无forced、日志排空/端口释放，旧失败保留。现盘8,183,873,536字节、SHA7abfcfd613b054b40c170087444003ba1aeb0996d5e1834959055ac45adc3a73；原3116仍未读取。下一步先离线核有效unit/env链接和原boot日志，原空间与身份门槛不降低。
+
+空间清理沿owner原授权完成：Oct22旧installer fixture tar完整解码SHA匹配后无损gzip，净释放128,412,550字节；两份已核65/43个过期Go守卫执行产物的旧压缩缓存退出使用后清理722,489,011字节，原manifest/源码/测试回执保持。当前测试盘、seed/key、原签名包和主控备份未作为这些缓存删除。
 
 11 月 29 日接续：bc07782e 已正常推送 main 与工作分支，同提交 30 项 CI 和完整具名预览成功。复审随后发现新 SQL 恢复管道的 OS 权限回退：迁移凭据不能进入 incudal UID 的客户端。现已恢复所有迁移工具 uid/gid=0，并执行原函数的七种进程身份/输入行为守卫；平台备份全守卫及 server type-check、安全修复守卫通过。下一完整预览将沿真实 restoreDatabaseSql 读取其自有客户端 /proc 的 UID/GID、父进程、启动时间、执行文件与 PID 命名空间，并验证普通 incudal 不能读取其环境；本机控制和语法通过，Linux 结果尚待。此后续代码没有部署生产。
 

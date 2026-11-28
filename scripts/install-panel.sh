@@ -1164,20 +1164,95 @@ ensure_postgresql_running() {
     return 1
 }
 
+postgresql_backup_clients_ready() {
+    /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C /usr/bin/python3 -I -B - <<'PG_CLIENT_TOOLS'
+import hashlib,os,pathlib,re,stat,subprocess
+ENV={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C'}
+def query(args):
+    value=subprocess.run(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=ENV,timeout=10)
+    if value.returncode or len(value.stdout)+len(value.stderr)>65536:raise ValueError()
+    return value.stdout.decode('ascii').strip()
+def regular(path):
+    for parent in path.parents:
+        item=parent.lstat()
+        if not stat.S_ISDIR(item.st_mode) or item.st_uid!=0 or item.st_mode&0o022:raise ValueError()
+    item=path.lstat()
+    if not stat.S_ISREG(item.st_mode) or item.st_uid!=0 or item.st_nlink!=1 or item.st_mode&0o022:raise ValueError()
+    return item
+try:
+    architecture=query(['/usr/bin/dpkg','--print-architecture'])
+    if architecture not in ('amd64','arm64'):raise ValueError()
+    for major in (16,17,18):
+        package='postgresql-client-'+str(major)
+        registration=query(['/usr/bin/dpkg-query','--show','--showformat=${db:Status-Status}|${Version}|${Architecture}',package])
+        if not re.fullmatch(r'installed\|'+str(major)+r'\.[0-9]+[^|\r\n]*\|'+architecture,registration):raise ValueError()
+        files=[pathlib.Path('/var/lib/dpkg/info')/(name+'.md5sums')for name in (package,package+':'+architecture)]
+        files=[path for path in files if path.exists()or path.is_symlink()]
+        if len(files)!=1:raise ValueError()
+        regular(files[0])
+        if files[0].stat().st_size>1024*1024:raise ValueError()
+        checksums={}
+        for line in files[0].read_text('ascii').splitlines():
+            value=re.fullmatch(r'([a-f0-9]{32})  (.+)',line)
+            if value is None or value[2]in checksums:raise ValueError()
+            checksums[value[2]]=value[1]
+        for name in ('pg_dump','pg_restore','psql'):
+            path=pathlib.Path('/usr/lib/postgresql')/str(major)/'bin'/name
+            before=regular(path)
+            if before.st_mode&0o555!=0o555:raise ValueError()
+            digest=hashlib.md5(usedforsecurity=False)
+            with path.open('rb')as stream:
+                for chunk in iter(lambda:stream.read(65536),b''):digest.update(chunk)
+            if digest.hexdigest()!=checksums.get(str(path)[1:]):raise ValueError()
+            version=query([str(path),'--version'])
+            if not re.fullmatch(re.escape(name)+r' \(PostgreSQL\) '+str(major)+r'\.[0-9]+(?:[^\r\n]*)',version):raise ValueError()
+            after=regular(path)
+            if (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns)!=(after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns):raise ValueError()
+except (OSError,ValueError,UnicodeError,subprocess.SubprocessError):
+    raise SystemExit(1)
+PG_CLIENT_TOOLS
+}
+
+postgresql_server_identity() {
+    /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C PGCONNECT_TIMEOUT=10 \
+        PGOPTIONS='-c statement_timeout=10000' /usr/sbin/runuser -u postgres -- /usr/bin/psql \
+        -X -A -t --no-password -h /var/run/postgresql -p 5432 -d postgres \
+        --set ON_ERROR_STOP=1 -c "SELECT current_setting('server_version_num')||'|'||system_identifier::text||'|'||extract(epoch FROM pg_postmaster_start_time())::text FROM pg_control_system();"
+}
+
 install_postgresql() {
     step "安装 PostgreSQL ${PG_VERSION}..."
 
-    if command -v psql &>/dev/null; then
-        local pg_ver
-        pg_ver=$(psql --version 2>/dev/null | awk '{print $3}' | cut -d. -f1)
-        if [[ "$pg_ver" -ge "$PG_VERSION" ]] 2>/dev/null; then
-            info "PostgreSQL ${pg_ver} 已安装，检查服务是否就绪"
-            ensure_postgresql_running
-            return "$?"
+    local mode="${1:-}" existing_server=false before_server="" after_server="" pg_ver
+    [[ $# -le 1 && ( -z "$mode" || "$mode" == --clients-only ) ]] || return 1
+    if [[ "$mode" == --clients-only ]] && postgresql_backup_clients_ready; then
+        return 0
+    fi
+    if command -v pg_isready &>/dev/null && pg_isready -h 127.0.0.1 -p 5432 -q ||
+       { [[ -z "$mode" ]] && command -v pg_lsclusters &>/dev/null && [[ -n $(pg_lsclusters --no-header) ]]; }; then
+        if [[ -z "$mode" ]]; then ensure_postgresql_running || return "$?"; fi
+        before_server=$(postgresql_server_identity) || return "$?"
+        [[ "$before_server" =~ ^([0-9]{6})\|[1-9][0-9]*\|[0-9]+\.[0-9]+$ ]] || return 1
+        pg_ver=$(( ${BASH_REMATCH[1]} / 10000 ))
+        [[ "$pg_ver" -ge "$PG_VERSION" && "$pg_ver" -le 18 ]] || { error '现有 PostgreSQL 服务版本不受支持，原数据库保持。'; return 1; }
+        existing_server=true
+        if postgresql_backup_clients_ready; then
+            info "PostgreSQL 服务 ${pg_ver} 与备份客户端已就绪"
+            return 0
         fi
     fi
 
     # 添加 PostgreSQL 官方 APT 源
+    # Preserve an administrator's different source; migrate only the exact
+    # historical official HTTP spelling written by our earlier installer.
+    local pg_source="deb [signed-by=/etc/apt/keyrings/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt ${OS_CODENAME}-pgdg main"
+    local old_pg_source="${pg_source/https:\/\/apt.postgresql.org/http:\/\/apt.postgresql.org}"
+    if [[ -e /etc/apt/sources.list.d/pgdg.list || -L /etc/apt/sources.list.d/pgdg.list ]]; then
+        [[ -f /etc/apt/sources.list.d/pgdg.list && ! -L /etc/apt/sources.list.d/pgdg.list &&
+           ( $(cat /etc/apt/sources.list.d/pgdg.list) == "$pg_source" || $(cat /etc/apt/sources.list.d/pgdg.list) == "$old_pg_source" ) ]] || {
+            error '现有 PGDG 软件源与受管配置不同，已保留原配置。'; return 1;
+        }
+    fi
     info "添加 PostgreSQL 官方 APT 源..."
     apt-get install -y -qq gnupg lsb-release >/dev/null 2>&1 || return "$?"
 
@@ -1197,11 +1272,23 @@ install_postgresql() {
     # This is a public verification key; keep private runtime files restricted.
     chmod 0644 /etc/apt/keyrings/postgresql.gpg || return "$?"
 
-    echo "deb [signed-by=/etc/apt/keyrings/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt ${OS_CODENAME}-pgdg main" \
-        > /etc/apt/sources.list.d/pgdg.list || return "$?"
+    printf '%s\n' "$pg_source" > /etc/apt/sources.list.d/pgdg.list || return "$?"
 
-    apt-get update -qq >/dev/null 2>&1 || return "$?"
-    apt-get install -y -qq "postgresql-${PG_VERSION}" >/dev/null 2>&1 || return "$?"
+    local packages=(postgresql-client-16 postgresql-client-17 postgresql-client-18)
+    [[ "$existing_server" == true || "$mode" == --clients-only ]] || packages+=("postgresql-${PG_VERSION}")
+    local apt_options=(-o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false -o Acquire::AllowWeakRepositories=false -o APT::Get::AllowUnauthenticated=false)
+    apt-get "${apt_options[@]}" update -qq >/dev/null 2>&1 || return "$?"
+    DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get "${apt_options[@]}" install -y -qq --no-install-recommends "${packages[@]}" >/dev/null 2>&1 || return "$?"
+    if ! postgresql_backup_clients_ready; then
+        DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get "${apt_options[@]}" install -y -qq --no-install-recommends --reinstall postgresql-client-16 postgresql-client-17 postgresql-client-18 >/dev/null 2>&1 || return "$?"
+        postgresql_backup_clients_ready || { error 'PostgreSQL 备份客户端完整性或运行检查未通过。'; return 1; }
+    fi
+
+    if [[ "$existing_server" == true ]]; then
+        after_server=$(postgresql_server_identity) || return "$?"
+        [[ "$after_server" == "$before_server" ]] || { error '安装备份客户端期间 PostgreSQL 服务身份或启动时间发生变化。'; return 1; }
+    fi
+    [[ "$mode" != --clients-only ]] || return 0
 
     # 确保服务启动
     ensure_postgresql_running || return "$?"
@@ -3097,6 +3184,11 @@ main() {
         --install-repository-startup-guard)
             [[ $# -eq 1 ]] || return 1
             install_repository_startup_guard
+            ;;
+        --install-postgresql-backup-clients)
+            [[ $# -eq 1 ]] || return 1
+            check_os || return "$?"
+            install_postgresql --clients-only
             ;;
         --migrate-release-repository)
             [[ $# -eq 1 && -f "$ENV_FILE" && ! -L "$ENV_FILE" ]] || { error "需要现有受管环境配置"; return 1; }

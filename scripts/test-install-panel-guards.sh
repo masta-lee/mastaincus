@@ -925,14 +925,19 @@ bash -s -- "$WORK_DIR" <<'PG_KEY_GUARD'
         cat "$1" > "$destination"
     }
     apt-get() {
-        if [[ "$1" == update && "$(uname -s)" == Linux ]]; then
+        if [[ " $* " == *" update "* && "$(uname -s)" == Linux ]]; then
             [[ "$(stat -c %a "$key_work/postgresql-public.gpg")" == 644 ]] || {
                 echo 'strict umask left the public PostgreSQL signing key unreadable by APT' >&2
                 return 1
             }
         fi
+        if [[ " $* " == *" postgresql-client-18 "* ]]; then guard_clients_ready=true; fi
     }
     ensure_postgresql_running() { :; }
+    pg_isready() { return 1; }
+    pg_lsclusters() { :; }
+    postgresql_backup_clients_ready() { [[ ${guard_clients_ready:-false} == true ]]; }
+    postgresql_server_identity() { printf '%s\n' "${guard_server_identity:-160016|42|1.000000}"; }
     install_postgresql
     rm -f "$key_work/postgresql-public.gpg"
     curl() {
@@ -944,12 +949,72 @@ bash -s -- "$WORK_DIR" <<'PG_KEY_GUARD'
     }
     if install_postgresql; then echo 'untrusted PGDG identity accepted' >&2; exit 1; fi
     [[ ! -e "$key_work/postgresql-public.gpg" ]]
+
+    # Client preparation is shared with the old worker's verified package hook.
+    # It must not add/start a server or accept a client version as server identity.
+    curl() {
+        local destination=""
+        while [[ $# -gt 0 ]]; do
+            if [[ "$1" == -o ]]; then destination="$2"; shift 2; else shift; fi
+        done
+        printf 'public-key-fixture\n' > "$destination"
+    }
+    apt-get() {
+        printf '%s\n' "$*" >> "$key_work/client-apt-calls"
+        if [[ " $* " == *" postgresql-client-18 "* ]]; then guard_clients_ready=true; fi
+    }
+    guard_clients_ready=true
+    install_postgresql --clients-only
+    [[ ! -e "$key_work/client-apt-calls" ]]
+    guard_clients_ready=false
+    guard_server_identity='160016|42|1.000000'
+    pg_isready() { return 0; }
+    ensure_postgresql_running() { echo 'client-only preparation started a service' >&2; return 1; }
+    install_postgresql --clients-only
+    grep -Fq 'postgresql-client-16 postgresql-client-17 postgresql-client-18' "$key_work/client-apt-calls"
+    if grep -Eq '(^|[[:space:]])postgresql-(16|17|18)([[:space:]]|$)' "$key_work/client-apt-calls"; then
+        echo 'client-only preparation installed a server package' >&2; exit 1
+    fi
+    grep -Fq 'APT::Get::AllowUnauthenticated=false' "$key_work/client-apt-calls"
+    rm -f "$key_work/client-apt-calls"
+    guard_clients_ready=false
+    pg_isready() { return 1; }
+    install_postgresql --clients-only
+    if grep -Eq '(^|[[:space:]])postgresql-(16|17|18)([[:space:]]|$)' "$key_work/client-apt-calls"; then exit 1; fi
+    rm -f "$key_work/client-apt-calls"
+    guard_clients_ready=false
+    pg_isready() { return 0; }
+    printf 'administrator source\n' > "$key_work/pgdg.list"
+    if install_postgresql --clients-only; then echo 'custom source overwritten' >&2; exit 1; fi
+    [[ $(cat "$key_work/pgdg.list") == 'administrator source' && ! -e "$key_work/client-apt-calls" ]]
+    printf '%s\n' "deb [signed-by=$key_work/postgresql-public.gpg] https://apt.postgresql.org/pub/repos/apt guard-pgdg main" > "$key_work/pgdg.list"
+    guard_server_identity='150014|42|1.000000'
+    guard_clients_ready=true
+    ensure_postgresql_running() { :; }
+    psql() { printf 'psql (PostgreSQL) 18.7\n'; }
+    if install_postgresql; then echo 'client18 hid unsupported server15' >&2; exit 1; fi
+    [[ ! -e "$key_work/client-apt-calls" ]]
+    guard_server_identity='160016|42|1.000000'
+    install_postgresql
+    [[ ! -e "$key_work/client-apt-calls" ]]
+    if install_postgresql --unknown-client-mode; then exit 1; fi
+    guard_clients_ready=false
+    apt-get() {
+        printf '%s\n' "$*" >> "$key_work/client-apt-calls"
+        if [[ " $* " == *" postgresql-client-18 "* ]]; then
+            guard_clients_ready=true;guard_server_identity='160016|42|2.000000'
+        fi
+    }
+    if install_postgresql --clients-only; then echo 'server restart during client preparation accepted' >&2; exit 1; fi
 PG_KEY_GUARD
 
 # Preinstalled PostgreSQL can be stopped (for example, on a fresh CI image).
 # Skipping the package install must still start it before database creation.
 (
     psql() { printf 'psql (PostgreSQL) 16.4\n'; }
+    pg_lsclusters() { printf '16 main 5432 down postgres /var/lib/postgresql/16/main\n'; }
+    postgresql_server_identity() { printf '160016|42|1.000000\n'; }
+    postgresql_backup_clients_ready() { return 0; }
     systemctl() { printf '%s\n' "$*" >> "$WORK_DIR/postgresql-service-calls"; }
     pg_isready() { grep -Fxq 'start postgresql' "$WORK_DIR/postgresql-service-calls"; }
     install_postgresql
