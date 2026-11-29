@@ -265,8 +265,8 @@ def trusted_program(name):
 
 def kernel_tool_command(baseline, name):
     tools = baseline['tools']
-    # Keep the exact existing canonical paths/proofs and journal shape. A
-    # multicall ELF still needs its fixed logical applet after resolution.
+    # Keep canonical proofs/journals and fixed multicall applets.
+    # Resolution keeps the original executable.
     if {key: trusted_program(key) for key in tools} != tools:
         fail('HARDENING_KERNEL_SOURCE_CHANGED')
     if name not in {'depmod', 'reboot'} or name not in tools:
@@ -307,17 +307,17 @@ def command(args, timeout=8, value=None, *, stdout_only=False):
     if value is not None:
         current_request(value)
         timeout = min(timeout, max(0.001, (value['expiresAt'] - time.time() * 1000) / 1000))
-    # Bound generator descendants/output; no child may keep the lock or write after failure.
+    # Bound descendants/output under the original deadline.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as errors:
         launch = {'executable': args[0]} if len(args) > 1 and Path(args[0]).name == 'kmod' and args[1] == 'depmod' else {}
         argv = [args[1], *args[2:]] if launch else args
         process = subprocess.Popen(argv, **launch, stdout=out, stderr=errors, start_new_session=True,
-                                   env={'PATH': PATH_ENV, 'LC_ALL': 'C'}, pass_fds=(() if LOCK_FD is None else (LOCK_FD,)))
+                                   env={'PATH': PATH_ENV, 'LC_ALL': 'C'}, pass_fds=(() if LOCK_FD is None else (LOCK_FD,)), umask=0o22 if Path(argv[0]).name == 'depmod' or Path(argv[0]).name == 'busybox' and argv[1:2] == ['depmod'] else -1)
         deadline = time.monotonic() + timeout
         unreaped = True
         try:
             while True:
-                # Keep the leader unreaped during group inspection to prevent PID reuse.
+                # Keep the leader unreaped to prevent PID reuse.
                 exited = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
                 if os.fstat(out.fileno()).st_size + os.fstat(errors.fileno()).st_size > 4 * 1024 * 1024:
                     fail('HARDENING_KERNEL_PREPARE_FAILED')
@@ -333,8 +333,8 @@ def command(args, timeout=8, value=None, *, stdout_only=False):
             if value is not None:
                 current_request(value)
             out.seek(0); errors.seek(0)
-            # Inventory consumes only package rows, while both streams retain
-            # the same aggregate limit and all callers keep failure checks.
+            # Inventory keeps rows and the shared stream cap.
+            # All callers keep failure checks.
             stdout = out.read(4 * 1024 * 1024)
             stderr = errors.read(4 * 1024 * 1024)
             if len(stdout) + len(stderr) > 4 * 1024 * 1024:
@@ -1435,8 +1435,8 @@ def signed_policy_candidate(output, flavor, branch, architecture, installed):
     return candidate
 
 
-def signed_planning_cache(value, directory, branch, flavor, expected, base):
-    # Reuse authenticated fleet cache; each transaction retains an immutable copy.
+def signed_planning_cache(value, directory, branch, flavor, expected, base, *, verify_payload=True):
+    if type(verify_payload) is not bool: fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
     shared = ROOT / ('kernel-planning-cache-' + branch + '-' + flavor + '-' + value['architecture'])
     shared.mkdir(mode=0o700, exist_ok=True)
     protected(shared, directory=True, private=True)
@@ -1483,19 +1483,19 @@ def signed_planning_cache(value, directory, branch, flavor, expected, base):
             sync_directory(shared)
             sync_directory(rejected)
         else:
-            # An authenticated unsupported archive format is a capability
-            # boundary, not corruption; never redownload/quarantine it in a loop.
-            kernel_payload(archive, flavor, candidate)
+            # Unsupported signed formats are capabilities, not corruption.
+            # Keep their cache; never quarantine/retry them.
+            if verify_payload: kernel_payload(archive, flavor, candidate)
             verified = True
     if not verified:
         resources(kernel_cache_space(package_size, index_bytes), 16 * 1024 * 1024)
-        # APK3 MATCH_EXACT uses bare names. Fetch only the kernel; signed policy/cache fixes its version, never recursive dependencies.
+        # APK3 MATCH_EXACT takes bare names; fetch only this signed kernel version.
         command([*source_base, 'fetch', '--output', str(shared), flavor], timeout=10, value=value)
         private_cache_permissions(shared)
         if not journal_present(archive):
             fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
         command([trusted_program('apk')['path'], '--no-network', 'verify', str(archive)], timeout=8, value=value)
-        kernel_payload(archive, flavor, candidate)
+        if verify_payload: kernel_payload(archive, flavor, candidate)
     canonical = file_proof(archive, private=True, limit=256 * 1024 * 1024)
     if canonical['size'] != package_size:
         fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
@@ -1530,7 +1530,7 @@ def plan_public(transaction):
 
 
 def source_transaction(value, directory, previous=None):
-    """Read-only signed planning. Its private cache is not a maintenance fence."""
+    """Signed planning; fully parse only the copied transaction archive below."""
     current_request(value)
     branch_match = re.fullmatch(r'(3\.(?:22|23|24))\.[0-9]+(?:_alpha[0-9]+)?\n?', read(Path('/etc/alpine-release'), limit=64).decode())
     if not branch_match:
@@ -1570,7 +1570,7 @@ def source_transaction(value, directory, previous=None):
             copy_checked(old_directory / 'cache' / name, cache / name, proof)
         expected = before[flavor]
     else:
-        expected = signed_planning_cache(value, directory, branch, flavor, before, base)
+        expected = signed_planning_cache(value, directory, branch, flavor, before, base, verify_payload=False)
         if expected is None:
             if package_context() != context or installed_packages(value) != before:
                 fail('HARDENING_KERNEL_SOURCE_CHANGED')

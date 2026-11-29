@@ -14,7 +14,7 @@
 | 最近已核源码 CI | d78f7e9b85d1a670fa25cf51f969ceac88036008 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46272731749) 已终态30／30成功；7fbb728c原30／30结果保留 |
 | 最近完整成功预览 | ac82a858 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46232006646) 17项必需任务通过，含双首装及原worker升级／回滚；Release预期跳过 |
 | 最近独立核过的测试包 | v1.8.14-test.ac82a85。各321源码、8个ELF、原签名及反控、权限／全部链接／完整归档通过；AMD64 SHA2e34b6f8…、ARM64 SHA5773822f…。completion SHA9d3e5c9e…，此前双包证据保留 |
-| 最新已保存产品修复 | 7fbb728c保存E04原生kmod/depmod调用边界与ARM资格失败诊断，源码CI30／30成功；同提交内核实机双失败，完整激活／回滚仍待。最近完整预览／双包独审仍为ac82a858；E03客户端自动修复尚未保存，不代表已发行或生产生效 |
+| 最新已保存产品修复 | 9ada5ecbbc7e4914abc8ed541f2beb31411d6c4b已推送E03客户端自动恢复；原27方法／完整B保护通过，预览46275802209必需17／17成功，源码CI46275731474因一处旧原生夹具缺包而28成功／1失败／Build跳过，正在修夹具，尚未放行完整Debian。d78诊断CI30／30、内核双失败；最近已独审双包仍为ac82，未新发行／部署 |
 | 已保存 CI 修复 | 47accbab：原 v1.8.14 两个固定资产下载最多 3 次、每次独立临时目录；原 SHA 保持。真实 Bash 故障控制、同提交 CI／完整预览通过；线上该轮首次下载成功，不冒称发生过真实重试 |
 | 当前安装精修 | 31b10f94已推送main和工作分支。installer 3cc6304b…、guard 221a4506…；完整包认证后续接、原配置／证书保持、真实身份残留写前拒绝及失败传播。Windows完整守卫自然0（877.934秒），同提交Linux双架构各69续接／25文件操作／7升级控制通过且无跳过；未正式发布或生产部署 |
 | 本批实质修复 | 库存读取 template 87f84759…；测试 8a88d4a6…，Linux 89/89、零跳过、原环境保持；已随当前31b10f94通过源码CI及完整双架构预览 |
@@ -35,11 +35,19 @@
 | --- | --- |
 | S11：低权限数据库与备份恢复 | 独立PG22及两端6个原生客户端控制已通过，范围为fixed-pg-api-caller-fixture。B1 R21完整校验24.164557789秒通过原25／30秒门槛，随后精确conntrack查询为0 flow，未执行隔离或读取3116。停止盘只读补证：原nft基线仅元数据，无table／chain／ct表达式；先启用owned tracking hook再认证新连接的草案及9项纯控制见logs/security-b1-r21-conntrack-hook-analysis-20261129-r1/DRAFT_REVIEW.md，尚未接线或实机执行 |
 | E03：主控/网关系统补丁 | 原20＋本轮6＋最后单项，27个方法均有同AST Linux/root真实通过证据；旧失败保留。产品9e17814c…／最终测试0bf72e…，真实客户端自动补回与原PG续接已验证。单项21.757988秒自然0、目录清理，B完整after及1140逐条前缀自然0，当前1162新增／七组／72认证／SQL3a保持。本机276规划方法202通过／74 Linux专用跳过、56 lab方法51通过／5跳过，相关类型及安全／备份守卫通过。完整Debian13／glibc2.41八阶段事务仍待同来源包 |
-| E04：宿主补丁及内核 | d78f7e9b诊断已推，源码CI30／30成功；实机46272732929终态双失败，原日志已存。AMD明确modules.alias原签名模式0644、实际0600；ARM缓存helper自身4093ms／总4278ms，进入只剩1598ms，退出-2680ms。正在按真实差异修模式及工作量，不放宽proof／期限。原7fbb失败保持，完整激活／两类回滚未过，生产许可保持关闭 |
+| E04：宿主补丁及内核 | d78实机46272732929双失败原证据保持。AMD仅depmod子进程使用022、父umask不变，保原完整签名模式；ARM仅事务调用延后丢弃的首轮payload解析，副本完整验签／payload／两simulate保持。template a5a90fc7…131022B、test041a06fb…已冻结，68专项零skip、179计划84执行／95Linux专用跳过及Root类型／安全守卫通过。新同提交实启仍待，59秒／128KiB／身份不放宽，生产许可保持关闭 |
 
 资金链前一批的源码、真实 PG 篡改/回调/余额/购买/续费和加密备份往返证据见[资金报告](docs/financial-audit-2026-11-22.md)。未备份的较新交易不能凭空还原，主机/应用密钥整体失陷的信任边界见[安全事件](docs/security-incident-2026-11-24.md)。
 
 ## 本轮实机进展
+
+2026-11-30本批最终源码已冻结：E04仅三个函数最小变化，a5a模板131022B／041a测试；原116其它产品函数AST、1672／2104字面诊断锚、原8／10／59秒及128KiB保持。仅depmod子进程umask022修0644生成；独立planning默认仍完整解析，事务调用固定False且严格bool，只去掉最终副本再次完整验证前被丢弃的第一次payload解析，不复用未知staged。68专项自然0／零skip；Root完整179计划84通过／95Linux专用跳过，type-check和安全守卫自然0。Linux真实depmod权限及两架构59秒实启／回滚仍需新同来源CI和实机。
+
+E03 CI夹具最终489988B／c5e00c52…，产品9e完整不变。补原client16 baseline／vendor AR/control/data／完整proof和真实PGDMP版本头，实际prepare_runtime_psql_authority不Mock，缓存获取只在原backend和PG都live时发生一次；四故障仍在两正常stop后注入，APT不重试、真实finally恢复及client-authority原字节留存不放宽。两新增准备期守卫证明不依赖未来dump，并在缺包／重复arch／错误proof时获取前拒绝；原27方法AST保持。最终Root278规划204执行／74Linux专用跳过自然0，原失败方法的Linux四故障仍待新CI。此前de618中间测试SHA保留，最终以c5e为准；源码与三份修复测试本批保存，stage不等于内核／完整Debian或3116恢复已完成。
+
+2026-11-30接续：9ada5ecb预览46275802209已17／17成功、Release预期跳过；源码CI46275731474终态28成功、Lint & Type Check失败、Build跳过，尚不能放行整批。完整失败日志107594B／SHAb5aa539c…已私有保存；唯一NativeSystemdPolicy预检测试漏登记postgresql-client-16，runtime_psql_package正确拒绝。正在补完整Before包／vendor／client proof夹具及准备期守卫，不Mock掉安全函数。Root先前误把它描述为产品在备份前要求已有备份：实际3670调用validated_runtime_package_plan，不调用legacy dump校验；已逐函数独审纠正，不添加绕过legacy的产品分支。以后报告根因前先读取准确函数和真实调用，不能凭相邻legacy代码推断；Windows跳过的原生旧方法还须同提交LinuxCI全跑。原17预览成功、CI失败及旧27方法通过范围分别保留，最新源码／完整Debian／3116及内核实启仍继续。
+
+E03阶段已保存推送9ada5ecbbc7e4914abc8ed541f2beb31411d6c4b至main和工作分支；[同提交CI](https://github.com/masta-lee/mastaincus/actions/runs/46275731474)已终态28成功／1失败／Build跳过，[具名完整预览](https://github.com/masta-lee/mastaincus/actions/runs/46275802209)已终态17必需任务通过／Release预期跳过。预览名称v1.8.14-test.9ada5ec，未创建Git tag。失败夹具修复及对应源码CI、同来源独立包核验仍需完成后才能执行完整Debian事务，不能沿用ac82旧包或把9ad的17预览成功说成整批已过。
 
 2026-11-29 22:55接续：E03最后单方法实际自然0／21.757988秒，完整result923B／SHA4adde305…，真实目录精确清理。原20方法、原a4及b2通过日志／其它26方法AST均绑定，旧7窗口唯一FAIL保持。最后B after自然0，当前1162新增巡检；1140逐条前缀、七组、72认证和SQL3a均保持，canonical01cc90a5…／raw4ace2e12…／result847088f4…。产品9e／测试0bf冻结，完整规划276（202执行／74 Linux专用跳过）、lab56（51执行／5跳过）、类型／安全修复／平台备份与中断守卫均自然0。独立审查未见权限放宽或重复启动，交易入口只验证产品自主修复；本批保存四份E03源码与实际证据，随后需同提交CI／双包及完整Debian事务，尚未部署或正式发行。
 

@@ -1392,7 +1392,7 @@ class KernelPlanTests(unittest.TestCase):
                 module.signed_policy_candidate(data, 'linux-virt', '3.22', 'x86_64', '6.12.100-r0')
 
     def signed_kernel_cache_fixture(self, flavor, *, selected=None, cached=False, unreadable=False, unsupported=False,
-                                    native_cached=False):
+                                    native_cached=False, verify_payload=True):
         before, expected = '6.12.100-r0', '6.12.118-r0'
         value = base_request()
         with tempfile.TemporaryDirectory(prefix='kernel-exact-download-') as name:
@@ -1408,7 +1408,7 @@ class KernelPlanTests(unittest.TestCase):
             if native_cached:
                 native.write_bytes(archive.read_bytes())
             original_archive = archive.read_bytes() if archive.is_file() else None
-            calls, copies, spaces = [], [], []
+            calls, copies, spaces, payload_calls = [], [], [], []
             package_size = len(original_archive if original_archive is not None else b'candidate fixture')
             policy = (flavor + ' policy:\n  ' + before + ':\n    /lib/apk/db/installed\n  ' + expected +
                       ':\n    https://dl-cdn.alpinelinux.org/alpine/v3.22/main\n').encode()
@@ -1461,10 +1461,11 @@ class KernelPlanTests(unittest.TestCase):
                 if unreadable and path == archive:
                     raise PermissionError('fixture cache IO denied')
                 return real_lstat(path, *args, **kwargs)
-            payload = lambda *_: {'fixture': True}
-            if unsupported:
-                def payload(*unused):
+            def payload(*args):
+                payload_calls.append(args)
+                if unsupported:
                     raise ValueError('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+                return {'fixture': True}
             with ExitStack() as stack:
                 for key, replacement in [('ROOT', root), ('protected', lambda path, **unused: Path(path)),
                     ('private_cache_permissions', lambda *_: None), ('trusted_program', lambda *_: {'path': '/sbin/apk'}),
@@ -1473,16 +1474,17 @@ class KernelPlanTests(unittest.TestCase):
                     stack.enter_context(patch.object(module, key, replacement))
                 stack.enter_context(patch.object(module.os, 'O_NOFOLLOW', getattr(os, 'O_NOFOLLOW', 0), create=True))
                 stack.enter_context(patch.object(Path, 'lstat', lstat))
-                expected_error = ValueError if unreadable or selected and selected != expected or unsupported else None
+                options = {} if verify_payload is True else {'verify_payload': verify_payload}
+                expected_error = ValueError if unreadable or selected and selected != expected or unsupported and verify_payload else None
                 if expected_error:
                     with self.assertRaises(expected_error) as rejected:
                         module.signed_planning_cache(value, directory, '3.22', flavor, {flavor: before},
-                            module.package_base(directory))
+                            module.package_base(directory), **options)
                     self.assertEqual(str(rejected.exception), 'HARDENING_KERNEL_OTHER_JOURNAL_UNKNOWN' if unreadable else
                         'HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED' if unsupported else 'HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
                 else:
                     self.assertEqual(module.signed_planning_cache(value, directory, '3.22', flavor, {flavor: before},
-                        module.package_base(directory)), expected)
+                        module.package_base(directory), **options), expected)
                     self.assertEqual({path.name for path in (directory / 'cache').iterdir()},
                         {'APKINDEX.abc.tar.gz', archive.name, native.name})
                     self.assertEqual(native.read_bytes(), archive.read_bytes())
@@ -1492,6 +1494,7 @@ class KernelPlanTests(unittest.TestCase):
                     index_bytes = (shared / 'APKINDEX.abc.tar.gz').stat().st_size
                     self.assertEqual(spaces[-1], (module.kernel_cache_space(package_size, index_bytes, True, native_cached),
                                                  16 * 1024 * 1024))
+                    self.assertEqual(len(payload_calls), int(verify_payload))
                     if not cached:
                         self.assertEqual(spaces[0], (module.kernel_cache_space(package_size, index_bytes), 16 * 1024 * 1024))
             fetches = [args for args in calls if 'fetch' in args]
@@ -1515,6 +1518,73 @@ class KernelPlanTests(unittest.TestCase):
 
     def test_valid_native_kernel_cache_replica_is_reused_without_another_shared_copy(self):
         self.signed_kernel_cache_fixture('linux-virt', cached=True, native_cached=True)
+
+    def test_deferred_cold_and_cached_planning_keep_signature_size_and_copy_guards(self):
+        for cached in (False, True):
+            with self.subTest(cached=cached):
+                self.signed_kernel_cache_fixture('linux-virt', cached=cached, unsupported=True, verify_payload=False)
+                self.signed_kernel_cache_fixture('linux-virt', cached=cached, unsupported=True)
+        self.signed_kernel_cache_fixture('linux-virt', selected='6.12.119-r0', verify_payload=False)
+
+    def test_deferred_payload_policy_refuses_non_boolean_before_any_command_or_cache(self):
+        for policy in (None, 0, 1, 'false', [], {}):
+            with self.subTest(policy=policy), patch.object(module, 'command', side_effect=AssertionError('invalid policy cannot execute')) as command, \
+                    self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_PACKAGE_PLAN_CHANGED$'):
+                module.signed_planning_cache(base_request(), Path('/must-not-create'), '3.22', 'linux-virt', {}, [], verify_payload=policy)
+            command.assert_not_called()
+
+    def deferred_transaction_control(self, refusal=None):
+        steps = []; value = base_request(); original_expiry = value['expiresAt']
+        before = {'linux-virt': '6.12.100-r0'}; candidate = '6.12.118-r0'
+        package = b'synthetic package bytes; no native signature trust is claimed'
+        payload_proof = {'sha256': 'a'*64, 'size': 17, 'mode': 0o644, 'uid': 0, 'gid': 0}
+        payload_result = {'/lib/modules/6.12.118-0-virt/modules.alias': payload_proof}
+        error = ValueError('HARDENING_KERNEL_PREPARE_FAILED' if refusal == 'signature' else 'HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+        with tempfile.TemporaryDirectory(prefix='kernel-deferred-transaction-') as name, ExitStack() as stack:
+            directory = Path(name)/'transaction'; archive = directory/'cache'/('linux-virt-'+candidate+'.apk')
+            def planning(actual, target, branch, flavor, inventory, base, **options):
+                self.assertIs(actual, value); self.assertEqual(options, {'verify_payload': False})
+                self.assertEqual((target, branch, flavor, inventory), (directory, '3.22', 'linux-virt', before))
+                archive.write_bytes(package); steps.append('planning-copied'); return candidate
+            def verify(args, **options):
+                self.assertEqual(args, ['/sbin/apk', '--no-network', 'verify', str(archive)])
+                self.assertEqual(options, {'timeout': 8, 'value': value}); steps.append('transaction-signature')
+                if refusal == 'signature': raise error
+                return b''
+            def parse(path, flavor, version):
+                self.assertEqual((path, flavor, version), (archive, 'linux-virt', candidate))
+                self.assertEqual(path.read_bytes(), package); steps.append('transaction-payload')
+                if refusal == 'payload': raise error
+                return payload_result
+            def readonly_file(path, **kwargs):
+                if Path(path).as_posix() == '/etc/alpine-release': return b'3.22.0\n'
+                if Path(path).as_posix() == '/etc/apk/repositories': return b'https://dl-cdn.alpinelinux.org/alpine/v3.22/main\n'
+                self.fail('unexpected planning read')
+            replacements = {'read': readonly_file, 'package_context': lambda: {},
+                'installed_packages': lambda *args: dict(before), 'boot_baseline': lambda *args: {'bootloader': 'grub'},
+                'atomic': lambda *args: None, 'package_base': lambda *args: ['/sbin/apk'], 'signed_planning_cache': planning,
+                'private_cache_permissions': lambda *args: None, 'trusted_program': lambda *args: {'path': '/sbin/apk'},
+                'command': verify, 'kernel_payload': parse, 'cache_manifest': lambda *args: {archive.name: payload_proof},
+                'expected_dtb_tree': lambda *args: None, 'simulate_original': lambda *args, **kwargs: steps.append('simulate'),
+                'save_journal': lambda *args: self.fail('planning cannot persist a maintenance journal')}
+            for key, replacement in replacements.items(): stack.enter_context(patch.object(module, key, replacement))
+            stack.enter_context(patch.object(module.os, 'uname', return_value=types.SimpleNamespace(release='6.12.100-0-virt', machine='x86_64'), create=True))
+            stack.enter_context(patch.object(module.subprocess, 'Popen', side_effect=AssertionError('planning cannot install or launch services')))
+            if refusal:
+                with self.assertRaises(ValueError) as caught: module.source_transaction(value, directory)
+                self.assertIs(caught.exception, error)
+            else:
+                plan, transaction = module.source_transaction(value, directory)
+                self.assertEqual(plan['status'], 'available'); self.assertIs(transaction['payload'], payload_result)
+        self.assertEqual(value['expiresAt'], original_expiry)
+        return steps
+
+    def test_transaction_copy_has_one_complete_parse_after_native_verify_and_two_original_simulations(self):
+        self.assertEqual(self.deferred_transaction_control(), ['planning-copied', 'transaction-signature', 'transaction-payload', 'simulate', 'simulate'])
+
+    def test_invalid_transaction_signature_or_payload_refuses_before_simulation_or_journal(self):
+        self.assertEqual(self.deferred_transaction_control('signature'), ['planning-copied', 'transaction-signature'])
+        self.assertEqual(self.deferred_transaction_control('payload'), ['planning-copied', 'transaction-signature', 'transaction-payload'])
 
     def test_openrc_service_uses_the_installed_daemon_or_legacy_name(self):
         for names, aliases, expected in [
@@ -1919,6 +1989,42 @@ class KernelDeviceTreePlanTests(unittest.TestCase):
 
 
 class KernelMulticallDispatchTests(unittest.TestCase):
+    def test_depmod_child_umask_is_fixed_without_changing_parent_or_other_children(self):
+        cases = [(['/sbin/depmod', '-a', '6.12.118-0-virt'], 0o022),
+                 (['/sbin/kmod', 'depmod', '-a', '6.12.118-0-virt'], 0o022),
+                 (['/bin/busybox', 'depmod', '-a', '6.12.118-0-virt'], 0o022),
+                 (['/sbin/kmod', '--version'], -1), (['/bin/busybox', 'reboot'], -1),
+                 (['/usr/bin/mkinitfs', '--help'], -1), (['/usr/bin/python3', '-c', 'pass'], -1)]
+        for args, expected in cases:
+            with self.subTest(args=args), ExitStack() as stack:
+                captured = []
+                def popen(actual, **options):
+                    captured.append((actual, options))
+                    return types.SimpleNamespace(pid=987, wait=lambda **_: 0)
+                stack.enter_context(patch.object(module.subprocess, 'Popen', side_effect=popen))
+                stack.enter_context(patch.object(module, 'command_group_alive', return_value=False))
+                stack.enter_context(patch.object(module.os, 'umask', side_effect=AssertionError('parent umask must never change')))
+                for name, value in [('P_PID', 1), ('WEXITED', 2), ('WNOHANG', 4), ('WNOWAIT', 8), ('CLD_EXITED', 1)]:
+                    stack.enter_context(patch.object(module.os, name, value, create=True))
+                stack.enter_context(patch.object(module.os, 'waitid', return_value=types.SimpleNamespace(si_code=1, si_status=0), create=True))
+                original = list(args)
+                self.assertEqual(module.command(args, timeout=3), b'')
+                self.assertEqual(len(captured), 1); self.assertEqual(captured[0][1].get('umask', -1), expected)
+                self.assertEqual(args, original)
+
+    def test_signed_generated_metadata_still_requires_original_mode_and_complete_proof(self):
+        config = '/boot/config-virt'; proof = {'sha256': 'a'*64, 'size': 17, 'mode': 0o644, 'uid': 0, 'gid': 0}
+        transaction = {'candidateArtifacts': {config: {'sha256': 'b'*64}}, 'candidateModules': {'modules.alias': dict(proof)},
+                       'baseline': {'config': config, 'artifacts': {config: {'sha256': 'b'*64}}},
+                       'plan': {'candidateRelease': '6.12.118-0-virt', 'flavor': 'linux-virt'},
+                       'payload': {'/lib/modules/6.12.118-0-virt/modules.alias': proof}}
+        with patch.object(module, 'expected_dtb_tree', return_value=None):
+            self.assertIsNone(module.signed_output_metadata(transaction))
+            for key, changed in [('mode', 0o600), ('sha256', 'c'*64), ('size', 18), ('uid', 1), ('gid', 1)]:
+                transaction['candidateModules']['modules.alias'] = {**proof, key: changed}
+                with self.subTest(field=key), self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE$'):
+                    module.signed_output_metadata(transaction)
+
     def test_canonical_kmod_uses_only_fixed_depmod_argv0_without_mutating_caller_or_other_commands(self):
         for args, expected, executable in [
                 (['/usr/bin/kmod', 'depmod', '-a', '6.18.65-0-virt'], ['depmod', '-a', '6.18.65-0-virt'], '/usr/bin/kmod'),
@@ -1951,6 +2057,27 @@ class KernelMulticallDispatchTests(unittest.TestCase):
 @unittest.skipUnless(os.name == 'posix' and hasattr(os, 'waitid') and hasattr(os, 'getuid') and os.getuid() == 0,
                      'requires isolated Linux subprocess fixtures')
 class KernelCommandTests(unittest.TestCase):
+    def test_real_depmod_generates_original0644_under_parent0077_and_other_child_stays_private(self):
+        # The real depmod writes only this disposable -b tree; no live module
+        # directory is changed. Also exercise Python's native Popen umask.
+        tool = module.trusted_program('depmod')
+        with tempfile.TemporaryDirectory(prefix='incudal-depmod-child-mask-', dir='/var/lib') as directory:
+            root = Path(directory); release = '6.12.118-0-virt'
+            modules = root/'lib/modules'/release; modules.mkdir(parents=True)
+            for name in ['modules.order', 'modules.builtin', 'modules.builtin.modinfo']:
+                (modules/name).write_bytes(b'')
+            original = os.umask(0o077)
+            try:
+                module.command([*module.kernel_tool_command({'tools': {'depmod': tool}}, 'depmod'), '-b', str(root), '-a', release], timeout=8)
+                alias = modules/'modules.alias'
+                self.assertTrue(alias.is_file()); self.assertEqual(stat.S_IMODE(alias.stat().st_mode), 0o644)
+                private = root/'private-other-child'
+                module.command([sys.executable, '-c', 'from pathlib import Path;import sys;Path(sys.argv[1]).write_bytes(b"private")', str(private)], timeout=8)
+                self.assertEqual(stat.S_IMODE(private.stat().st_mode), 0o600)
+                self.assertEqual(os.umask(0o077), 0o077, 'depmod must not alter its parent umask')
+            finally:
+                os.umask(original)
+
     def test_real_canonical_kmod_help_dispatch_matches_the_original_depmod_alias(self):
         tool = module.trusted_program('depmod'); canonical = Path(tool['path'])
         if canonical.name != 'kmod':self.skipTest('the native host uses another depmod provider')

@@ -3915,11 +3915,13 @@ class NativeSystemdPolicy(unittest.TestCase):
         # Run real install -> runtime_package_command -> finally recovery.
         # Only OS I/O/proof adapters are mocked; complete transaction and phase
         # decisions stay real. All files and locks belong to this tempfile.
-        import copy,json
+        import copy,json,hashlib
         for failure in ['user-manager','network-state','manager-identity','command-spawn']:
             with self.policy_fixture()as fixture:
                 expected_error={'user-manager':'SYSTEM_SECURITY_SYSTEMD_USER_MANAGERS_ACTIVE','network-state':'SYSTEM_SECURITY_SYSTEMD_CONFIGURATION_CHANGED','manager-identity':'SYSTEM_SECURITY_SYSTEMD_PROCESS_CHANGED','command-spawn':'SYSTEM_SECURITY_QUERY_FAILED'}[failure]
                 before=fixture['journal'];proof=before['systemdPolicy'];baseline={**before['baselinePackages'],'nodejs:amd64':'24.22.3','postgresql-16:amd64':'16.16'};expected={**before['expectedPackages'],'nodejs:amd64':'24.22.3','postgresql-16:amd64':'16.16'}
+                client_record,client_archive,client_controls,tools,_=RuntimePsqlRepairAuthority.vendor()
+                baseline['postgresql-client-16:amd64']=expected['postgresql-client-16:amd64']=client_record['version']
                 original_protected=module.protected_hash
                 states={key:{'version':value,'status':'installed'}for key,value in baseline.items()}
                 backend={'pid':12,'start':'123','app':'/opt/incudal','environmentHash':'a'*64,'codeHash':'b'*64,'serviceHash':'c'*64,'unitHashes':{'/etc/systemd/system/incudal-backend.service':'d'*64}}
@@ -3934,7 +3936,12 @@ class NativeSystemdPolicy(unittest.TestCase):
                     if parts in [('/usr/bin/node',),('/proc','12','exe'),('/usr/lib/postgresql','16','bin/postgres'),('/proc','33','exe')]:return types.SimpleNamespace(stat=lambda:types.SimpleNamespace(st_dev=1,st_ino=2))
                     if parts==(database['data'],):return types.SimpleNamespace(stat=lambda:types.SimpleNamespace(st_uid=0))
                     return fixture['path'](*parts)
-                running={'backend':True,'database':True};dispatched=[];qualifications=[]
+                running={'backend':True,'database':True};dispatched=[];qualifications=[];client_acquisitions=[]
+                def acquire_client(name,version,architecture,role):
+                    self.assertEqual((name,version,architecture,role),('postgresql-client-16',client_record['version'],'amd64','before'))
+                    self.assertTrue(all(running.values()),'Before client cache must be acquired while the original runtime is live')
+                    client_acquisitions.append(running.copy())
+                    return client_record,client_archive,client_controls
                 def command(args,*_):
                     if args==['dpkg','--audit']:return ''
                     if args[0]=='runuser'and 'SELECT pg_database_size' in args[-1]:return '1'
@@ -3961,22 +3968,29 @@ class NativeSystemdPolicy(unittest.TestCase):
                     if failure=='network-state':current['state']['networkHash']='0'*64
                     if failure=='manager-identity':current['manager']['start']='1'
                     return current
-                tools=RuntimeDatabaseClients.tools()
                 def dump(path,original_database,source=None):
                     self.assertEqual(original_database,{**database,'clientTools':tools});self.assertIsNone(source)
-                    path.write_bytes(b'PGDMPfixture dump');path.chmod(0o600)
+                    path.write_bytes(RuntimeDatabaseClients.header(server_version='16.16',client_version='16.16'));path.chmod(0o600)
                 def protected(value,*args,**kwargs):return hashes[str(value)]if str(value)in hashes else original_protected(value,*args,**kwargs)
                 with contextlib.ExitStack()as stack:
+                    stack.enter_context(patch.object(module,'acquire_runtime_debian_archive',side_effect=acquire_client))
+                    stack.enter_context(patch.object(module,'runtime_payload_layout',return_value={}))
                     for context in [patch.object(module.pathlib,'Path',side_effect=path),patch.object(module,'protected_hash',side_effect=protected),patch.object(module,'backend_service_policy',return_value=({},App(),backend['unitHashes'],backend['serviceHash'])),patch.object(module,'backend_runtime_proof',return_value=backend),patch.object(module,'database_runtime_proof',return_value=database),patch.object(module,'runtime_database_client_files',return_value=tools),patch.object(module,'debian_installed_packages',return_value=baseline),patch.object(module,'debian_package_states',return_value=states),patch.object(module,'command',side_effect=command),patch.object(module,'prepare_runtime_systemd_policy',return_value=proof),patch.object(module,'prepare_runtime_payload',return_value={'fixture':True}),patch.object(module,'runtime_original_expected_arguments',side_effect=lambda _,changes:changes),patch.object(module,'verify_runtime_systemd_policy_packages'),patch.object(module,'runtime_library_file',return_value={'sha256':'1'*64}),patch.object(module,'runtime_systemd_qualification',side_effect=qualification),patch.object(module.os,'statvfs',return_value=types.SimpleNamespace(f_bavail=1024*1024,f_frsize=4096)),patch.object(module,'dump_runtime_database',side_effect=dump),patch.object(module,'verify_runtime_financial_integrity'),patch.object(module,'verify_runtime_health'),patch.object(module,'runtime_process_has_replaced_libraries',return_value=False),patch.object(module,'persist'),patch.object(module,'prepare_service_policy'),patch.object(module,'clean_service_policy')]:stack.enter_context(context)
                     complete=stack.enter_context(patch.object(module,'complete_runtime_package_transaction',wraps=module.complete_runtime_package_transaction));receipt=stack.enter_context(patch.object(module,'archive_runtime_receipt'))
                     with self.assertRaisesRegex(ValueError,expected_error)as error:module.install_runtime_patches(before['packages'],backend,database,{},expected)
                 self.assertEqual(str(error.exception),expected_error);fixture['recover'].assert_called_once_with()
                 self.assertTrue(all(running.values()),'original runtime must recover after '+failure);complete.assert_not_called();receipt.assert_not_called()
                 self.assertEqual(len(dispatched),int(failure=='command-spawn'))
+                self.assertEqual(client_acquisitions,[{'backend':True,'database':True}])
                 self.assertEqual(qualifications[-1],{'backend':False,'database':False},'fault is injected after both normal stops')
                 finished=json.loads((fixture['security']/'runtime-maintenance.json').read_text());self.assertEqual(finished['phase'],'aborted');self.assertNotIn('activatedBackendPID',finished)
                 self.assertFalse(fixture['source'].parent.exists());backups=list(fixture['security'].glob('runtime-backup-*'));self.assertEqual(len(backups),1)
-                self.assertEqual({path.name for path in backups[0].iterdir()},{'database.dump','database-after-drain.dump'})
+                self.assertEqual({path.name for path in backups[0].iterdir()},{'database.dump','database-after-drain.dump','psql-authority.json','client-authority'})
+                authority_raw=(backups[0]/'psql-authority.json').read_bytes();authority=json.loads(authority_raw)
+                self.assertEqual(authority['clientMajor'],16);self.assertEqual(authority['consumer']['record'],client_record)
+                self.assertEqual(finished['psqlAuthority']['sha256'],hashlib.sha256(authority_raw).hexdigest())
+                cached=backups[0]/'client-authority'/'before-postgresql-client-16-amd64.deb'
+                self.assertEqual(cached.read_bytes(),client_archive);self.assertEqual(cached.stat().st_mode&0o777,0o600)
 
 @unittest.skipUnless(sys.platform=='linux'and hasattr(os,'geteuid')and os.geteuid()==0,'real root-owned completion descriptors and SIGKILL; temporary evidence only, no services or database mutations')
 class NativeRuntimeCompletions(unittest.TestCase):
@@ -4305,6 +4319,34 @@ class RuntimePsqlRepairAuthority(unittest.TestCase):
         record,raw,controls,proof,contents=self.vendor()
         with patch.object(module,'runtime_payload_layout',return_value={}):
             self.assertEqual(module.runtime_psql_vendor_bytes(record,raw,controls,proof),contents['psql'])
+
+    def test_prepared_explicit_client_selection_requires_no_future_dump_or_legacy_authority(self):
+        _,_,_,proof,_=self.vendor();journal=self.journal();journal['phase']='prepared'
+        journal['backupDatabase']={**journal['database'],'clientTools':proof};frozen=copy.deepcopy(journal)
+        with patch.object(module,'runtime_database_legacy_baseline',side_effect=AssertionError('prepared explicit proof cannot need future dumps'))as legacy,patch.object(module,'runtime_database_legacy_before_clients',side_effect=AssertionError('prepared explicit proof cannot use legacy authority'))as clients,patch.object(module,'acquire_runtime_debian_archive')as acquire:
+            self.assertEqual(module.runtime_database_client_authority(journal['backupDatabase'],journal)[1:3],(16,proof))
+            self.assertEqual(module.runtime_psql_package(journal,16),('postgresql-client-16:amd64','16.16-1','16.16-1'))
+        self.assertNotIn('dumpEvidence',journal);self.assertEqual(journal,frozen)
+        legacy.assert_not_called();clients.assert_not_called();acquire.assert_not_called()
+
+    def test_prepared_explicit_client_selection_refuses_unknown_package_or_invalid_proof_before_acquisition(self):
+        _,_,_,proof,_=self.vendor()
+        for kind in ['missing-package','duplicate-architecture','wrong-package-major','missing-proof-file','invalid-proof-mode','foreign-client-major']:
+            with self.subTest(kind=kind):
+                journal=self.journal();journal['phase']='prepared';selected=copy.deepcopy(proof)
+                if kind=='missing-package':
+                    for field in ['baselinePackages','expectedPackages']:journal[field].pop('postgresql-client-16:amd64')
+                elif kind=='duplicate-architecture':
+                    for field in ['baselinePackages','expectedPackages']:journal[field]['postgresql-client-16:arm64']='16.16-1'
+                elif kind=='wrong-package-major':
+                    for field in ['baselinePackages','expectedPackages']:journal[field]['postgresql-client-16:amd64']='18.16-1'
+                elif kind=='missing-proof-file':selected['files'].pop('/usr/lib/postgresql/16/bin/pg_dump')
+                elif kind=='invalid-proof-mode':selected['files']['/usr/lib/postgresql/16/bin/psql']['mode']=0o644
+                else:selected=self.vendor(major=18)[3]
+                journal['backupDatabase']={**journal['database'],'clientTools':selected};frozen=copy.deepcopy(journal)
+                with patch.object(module,'acquire_runtime_debian_archive')as acquire,self.assertRaises(ValueError):
+                    module.prepare_runtime_psql_authority(journal,object())
+                acquire.assert_not_called();self.assertEqual(journal,frozen);self.assertNotIn('dumpEvidence',journal)
 
     def test_vendor_record_controls_bytes_and_complete_proof_cannot_drift(self):
         record,raw,controls,proof,_=self.vendor()
