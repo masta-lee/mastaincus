@@ -12,9 +12,11 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -1540,6 +1542,8 @@ class KernelPlanTests(unittest.TestCase):
         before = {'linux-virt': '6.12.100-r0'}; candidate = '6.12.118-r0'
         package = b'synthetic package bytes; no native signature trust is claimed'
         payload_proof = {'sha256': 'a'*64, 'size': 17, 'mode': 0o644, 'uid': 0, 'gid': 0}
+        cache_proofs = {'linux-virt-'+candidate+'.apk': {'sha256': module.digest(package), 'size': len(package), 'mode': 0o600, 'uid': 0, 'gid': 0},
+                        'APKINDEX.abc.tar.gz': {'sha256': module.digest(b'synthetic index'), 'size': 15, 'mode': 0o600, 'uid': 0, 'gid': 0}}
         payload_result = {'/lib/modules/6.12.118-0-virt/modules.alias': payload_proof}
         error = ValueError('HARDENING_KERNEL_PREPARE_FAILED' if refusal == 'signature' else 'HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
         with tempfile.TemporaryDirectory(prefix='kernel-deferred-transaction-') as name, ExitStack() as stack:
@@ -1548,7 +1552,9 @@ class KernelPlanTests(unittest.TestCase):
                 self.assertIs(actual, value); self.assertIs(options.pop('verify_payload'), False)
                 self.assertEqual(set(options), {'receipts'}); self.assertEqual(set(options['receipts']), {''})
                 self.assertEqual((target, branch, flavor, inventory), (directory, '3.22', 'linux-virt', before))
-                archive.write_bytes(package); steps.append('planning-copied'); return candidate
+                archive.write_bytes(package); (target/'cache'/'APKINDEX.abc.tar.gz').write_bytes(b'synthetic index')
+                options['receipts'].update({name: (proof, (1, 3, stat.S_IFREG|0o600, 0, 0, 1, proof['size'], 1, 1)) for name, proof in cache_proofs.items()})
+                steps.append('planning-copied'); return candidate
             def verify(args, **options):
                 self.assertEqual(args, ['/sbin/apk', '--no-network', 'verify', str(archive)])
                 self.assertEqual(options, {'timeout': 8, 'value': value}); steps.append('transaction-signature')
@@ -1568,7 +1574,7 @@ class KernelPlanTests(unittest.TestCase):
                 'atomic': lambda *args: None, 'package_base': lambda *args: ['/sbin/apk'], 'signed_planning_cache': planning,
                 'private_cache_permissions': lambda *args, **kwargs: None, 'trusted_program': lambda *args: {'path': '/sbin/apk'},
                 'cache_stat': lambda *args: (1, 2, stat.S_IFDIR | 0o700, 0, 0, 2, 0, 1, 1),
-                'command': verify, 'kernel_payload': parse, 'cache_manifest': lambda *args: {archive.name: payload_proof},
+                'command': verify, 'kernel_payload': parse, 'cache_manifest': lambda *args: dict(cache_proofs),
                 'expected_dtb_tree': lambda *args: None, 'simulate_original': lambda *args, **kwargs: steps.append('simulate'),
                 'save_journal': lambda *args: self.fail('planning cannot persist a maintenance journal')}
             for key, replacement in replacements.items(): stack.enter_context(patch.object(module, key, replacement))
@@ -1713,6 +1719,163 @@ class KernelPlanTests(unittest.TestCase):
                     else:
                         with self.assertRaises(ValueError):
                             module.kernel_payload(path, 'linux-virt', '6.12.118-r0')
+
+
+class KernelStreamAndClockTests(unittest.TestCase):
+    """Actual gzip/tar parsing and pure clock controls; no native signature claim."""
+    STREAM_BUFFER_BYTES=10*1024
+    def package(self, flavor='linux-virt', architecture='x86_64', extra=(), small_members=32):
+        release = '6.12.118-0-'+flavor[6:]; expected = {}
+        def entry(name, body=b'', **options):
+            info = tarfile.TarInfo(name); info.mode=0o644; info.uid=info.gid=0; info.size=len(body)
+            for key, value in options.items(): setattr(info, key, value)
+            return info, body
+        def tar(rows):
+            output = io.BytesIO()
+            with tarfile.open(fileobj=output, mode='w', format=tarfile.USTAR_FORMAT) as archive:
+                for info, body in rows: archive.addfile(info, io.BytesIO(body) if info.isfile() else None)
+            return gzip.compress(output.getvalue(), mtime=0)
+        kernel = (bytes(range(251))*9000)+b'kernel-tail'; module_body = (bytes(range(239))*5000)+b'module-tail'
+        rows = [entry('boot/vmlinuz-'+flavor[6:], kernel), entry('lib/modules/'+release+'/kernel/test.ko', module_body),
+                entry('boot/config-'+release, b'CONFIG_TEST=y\n'), entry('boot/System.map-'+release, b'fixture-map\n'),
+                entry('usr/share/kernel/'+flavor[6:]+'/kernel.release', (release+'\n').encode()),
+                entry('lib/modules/'+release+'/vmlinuz', type=tarfile.SYMTYPE, mode=0o777, linkname='/boot/vmlinuz-'+flavor[6:])]
+        rows += [entry('lib/modules/'+release+'/kernel/module'+str(i)+'.ko', bytes([i%251])*(137+(i%31)*67)) for i in range(small_members)]
+        if architecture == 'aarch64':
+            rows += [entry('boot/dtbs-'+flavor[6:], type=tarfile.DIRTYPE, mode=0o755),
+                     entry('boot/dtbs-'+flavor[6:]+'/vendor', type=tarfile.DIRTYPE, mode=0o755),
+                     entry('boot/dtbs-'+flavor[6:]+'/vendor/board.dtb', b'fixture-board')]
+        for info, body in rows:
+            if info.isdir(): expected['/'+info.name]={'directory':True,'mode':info.mode}
+            elif info.issym(): expected['/'+info.name]=module.module_alias_metadata(flavor)
+            else: expected['/'+info.name]={'sha256':hashlib.sha256(body).hexdigest(),'size':len(body),'mode':info.mode,'uid':0,'gid':0}
+        rows += [entry(name, body, **options) for name, body, options in extra]
+        control = ('pkgname = '+flavor+'\npkgver = 6.12.118-r0\narch = '+architecture+'\n').encode()
+        return tar([entry('.SIGN.RSA.test.pub', b'synthetic parser fixture')])+tar([entry('.PKGINFO', control)])+tar(rows), expected
+
+    def parse(self, data, flavor='linux-virt', architecture='x86_64', reference_buffer=False, changed_proof=False, buffer_override=None):
+        reads=[]; proofs=[]; base_decoder=gzip.GzipFile; base_open=tarfile.open
+        class Decoder(base_decoder):
+            def read(self, size=-1): reads.append(size); return super().read(size)
+        def opened(*args, **kwargs):
+            self.assertEqual(kwargs['mode'], 'r|'); self.assertIs(kwargs['ignore_zeros'], True)
+            self.assertEqual(kwargs['bufsize'], self.STREAM_BUFFER_BYTES)
+            if buffer_override is not None:
+                self.assertIn(buffer_override,(tarfile.RECORDSIZE,128*1024,1024*1024)); kwargs['bufsize']=buffer_override
+            elif reference_buffer: kwargs['bufsize']=tarfile.RECORDSIZE
+            return base_open(*args, **kwargs)
+        with tempfile.TemporaryDirectory(prefix='kernel-large-stream-') as name, ExitStack() as stack:
+            path=Path(name)/'fixture.apk'; path.write_bytes(data)
+            def proof(file, **options):
+                body=Path(file).read_bytes(); proofs.append((Path(file), options))
+                return {'sha256':'0'*64 if changed_proof and len(proofs)>1 else hashlib.sha256(body).hexdigest(),
+                        'size':len(body),'mode':0o600,'uid':0,'gid':0}
+            stack.enter_context(patch.object(module, 'file_proof', side_effect=proof))
+            stack.enter_context(patch.object(module.gzip, 'GzipFile', Decoder))
+            stack.enter_context(patch.object(module.tarfile, 'open', side_effect=opened))
+            stack.enter_context(patch.object(module.os, 'O_NOFOLLOW', getattr(os, 'O_NOFOLLOW', 0), create=True))
+            uname=stack.enter_context(patch.object(module.os, 'uname', return_value=types.SimpleNamespace(machine=architecture), create=True))
+            metadata=stack.enter_context(patch.object(module, 'kernel_metadata_paths', wraps=module.kernel_metadata_paths))
+            result=module.kernel_payload(path, flavor, '6.12.118-r0')
+            self.assertEqual(uname.call_count, 1); self.assertEqual(metadata.call_count, 1)
+            self.assertEqual(proofs, [(path, {'private':True,'limit':256*1024*1024}), (path, {'private':True})])
+            return result, reads
+
+    def test_large_concatenated_gzip_stream_preserves_all_outputs_and_fixed_read_bound(self):
+        for flavor in ('linux-virt','linux-lts'):
+            for architecture in ('x86_64','aarch64'):
+                with self.subTest(flavor=flavor, architecture=architecture):
+                    data, expected=self.package(flavor, architecture)
+                    result, reads=self.parse(data, flavor, architecture)
+                    reference, small_reads=self.parse(data, flavor, architecture, reference_buffer=True)
+                    self.assertEqual(result, expected); self.assertEqual(reference, expected)
+                    self.assertTrue(reads); self.assertTrue(all(0<size<=self.STREAM_BUFFER_BYTES for size in reads))
+                    self.assertIn(self.STREAM_BUFFER_BYTES, reads); self.assertIn(tarfile.RECORDSIZE, small_reads)
+
+    def test_many_small_and_large_members_preserve_complete_output_for_all_three_bounded_buffers(self):
+        data,expected=self.package(small_members=4096)
+        for size in (tarfile.RECORDSIZE,128*1024,1024*1024):
+            with self.subTest(bufsize=size):
+                result,reads=self.parse(data,buffer_override=size)
+                self.assertEqual(result,expected); self.assertTrue(all(0<read<=size for read in reads))
+
+    def test_large_stream_refuses_bad_gzip_crc_truncation_and_non_gzip_format(self):
+        data,_=self.package(); corrupted=bytearray(data); corrupted[-8]^=1
+        for bad in (b'ADB'+data[3:], bytes(corrupted), data[:-1], data[:-8], b'\x1f\x8bnot-gzip'):
+            with self.subTest(length=len(bad)), self.assertRaises((ValueError,OSError,EOFError,tarfile.TarError)):
+                self.parse(bad)
+
+    def test_large_stream_still_refuses_unknown_duplicate_and_foreign_owner_members(self):
+        for extra in (('../outside',b'x',{}), ('etc/passwd',b'x',{}), ('boot/vmlinuz-virt',b'duplicate',{}),
+                      ('lib/modules/6.12.118-0-virt/kernel/foreign.ko',b'x',{'uid':1}),
+                      ('lib/modules/6.12.118-0-virt/kernel/foreign.ko',b'x',{'gid':1}),
+                      ('lib/modules/6.12.118-0-virt/kernel/foreign.ko',b'x',{'mode':0o666})):
+            data,_=self.package(extra=[extra])
+            with self.subTest(extra=extra), self.assertRaises(ValueError): self.parse(data)
+
+    def test_large_stream_preserves_post_full_apk_proof_refusal(self):
+        data,_=self.package()
+        with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_CACHE_CHANGED$'):
+            self.parse(data, changed_proof=True)
+
+    def test_large_stream_preserves_expanded_byte_and_member_count_caps(self):
+        data,_=self.package()
+        for name, value in (('MAX_TREE_BYTES',1024*1024), ('MAX_TREE_FILES',3)):
+            with self.subTest(cap=name), patch.object(module,name,value), \
+                    self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_DISK_LOW$'):
+                self.parse(data)
+
+    def clock_source(self):
+        source=Path(__file__).with_name('host-kernel-lab-guest.sh').read_text()
+        function=re.search(r"(?ms)^clock_ready\(\) \{\n    LC_ALL=C chronyc -n tracking \| python3 -c '\n(.*?)\n'\n\}",source)
+        self.assertIsNotNone(function)
+        return source,function[0],function[1]
+
+    def clock_status(self, data):
+        _,_,program=self.clock_source(); output=io.StringIO(); errors=io.StringIO()
+        with patch.object(sys,'stdin',io.StringIO(data)), contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            with self.assertRaises(SystemExit) as caught: exec(compile(program,'clock_ready','exec'),{})
+        self.assertEqual(output.getvalue(),''); self.assertEqual(errors.getvalue(),'')
+        return caught.exception.code
+
+    def test_clock_wait_accepts_only_legal_normal_offset_with_original_five_second_boundary(self):
+        for value in ('0','0.000001','4.999999','5','5.','.5'):
+            for direction in ('fast','slow'):
+                with self.subTest(value=value,direction=direction):
+                    self.assertEqual(self.clock_status('System time : '+value+' seconds '+direction+' of NTP time\nLeap status : Normal\n'),0)
+
+    def test_clock_wait_refuses_unknown_nonfinite_malformed_or_excess_offset(self):
+        normal='System time : 0 seconds fast of NTP time\nLeap status : Normal\n'
+        bad=[normal.replace('Normal',value) for value in ('Not synchronised','Unknown','normal','PRIVATE_DO_NOT_EMIT','')]
+        bad += [normal.replace('0 seconds',value+' seconds') for value in ('5.000001','-0.1','+0.1','NaN','inf','5e0','1..2','')]
+        bad += ['Leap status : Normal\n','System time : 0 seconds fast of NTP time\n','',normal.replace('of NTP time','bad units')]
+        for data in bad:
+            with self.subTest(length=len(data)): self.assertEqual(self.clock_status(data),1)
+
+    def test_clock_wait_refuses_duplicate_fields_and_bounded_read_overflow(self):
+        normal='System time : 0 seconds fast of NTP time\nLeap status : Normal\n'
+        for data in (normal+'Leap status : Normal\n',normal+'Leap status : Unknown\n',
+                     normal+'System time : 1 seconds slow of NTP time\n',normal+'System time : malformed\n',normal+'x'*8193):
+            with self.subTest(length=len(data)): self.assertEqual(self.clock_status(data),1)
+
+    def test_candidate_verification_follows_original_bounded_clock_wait(self):
+        source,_,_=self.clock_source(); active=re.search(r'(?ms)^    activated\)\n(.*?)^        ;;',source)[1]
+        self.assertIn('host_ready; phase verify',active); self.assertNotIn('phase verify; host_ready',active)
+        self.assertLess(active.index('$(uname -r) == "$candidate"'),active.index('host_ready; phase verify'))
+        ready=re.search(r'(?ms)^host_ready\(\) \{\n(.*?)^\}',source)[1]
+        self.assertIn('for round in $(seq 1 45); do',ready); self.assertIn('if clock_ready; then return; fi',ready)
+        self.assertIn('sleep 2',ready); self.assertRegex(ready,r'done\s+return 1')
+        self.assertIn('set -Eeuo pipefail',source)
+
+    @unittest.skipUnless(os.name=='posix' and shutil.which('bash'), 'requires a POSIX bash fixture, no root or VM')
+    def test_clock_command_failure_cannot_be_converted_to_successful_parsed_output(self):
+        _,function,_=self.clock_source(); normal='System time : 0 seconds fast of NTP time\nLeap status : Normal\n'
+        script='set -Eeuo pipefail\nchronyc(){ cat; return "$E04_FAKE_STATUS"; }\n'+function+'\nif clock_ready; then exit 0; else exit 9; fi\n'
+        for status,expected in ((0,0),(7,9)):
+            with self.subTest(status=status):
+                result=subprocess.run(['bash','-c',script],input=normal,text=True,capture_output=True,
+                    env={**os.environ,'E04_FAKE_STATUS':str(status)},timeout=10)
+                self.assertEqual(result.returncode,expected); self.assertEqual(result.stdout,''); self.assertEqual(result.stderr,'')
 
 
 class KernelFreshCacheProofTests(unittest.TestCase):
@@ -1889,6 +2052,46 @@ class KernelFreshCacheProofTests(unittest.TestCase):
                 return result
             with patch.object(module, 'file_proof', side_effect=change), self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_CACHE_CHANGED$'):
                 module.private_cache_permissions(f.cache)
+
+    def test_final_full_manifest_refuses_after_simulation_content_change_even_with_unchanged_metadata(self):
+        with self.fixture() as f, ExitStack() as stack:
+            names=('APKINDEX.abc.tar.gz','linux-virt-6.12.118-r0.apk','linux-virt-6.12.118-r0.d09fb3a0.apk')
+            for name in names: f.put(name)
+            value=base_request(); directory=f.root/'transaction'; before={'linux-virt':'6.12.100-r0'}
+            receipts_box=[]; calls=[]; masked={}; sealed=[]; original_identity=module.module_alias_identity; original_encoded=module.encoded
+            def planning(actual,target,branch,flavor,inventory,base,**options):
+                self.assertIs(options['verify_payload'],False); receipts=options['receipts']; receipts_box.append(receipts)
+                for name in names: module.copy_checked(f.shared/name,target/'cache'/name,f.proof(f.shared/name,private=True),receipts=receipts)
+                return '6.12.118-r0'
+            def simulate(*args,**kwargs):
+                calls.append('simulate')
+                if len(calls)==2:
+                    target=directory/'cache'/names[-1]; body=target.read_bytes(); stamp=receipts_box[0][target.name][1]
+                    target.write_bytes(b'X'+body[1:]); masked[target.stat().st_ino]=stamp
+                    masked[(directory/'cache').stat().st_ino]=receipts_box[0]['']
+                    module.private_cache_permissions(directory/'cache',receipts=receipts_box[0])
+            def read(path,**kwargs):
+                if Path(path).as_posix()=='/etc/alpine-release': return b'3.22.0\n'
+                self.fail('unexpected final-manifest control read')
+            def encoded(value):
+                if isinstance(value,dict) and {'plan','cache','payload'} <= set(value):
+                    sealed.append(value); self.fail('changed content cannot seal a plan')
+                return original_encoded(value)
+            replacements={'read':read,'package_context':lambda:{},'installed_packages':lambda *args:dict(before),
+                'boot_baseline':lambda *args:{'bootloader':'grub'},'official_repositories':lambda *args:b'fixed-test-source\n',
+                'atomic':lambda *args:None,'trusted_program':lambda *args:{'path':'/sbin/apk'},
+                'signed_planning_cache':planning,'command':lambda *args,**kwargs:b'',
+                'kernel_payload':lambda *args:{},'expected_dtb_tree':lambda *args:None,'simulate_original':simulate,
+                'encoded':encoded,'save_journal':lambda *args:self.fail('changed content cannot publish a journal'),
+                'module_alias_identity':lambda info:masked.get(info.st_ino,original_identity(info))}
+            for key,replacement in replacements.items(): stack.enter_context(patch.object(module,key,replacement))
+            stack.enter_context(patch.object(module.os,'uname',return_value=types.SimpleNamespace(release='6.12.100-0-virt',machine='x86_64'),create=True))
+            # Model a content fault/coarse timestamp without claiming any specific
+            # filesystem can guarantee fresh timestamps. Full SHA must still refuse.
+            with self.assertRaisesRegex(ValueError,'^HARDENING_KERNEL_SOURCE_CHANGED$'):
+                module.source_transaction(value,directory)
+            self.assertEqual(calls,['simulate','simulate'])
+            self.assertEqual(sealed,[])
 
     def test_wrong_directory_or_malformed_receipt_refuses(self):
         for mutation in ('directory', 'missing', 'record', 'identity', 'proof', 'mode'):

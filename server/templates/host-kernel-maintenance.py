@@ -132,7 +132,6 @@ def read(path, private=False, limit=1024 * 1024):
             fail('HARDENING_KERNEL_SOURCE_CHANGED')
         return data
     except BaseException:
-        # fdopen owns the descriptor, including its exception path.
         raise
 
 
@@ -180,7 +179,7 @@ def copy_checked(source, destination, wanted, mode=None, gid=None, *, receipts=N
         copied = file_proof(temporary)
         if copied['size'] > wanted['size'] or copied['mode'] != wanted_mode or copied['gid'] != wanted_gid:
             fail('HARDENING_KERNEL_COPY_CHANGED')
-        # Only an exact authenticated prefix permits resuming this copy.
+        # Only authenticated copy prefixes.
         with source.open('rb') as original, temporary.open('rb') as partial:
             while True:
                 chunk = partial.read(1024 * 1024)
@@ -212,7 +211,7 @@ def copy_checked(source, destination, wanted, mode=None, gid=None, *, receipts=N
                 receipts[destination.name], receipts[''] = (dict(wanted), identity), parent
             finally: os.close(fd)
     finally:
-        # Preserve interrupted/unknown bytes for same-source recovery.
+        # Retain interrupted-copy evidence.
         pass
 
 
@@ -278,8 +277,7 @@ def trusted_program(name):
 
 def kernel_tool_command(baseline, name):
     tools = baseline['tools']
-    # Keep canonical proofs/journals and fixed multicall applets.
-    # Resolution keeps the original executable.
+    # Keep canonical identity; dispatch fixed applets.
     if {key: trusted_program(key) for key in tools} != tools:
         fail('HARDENING_KERNEL_SOURCE_CHANGED')
     if name not in {'depmod', 'reboot'} or name not in tools:
@@ -320,7 +318,6 @@ def command(args, timeout=8, value=None, *, stdout_only=False):
     if value is not None:
         current_request(value)
         timeout = min(timeout, max(0.001, (value['expiresAt'] - time.time() * 1000) / 1000))
-    # Bound descendants/output under the original deadline.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as errors:
         launch = {'executable': args[0]} if len(args) > 1 and Path(args[0]).name == 'kmod' and args[1] == 'depmod' else {}
         argv = [args[1], *args[2:]] if launch else args
@@ -330,7 +327,7 @@ def command(args, timeout=8, value=None, *, stdout_only=False):
         unreaped = True
         try:
             while True:
-                # Keep the leader unreaped to prevent PID reuse.
+                # Keep leader unreaped: no PID reuse.
                 exited = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
                 if os.fstat(out.fileno()).st_size + os.fstat(errors.fileno()).st_size > 4 * 1024 * 1024:
                     fail('HARDENING_KERNEL_PREPARE_FAILED')
@@ -346,8 +343,7 @@ def command(args, timeout=8, value=None, *, stdout_only=False):
             if value is not None:
                 current_request(value)
             out.seek(0); errors.seek(0)
-            # Inventory keeps rows and the shared stream cap.
-            # All callers keep failure checks.
+            # Keep inventory caps/failure checks.
             stdout = out.read(4 * 1024 * 1024)
             stderr = errors.read(4 * 1024 * 1024)
             if len(stdout) + len(stderr) > 4 * 1024 * 1024:
@@ -1165,15 +1161,17 @@ def cache_manifest(path):
 def kernel_payload(path, flavor, version):
     """Bound legacy payload bytes after native APK signature verification; reject unknown ADB."""
     initial = file_proof(path, private=True, limit=256 * 1024 * 1024)
-    expected_release = version_release(version, flavor)
+    expected_release = version_release(version, flavor); arch = os.uname().machine
     dtbs = dtb_root(flavor)[1:]
+    metadata_names = kernel_metadata_paths(flavor, expected_release)
+    release_text = (expected_release + '\n').encode()
     result, metadata, signed, total, count = {}, None, False, 0, 0
-    # Stream concatenated tar members to fit E2 memory.
+    # Bound tar streaming.
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source:
       if source.read(2) != b'\x1f\x8b':
         fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
       source.seek(0)
-      with gzip.GzipFile(fileobj=source) as decoder, tarfile.open(fileobj=decoder, mode='r|', ignore_zeros=True) as archive:
+      with gzip.GzipFile(fileobj=source) as decoder, tarfile.open(fileobj=decoder, mode='r|', ignore_zeros=True, bufsize=10*1024) as archive:
         for entry in archive:
             total += entry.size
             count += 1
@@ -1198,7 +1196,7 @@ def kernel_payload(path, flavor, version):
                 continue
             if entry.isdir():
                 if name == dtbs or name.startswith(dtbs + '/'):
-                    if os.uname().machine != 'aarch64' or entry.uid != 0 or entry.gid != 0 or entry.mode != 0o755 or \
+                    if arch != 'aarch64' or entry.uid != 0 or entry.gid != 0 or entry.mode != 0o755 or \
                             entry.size != 0 or entry.name.removeprefix('./') not in {name, name + '/'} or '/' + name in result:
                         fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
                     result['/' + name] = {'directory': True, 'mode': entry.mode}
@@ -1218,16 +1216,14 @@ def kernel_payload(path, flavor, version):
                 continue
             if not entry.isfile() or entry.uid != 0 or entry.gid != 0 or entry.mode & 0o022 or entry.size > 64 * 1024 * 1024:
                 fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-            metadata_names = kernel_metadata_paths(flavor, expected_release)
             permitted = name in {'boot/vmlinuz-' + flavor[6:], 'boot/config-' + flavor[6:], 'boot/System.map-' + flavor[6:]} or \
                 '/' + name in metadata_names.values() or \
                 name.startswith('lib/modules/' + expected_release + '/') or \
-                os.uname().machine == 'aarch64' and name.startswith(dtbs + '/') and name.endswith('.dtb') and entry.mode == 0o644
+                arch == 'aarch64' and name.startswith(dtbs + '/') and name.endswith('.dtb') and entry.mode == 0o644
             if not permitted or '/' + name in result:
                 fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
             if '/' + name in metadata_names.values() and entry.mode > 0o777:
                 fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-            release_text = (expected_release + '\n').encode()
             if '/' + name == metadata_names['release'] and entry.size != len(release_text):
                 fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
             stream = archive.extractfile(entry)
@@ -1249,7 +1245,7 @@ def kernel_payload(path, flavor, version):
     if not signed or metadata is None or '/boot/vmlinuz-' + flavor[6:] not in result or \
             not any(path.endswith(('.ko', '.ko.gz', '.ko.xz', '.ko.zst')) for path in result):
         fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-    for field, expected in {'pkgname': flavor, 'pkgver': version, 'arch': os.uname().machine}.items():
+    for field, expected in {'pkgname': flavor, 'pkgver': version, 'arch': arch}.items():
         if re.findall(r'^[ \t]*' + field + r'[ \t]*=[ \t]*([^\r\n]*)$', metadata, re.M) != [expected]:
             fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
     return result
@@ -1303,7 +1299,7 @@ def package_base(directory):
 
 
 def kernel_cache_locator(index_paths, flavor, version, architecture):
-    # apk update authenticated these immutable indexes. C is only a cache
+    # Index auth locates cache; APK trust still required.
     found = []
     for path in index_paths:
         before = file_proof(path, private=True, limit=16 * 1024 * 1024)
@@ -1584,17 +1580,21 @@ def source_transaction(value, directory, previous=None):
     archive = cache / (flavor + '-' + expected + '.apk')
     command([trusted_program('apk')['path'], '--no-network', 'verify', str(archive)], timeout=8, value=value)
     payload = kernel_payload(archive, flavor, expected)
+    if not reactivation:
+        private_cache_permissions(cache, receipts=receipts)
+        if not 2 <= len(receipts)-1 <= 32: fail('HARDENING_KERNEL_CACHE_UNKNOWN')
     transaction = {'plan': {'status': 'available', 'branch': branch, 'flavor': flavor, 'bootloader': baseline['bootloader'],
                            'runningRelease': running, 'installedVersion': before[flavor], 'candidateVersion': expected,
                            'candidateRelease': version_release(expected, flavor), 'planHash': None, 'reason': None},
                    'context': context, 'installed': before, 'expectedInstalled': {**before, flavor: expected},
-                   'baseline': baseline, 'cache': cache_manifest(cache), 'payload': payload, 'reactivation': reactivation,
+                   'baseline': baseline, 'cache': cache_manifest(cache) if reactivation else {name: dict(row[0]) for name, row in receipts.items() if name}, 'payload': payload, 'reactivation': reactivation,
                    'staging': None, 'candidateArtifacts': None, 'candidateModules': None}
     expected_dtb_tree(transaction)
     simulate_original(transaction, directory, value, before, reinstall=reactivation)
     simulate_original(transaction, directory, value, before, reinstall=reactivation)
     if installed_packages(value) != before or package_context() != context or boot_baseline(flavor, running) != baseline or cache_manifest(cache) != transaction['cache']:
         fail('HARDENING_KERNEL_SOURCE_CHANGED')
+    if not reactivation: private_cache_permissions(cache, receipts=receipts)
     transaction['plan']['planHash'] = digest(encoded({key: field for key, field in transaction.items() if key not in {'staging', 'candidateArtifacts', 'candidateModules'}}))
     current_request(value)
     return transaction['plan'], transaction

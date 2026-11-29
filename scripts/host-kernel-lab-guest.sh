@@ -91,6 +91,18 @@ PY
     date -u +%s > "$root/setup-finished"
     sync
 }
+clock_ready() {
+    LC_ALL=C chronyc -n tracking | python3 -c '
+import math,re,sys
+text=sys.stdin.read(8193)
+rows=re.findall(r"^System time\s*:\s*(.*?)\s*$",text,re.M)
+leaps=re.findall(r"^Leap status\s*:\s*(.*?)\s*$",text,re.M)
+offset=re.fullmatch(r"([0-9.]+) seconds (?:fast|slow) of NTP time",rows[0]) if len(rows)==1 else None
+try: value=float(offset[1]) if offset else None
+except ValueError: sys.exit(1)
+sys.exit(0 if len(text)<=8192 and leaps==["Normal"] and value is not None and math.isfinite(value) and value<=5 else 1)
+'
+}
 host_ready() {
     [[ $(findmnt -n -o FSTYPE /boot/efi) == vfat && $(findmnt -n -o FSTYPE /) == ext4 ]]
     [[ $(cat /sys/module/apparmor/parameters/enabled) == Y ]]
@@ -101,7 +113,7 @@ host_ready() {
     [[ -e /var/lib/lxcfs/proc/meminfo && -f /usr/share/lxc/config/common.conf.d/00-lxcfs.conf ]]
     incus query 'local:/1.0/instances?recursion=1&all-projects=true' | python3 -c 'import sys,json; assert json.load(sys.stdin)==[]'
     for round in $(seq 1 45); do
-        if chronyc -n tracking | grep -Eq '^Leap status[[:space:]]*:[[:space:]]*Normal'; then return; fi
+        if clock_ready; then return; fi
         sleep 2
     done
     return 1
@@ -127,7 +139,7 @@ case "$1" in
     activated)
         [[ $(uname -r) == "$candidate" && -f "$root/reboot-request" ]]
         [[ $(cat /proc/sys/kernel/random/boot_id) != "$(cat "$root/baseline-boot")" ]]
-        phase verify; host_ready
+        host_ready; phase verify
         cat /proc/sys/kernel/random/boot_id > "$root/candidate-boot"
         # Boot original bytes on separate read-only FAT media, on the same
         # root disk. GRUB still gives Linux the identical BOOT_IMAGE path.

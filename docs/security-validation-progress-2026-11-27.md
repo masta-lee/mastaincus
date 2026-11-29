@@ -1,5 +1,7 @@
 # 2026-11-27 安全验收当前进度
 
+最新：45a源码CI46304599500已30／30成功，显式f84候选Debian46307797935八阶段及正常QEMU退出全部成功，root lab69零skip，原单PG恢复与资金／配置／身份合同保持；只证明一次性Debian13事务，timer放行、原3116／OSS／生产仍待。B1 R24 prefix和原完整verifier实测23.320432491秒通过25秒余量，isolate原tcpi_unacked判据拒绝，不能单凭0推断远端收到数据；隔离未通过、3116未读，正常actor／guest收口。E04本批1cf模板／96c测试／b9cf guest，208方法111通过／97平台skip及Root类型／安全／备份守卫通过；保原10KiB、最终完整SHA和两simulate，先严格时钟等待再verify。新双架构59秒实启及恢复继续接续，整体三项未闭环统计保持。
+
 245e源码CI46300226560已30／30成功，具名预览46300416069必需17成功，kernel46300333623双失败：fresh副本及native verify真实通过后，AMD候选boot时钟就绪拒绝、ARM完整解析后首次simulate请求过期。按精确后续首因修测试等待顺序和流解析效率，不放宽原59秒或完整校验。E03新增只读原失败帧诊断13方法零skip、完整69方法64通过／5平台skip，Root SHA／原测试AST复核通过；产品9e、原停止门禁和零launch保护保持，实际Debian状态仍待同来源接续。B1原prefix输出合同已确认，部分捕获证明runtime前缀已完成；读不存在的失败命令process回执导致读取器拒绝，旧失败保持，R24只修canonical atomic artifact输出并继承原成功，完整恢复继续未完成。
 
 最新E04副本精修模板d01d0a67…／测试9c38aec1…已冻结，196方法100便携通过／96Linux专用跳过，Root类型与安全／备份／中断守卫通过。新建副本仅复用本次完整内容与FD九项身份回执，默认copy／双proof／prefix／reactivation保护保持；原59秒／8／10秒／128KiB与诊断锚未放宽。新同提交Linux及ARM实启仍待。完整Debian46295517865实际在2535后端停止确认门禁失败，四前阶段通过，client／recovery／complete未到；实际状态字段缺失，继续有界诊断，未确认stop零launch守卫不改。B1 R23失败于原operator probe要求atomic输出目录而prefix传入prefix目录的测试合同，未到verifier／3116；actor0／正常guest关机／无forced，继续原停止锚精修，不冒称身份或密码损坏。三项仍未整体闭环。
