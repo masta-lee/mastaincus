@@ -578,6 +578,269 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
                 self.assertEqual(self.lab.native_diagnostic_summaries(fake_path, first=True), [])
                 self.assertEqual(self.lab.native_diagnostic_summaries(fake_path), [])
 
+    def metadata_native_namespace(self):
+        source = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
+        body = source.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+        names = {'native_module_path', 'native_module_proof', 'diagnose_kernel_refusal',
+                 'diagnose_signed_output_metadata', 'diagnose_kernel_cache_replica'}
+        constants = {'MODULE_DIAGNOSTIC_NAMES', 'MODULE_DIAGNOSTIC_FIELDS'}
+        selected = [item for item in ast.parse(body).body if isinstance(item, ast.FunctionDef) and item.name in names or
+                    isinstance(item, ast.Assign) and any(isinstance(target, ast.Name) and target.id in constants for target in item.targets)]
+        self.assertEqual({item.name for item in selected if isinstance(item, ast.FunctionDef)}, names)
+        namespace = {'module': module, 'original_fail': module.fail, 'original_signed_output_metadata': module.signed_output_metadata,
+                     'original_kernel_cache_replica': module.kernel_cache_replica, 'sys': sys, 'json': json,
+                     're': __import__('re'), 'time': time}
+        exec(compile(ast.Module(body=selected, type_ignores=[]), '<native-metadata-observer-test>', 'exec'), namespace)
+        return namespace
+
+    def metadata_transaction(self, expected, actual, path='modules.dep'):
+        config = '/boot/config-virt'
+        return {'candidateArtifacts': {config: {'sha256': 'c'*64}}, 'candidateModules': {path: actual},
+                'baseline': {'config': config, 'artifacts': {config: {'sha256': 'c'*64}}},
+                'plan': {'candidateRelease': '6.12.118-0-virt', 'flavor': 'linux-virt'},
+                'payload': {'/lib/modules/6.12.118-0-virt/' + path: expected}}
+
+    def invoke_metadata_observer(self, namespace, transaction, error, output):
+        def original_fail(reason):
+            self.assertEqual(reason, error.args[0])
+            raise error
+        namespace['original_fail'] = original_fail
+        caller = {'observe': namespace['diagnose_signed_output_metadata']}
+        exec(compile('def stage_boot(transaction):\n    return observe(transaction)\n', module.__file__, 'exec'), caller)
+        with patch.object(module, 'fail', namespace['diagnose_kernel_refusal']), \
+                patch.object(module, 'expected_dtb_tree', return_value=None), \
+                patch.object(module, 'file_proof', side_effect=AssertionError('observer must not read files')) as read, \
+                patch.object(module, 'command', side_effect=AssertionError('observer must not run commands')) as command, \
+                contextlib.redirect_stderr(output), self.assertRaises(ValueError) as raised:
+            caller['stage_boot'](transaction)
+        self.assertIs(raised.exception, error)
+        read.assert_not_called(); command.assert_not_called()
+
+    def metadata_records(self, output):
+        prefix = 'E04_NATIVE_PRODUCT_FAILURE '
+        return [json.loads(line[len(prefix):]) for line in output.getvalue().splitlines() if line.startswith(prefix)]
+
+    def test_native_signed_module_mismatch_reads_only_original_failed_frame_and_keeps_caller(self):
+        proof = {'sha256': 'a'*64, 'size': 2048, 'mode': 0o644, 'uid': 0, 'gid': 0}
+        cases = [(key, {**proof, key: value}, proof, 'modules.dep') for key, value in
+                 [('sha256', 'b'*64), ('size', 2049), ('mode', 0o600), ('uid', 1), ('gid', 1)]]
+        cases += [('mode', {'directory': True, 'mode': 0o700}, {'directory': True, 'mode': 0o755}, 'kernel/drivers/net')]
+        for key, actual, expected, path in cases:
+            with self.subTest(field=key, path=path):
+                namespace = self.metadata_native_namespace(); output = io.StringIO()
+                error = ValueError('HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE')
+                self.invoke_metadata_observer(namespace, self.metadata_transaction(expected, actual, path), error, output)
+                rows = self.metadata_records(output); self.assertEqual(len(rows), 2)
+                self.assertEqual(rows[0]['callerFunction'], 'stage_boot')
+                self.assertEqual(rows[1]['callerFunction'], 'stage_boot')
+                self.assertEqual(rows[1]['callerLine'], rows[0]['callerLine'])
+                mismatch = rows[1]['moduleMismatch']
+                self.assertEqual(mismatch, {'relativePath': path, 'differences': {key: {'signed': expected[key], 'actual': actual[key]}}})
+                self.assertEqual(self.lab.native_diagnostic_summary(rows[1]), rows[1])
+                self.assertEqual(rows[1]['line'], 1672); self.assertEqual(error.args, ('HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE',))
+
+    def test_native_signed_module_mismatch_public_paths_and_types_are_bounded(self):
+        namespace = self.metadata_native_namespace(); path = namespace['native_module_path']; proof = namespace['native_module_proof']
+        for value in ['vmlinuz', 'modules.dep', 'modules.alias.bin', 'kernel/drivers/net/test.ko',
+                      'kernel/drivers/net/test.ko.gz', 'kernel/drivers/net/test.ko.xz', 'kernel/drivers/net/test.ko.zst']:
+            self.assertTrue(path(value)); self.assertTrue(self.lab.native_module_path(value))
+        for value in ['kernel', 'kernel/drivers/net']:
+            self.assertTrue(path(value, directory=True)); self.assertFalse(path(value))
+        for value in ['/private/id_rsa', '../modules.dep', 'kernel/../test.ko', 'kernel//test.ko', 'kernel/.hidden.ko',
+                      'build', 'source', 'kernel/' + 'a'*510 + '.ko', '', None, ['modules.dep']]:
+            self.assertFalse(path(value, directory=True)); self.assertFalse(self.lab.native_module_path(value, directory=True))
+        for value, kind in [(None, 'missing'), (object(), 'unknown'), ({'directory': True, 'mode': 0o755, 'target': '/PRIVATE'}, 'directory'),
+                            ({'symlink': True, 'target': '/PRIVATE'}, 'symlink'), ({'sha256': 'a'*64, 'size': 1}, 'file')]:
+            result = proof(value); self.assertEqual(result['type'], kind)
+            self.assertFalse(set(result) - {'type', 'sha256', 'size', 'mode', 'uid', 'gid'})
+            self.assertNotIn('PRIVATE', json.dumps(result)); self.assertNotIn('target', result)
+
+    def test_native_signed_module_mismatch_other_exception_or_frame_never_grants_diagnostic(self):
+        expected = {'sha256': 'a'*64, 'size': 1, 'mode': 0o644, 'uid': 0, 'gid': 0}
+        for scenario in ['other-code', 'other-frame', 'boot-payload-frame', 'hidden-only', 'unapproved-file-path']:
+            namespace = self.metadata_native_namespace(); output = io.StringIO()
+            transaction = self.metadata_transaction(expected, {**expected, 'size': 2})
+            code = 'HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE'
+            if scenario == 'other-code':
+                transaction['candidateArtifacts']['/boot/config-virt'] = {'sha256': 'b'*64}
+                code = 'HARDENING_KERNEL_BOOT_ARGUMENTS_CHANGED'
+            elif scenario == 'other-frame':
+                def unrelated(value): module.fail(code)
+                namespace['original_signed_output_metadata'] = unrelated
+            elif scenario == 'boot-payload-frame':
+                transaction['payload'] = {'/boot/unregistered': expected}
+            elif scenario == 'hidden-only':
+                transaction = self.metadata_transaction({**expected, 'target': '/PRIVATE_SIGNED'}, {**expected, 'target': '/PRIVATE_ACTUAL'})
+            elif scenario == 'unapproved-file-path':
+                transaction = self.metadata_transaction(expected, {**expected, 'size': 2}, 'kernel/id_rsa')
+            self.invoke_metadata_observer(namespace, transaction, ValueError(code), output)
+            self.assertTrue(all('moduleMismatch' not in row for row in self.metadata_records(output)))
+            self.assertNotIn('PRIVATE', output.getvalue()); self.assertNotIn('id_rsa', output.getvalue())
+
+    def test_native_signed_module_diagnostic_failure_preserves_original_exception(self):
+        proof = {'sha256': 'a'*64, 'size': 1, 'mode': 0o644, 'uid': 0, 'gid': 0}
+        for failed in ['proof', 'json', 'write', 'flush']:
+            namespace = self.metadata_native_namespace(); output = io.StringIO()
+            def diagnostic_error(*args, **kwargs): raise OSError('PRIVATE_DIAGNOSTIC_FAILURE')
+            if failed == 'proof': namespace['native_module_proof'] = diagnostic_error
+            elif failed == 'json': namespace['json'] = types.SimpleNamespace(dumps=diagnostic_error)
+            elif failed == 'write': output.write = diagnostic_error
+            elif failed == 'flush': output.flush = diagnostic_error
+            error = ValueError('HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE')
+            with self.subTest(failed=failed):
+                self.invoke_metadata_observer(namespace, self.metadata_transaction(proof, {**proof, 'size': 2}), error, output)
+                self.assertNotIn('PRIVATE', output.getvalue()); self.assertNotIn('target', output.getvalue())
+
+    def test_public_module_mismatch_rejects_unknown_or_malformed_fields(self):
+        base = {'reason': 'HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE', 'function': 'signed_output_metadata', 'line': 1672,
+                'moduleMismatch': {'relativePath': 'modules.dep', 'differences': {'sha256': {'signed': 'a'*64, 'actual': 'b'*64}}}}
+        self.assertEqual(self.lab.native_diagnostic_summary(base), base)
+        invalid = [{**base, 'private': 'PRIVATE'}, {**base, 'reason': 'HARDENING_REQUEST_EXPIRED'}, {**base, 'function': 'stage_boot'},
+                   {**base, 'line': 1662}, {**base, 'line': True}]
+        for key, values in [('size', [True, -1, 768*1024**2+1, float('nan'), 'PRIVATE']), ('mode', [True, -1, 0o1000]),
+                            ('uid', [True, -1, 2**32]), ('gid', [True, -1, 2**32]), ('sha256', ['A'*64, 'a'*63, 'PRIVATE']),
+                            ('type', ['PRIVATE', True, [], {}])]:
+            for value in values:
+                invalid.append({**base, 'moduleMismatch': {'relativePath': 'modules.dep', 'differences': {key: {'signed': None, 'actual': value}}}})
+        invalid += [{**base, 'moduleMismatch': value} for value in
+                    [{'relativePath': '/PRIVATE', 'differences': {}}, {**base['moduleMismatch'], 'target': '/PRIVATE'},
+                     {'relativePath': 'modules.dep', 'differences': {}}, {'relativePath': 'modules.dep', 'differences': {'target': {'signed': None, 'actual': '/PRIVATE'}}},
+                     {'relativePath': 'modules.dep', 'differences': {'size': {'signed': 1, 'actual': 1}}},
+                     {'relativePath': 'modules.dep', 'differences': {'size': {'signed': 1}}},
+                     {'relativePath': 'modules.dep', 'differences': {'size': {'signed': 1, 'actual': 2, 'private': '/PRIVATE'}}}]]
+        for record in invalid:
+            with self.subTest(record=record): self.assertIsNone(self.lab.native_diagnostic_summary(record))
+
+    def helper_observer_namespace(self, *, after_wall=2003.0):
+        namespace = self.metadata_native_namespace(); calls = []
+        usages = [types.SimpleNamespace(ru_utime=10.0, ru_stime=2.0), types.SimpleNamespace(ru_utime=11.0, ru_stime=2.5)]
+        resource_calls = []
+        def usage(who): resource_calls.append(who); return usages.pop(0)
+        monotonic, wall = [100.0, 103.0], [2000.0, after_wall]
+        namespace['resource'] = types.SimpleNamespace(RUSAGE_SELF='self-only', getrusage=usage)
+        namespace['time'] = types.SimpleNamespace(monotonic=lambda: monotonic.pop(0), time=lambda: wall.pop(0))
+        output = io.StringIO()
+        frame = types.SimpleNamespace(f_code=types.SimpleNamespace(co_name='signed_planning_cache', co_filename=module.__file__), f_lineno=1471)
+        namespace['sys'] = types.SimpleNamespace(_getframe=lambda _: frame, stderr=output)
+        def original(*args): calls.append(args); return result
+        result = object(); namespace['original_kernel_cache_replica'] = original
+        return namespace, calls, resource_calls, result, output
+
+    def test_native_cache_helper_observer_is_single_passthrough_and_self_cpu_only(self):
+        namespace, calls, resource_calls, result, output = self.helper_observer_namespace()
+        archive, native, value = object(), object(), {'expiresAt': 2_059_000, 'PRIVATE': 'never publish'}
+        before = dict(value)
+        self.assertIs(namespace['diagnose_kernel_cache_replica'](archive, native, value), result)
+        self.assertEqual(len(calls), 1); self.assertIs(calls[0][0], archive); self.assertIs(calls[0][1], native); self.assertIs(calls[0][2], value)
+        self.assertEqual(resource_calls, ['self-only', 'self-only']); self.assertEqual(value, before)
+        row = json.loads(output.getvalue().removeprefix('E04_NATIVE_HELPER_TRACE '))
+        self.assertEqual(row, {'helper': 'kernel_cache_replica', 'outcome': 'returned', 'elapsedMs': 3000, 'selfCpuMs': 1500,
+            'requestExpiresAtMs': 2_059_000, 'requestBeforeRemainingMs': 59000, 'requestAfterRemainingMs': 56000,
+            'callerFunction': 'signed_planning_cache', 'callerLine': 1471})
+        self.assertEqual(self.lab.native_diagnostic_summary(row), row); self.assertNotIn('PRIVATE', output.getvalue())
+
+    def test_native_cache_helper_failure_retains_expiry_and_original_exception(self):
+        namespace, calls, resource_calls, _, output = self.helper_observer_namespace(after_wall=2060.0)
+        namespace['sys'] = sys
+        error = ValueError('HARDENING_REQUEST_EXPIRED'); value = {'expiresAt': 2_059_000}
+        def original_fail(reason): self.assertEqual(reason, error.args[0]); raise error
+        namespace['original_fail'] = original_fail
+        class Location:
+            name = 'linux-virt.apk'
+            def __truediv__(self, name): return self
+            def mkdir(self, **kwargs): pass
+            def iterdir(self): return iter(())
+        location = Location()
+        def original(*args): calls.append(args); return module.kernel_cache_replica(*args)
+        namespace['original_kernel_cache_replica'] = original
+        with patch.object(module, 'ROOT', location), patch.object(module, 'protected', return_value=None), \
+                patch.object(module, 'file_proof', return_value={'sha256': 'a'*64}), \
+                patch.object(module, 'journal_present', return_value=False), patch.object(module, 'copy_checked', return_value=None), \
+                patch.object(module.os, 'replace', side_effect=AssertionError('expired request cannot publish')) as publish, \
+                patch.object(module, 'fail', namespace['diagnose_kernel_refusal']), contextlib.redirect_stderr(output), \
+                self.assertRaises(ValueError) as caught:
+            namespace['diagnose_kernel_cache_replica'](object(), location, value)
+        self.assertIs(caught.exception, error); self.assertEqual(len(calls), 1); self.assertEqual(value, {'expiresAt': 2_059_000})
+        publish.assert_not_called(); self.assertEqual(resource_calls, ['self-only', 'self-only'])
+        lines = output.getvalue().splitlines(); product = json.loads(lines[0].removeprefix('E04_NATIVE_PRODUCT_FAILURE '))
+        helper = json.loads(lines[1].removeprefix('E04_NATIVE_HELPER_TRACE '))
+        self.assertEqual(product['function'], 'current_request'); self.assertEqual(product['callerFunction'], 'kernel_cache_replica')
+        self.assertEqual(product['callerLine'], 1397); self.assertEqual(helper['outcome'], 'raised'); self.assertEqual(helper['requestAfterRemainingMs'], -1000)
+        self.assertEqual(self.lab.native_diagnostic_summary(product), product); self.assertEqual(self.lab.native_diagnostic_summary(helper), helper)
+
+    def test_native_cache_helper_diagnostic_unavailable_does_not_replace_result_or_error(self):
+        for failure in ['before-usage', 'after-usage', 'before-monotonic', 'after-monotonic', 'before-wall', 'after-wall', 'json', 'write', 'flush']:
+            for raises in [False, True]:
+                namespace, calls, _, result, output = self.helper_observer_namespace()
+                error = ValueError('HARDENING_REQUEST_EXPIRED'); value = {'expiresAt': 2_059_000}
+                def original(*args):
+                    calls.append(args)
+                    if raises: raise error
+                    return result
+                namespace['original_kernel_cache_replica'] = original
+                def diagnostic_error(*args, **kwargs): raise OSError('PRIVATE_OBSERVER_FAILURE')
+                if failure.endswith('usage') or failure.endswith('monotonic') or failure.endswith('wall'):
+                    attribute = 'getrusage' if failure.endswith('usage') else 'monotonic' if failure.endswith('monotonic') else 'time'
+                    host = namespace['resource'] if failure.endswith('usage') else namespace['time']; saved = getattr(host, attribute)
+                    count = [0]
+                    def observed(*args):
+                        count[0] += 1
+                        if count[0] == (1 if failure.startswith('before') else 2): diagnostic_error()
+                        return saved(*args)
+                    setattr(host, attribute, observed)
+                elif failure == 'json': namespace['json'] = types.SimpleNamespace(dumps=diagnostic_error)
+                elif failure == 'write': output.write = diagnostic_error
+                elif failure == 'flush': output.flush = diagnostic_error
+                with self.subTest(failure=failure, raises=raises):
+                    if raises:
+                        with self.assertRaises(ValueError) as caught: namespace['diagnose_kernel_cache_replica'](object(), object(), value)
+                        self.assertIs(caught.exception, error)
+                    else: self.assertIs(namespace['diagnose_kernel_cache_replica'](object(), object(), value), result)
+                    self.assertEqual(len(calls), 1); self.assertEqual(value, {'expiresAt': 2_059_000}); self.assertNotIn('PRIVATE', output.getvalue())
+                    if failure.startswith('before'):
+                        self.assertEqual(json.loads(output.getvalue().removeprefix('E04_NATIVE_HELPER_TRACE ')),
+                                         {'helper': 'kernel_cache_replica', 'outcome': 'returned' if not raises else 'raised', 'metricsUnavailable': True})
+        source = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text().split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+        install, = [item for item in ast.parse(source).body if isinstance(item, ast.If) and
+                    any(isinstance(node, ast.Name) and node.id == 'diagnose_kernel_cache_replica' for node in ast.walk(item))]
+        self.assertEqual(ast.unparse(install.test), "os.uname().machine == 'aarch64'")
+
+    def test_public_helper_summary_is_strict_and_keeps_first_latest_caps(self):
+        _, _, _, _, output = self.helper_observer_namespace()
+        base = {'helper': 'kernel_cache_replica', 'outcome': 'returned', 'elapsedMs': 3000, 'selfCpuMs': 1500,
+                'requestExpiresAtMs': 2_059_000, 'requestBeforeRemainingMs': 59000, 'requestAfterRemainingMs': 56000}
+        for record in [base, {**base, 'outcome': 'raised'}, {**base, 'callerFunction': 'signed_planning_cache', 'callerLine': 1471},
+                       {'helper': 'kernel_cache_replica', 'outcome': 'raised', 'metricsUnavailable': True}]:
+            self.assertEqual(self.lab.native_diagnostic_summary(record), record)
+        invalid = [{**base, 'helper': 'PRIVATE'}, {**base, 'outcome': 'PRIVATE'}, {**base, 'outcome': []},
+                   {**base, 'outcome': {}}, {**base, 'outcome': True}, {**base, 'childCpuMs': 1},
+                   {**base, 'callerFunction': 'signed_planning_cache'}, {**base, 'callerLine': 1},
+                   {**base, 'callerFunction': '/PRIVATE', 'callerLine': 1}, {**base, 'metricsUnavailable': True},
+                   {'helper': 'kernel_cache_replica', 'outcome': 'raised', 'metricsUnavailable': False}]
+        for key, lower, upper in [('elapsedMs', 0, 900000), ('selfCpuMs', 0, 900000), ('requestExpiresAtMs', 1, 2**53-1),
+                                  ('requestBeforeRemainingMs', -900000, 60000), ('requestAfterRemainingMs', -900000, 60000)]:
+            invalid += [{**base, key: value} for value in [True, float('nan'), 'PRIVATE', lower-1, upper+1]]
+        for record in invalid:
+            with self.subTest(record=record): self.assertIsNone(self.lab.native_diagnostic_summary(record))
+        raw = b''.join(b'E04_NATIVE_HELPER_TRACE ' + json.dumps({**base, 'elapsedMs': index}).encode() + b'\n' for index in range(13))
+        with tempfile.TemporaryDirectory(prefix='native-helper-cap-') as directory:
+            path = Path(directory)/'private.log'; path.write_bytes(raw)
+            self.assertEqual([row['elapsedMs'] for row in self.lab.native_diagnostic_summaries(path, first=True)], list(range(12)))
+            self.assertEqual([row['elapsedMs'] for row in self.lab.native_diagnostic_summaries(path)], list(range(1, 13)))
+            for status, phase in [(1, 'prepare-activation'), (0, 'pre-rollback')]:
+                public = io.StringIO()
+                with path.open('ab') as log, patch.object(self.lab.subprocess, 'run', return_value=types.SimpleNamespace(returncode=status)), \
+                        contextlib.redirect_stdout(public):
+                    lab = types.SimpleNamespace(dir=Path(directory), log=log, ssh=['PRIVATE_SSH'], arch='aarch64', accel='tcg', software_sha=False)
+                    if status:
+                        with self.assertRaisesRegex(ValueError, 'prepare-activation failed'): self.lab.Lab.phase(lab, phase)
+                    else: self.lab.Lab.phase(lab, phase)
+                self.assertEqual(public.getvalue().count('E04_NATIVE_HELPER_SUMMARY '), 12)
+                self.assertNotIn('E04_NATIVE_COMMAND_SUMMARY ', public.getvalue()); self.assertNotIn('PRIVATE', public.getvalue())
+            self.assertEqual(path.read_bytes(), raw)
+            with patch.object(self.lab.os, 'fstat', return_value=types.SimpleNamespace(st_size=32*1024**2+1)):
+                self.assertEqual(self.lab.native_diagnostic_summaries(path), [])
+
     def test_canonical_multicall_failure_retains_checked_two_stream_proofs_without_private_output(self):
         errors = b"kmod: unrecognized option '-a'\nPRIVATE_ERROR_AND_PATH\n"
         record = {**self.diagnostic(b'PRIVATE_STDOUT'), 'program': 'kmod', 'arguments': ['-a', '/private/DO_NOT_EMIT'],

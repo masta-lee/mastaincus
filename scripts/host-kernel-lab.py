@@ -108,7 +108,63 @@ def native_sha_qualification_summary(record, identity):
     return summary
 
 
+MODULE_DIAGNOSTIC_NAMES = {'vmlinuz', 'modules.alias', 'modules.alias.bin', 'modules.builtin',
+    'modules.builtin.alias.bin', 'modules.builtin.bin', 'modules.builtin.modinfo', 'modules.dep', 'modules.dep.bin',
+    'modules.devname', 'modules.order', 'modules.softdep', 'modules.symbols', 'modules.symbols.bin', 'modules.weakdep'}
+MODULE_DIAGNOSTIC_FIELDS = ('type', 'sha256', 'size', 'mode', 'uid', 'gid')
+def native_module_path(path, *, directory=False):
+    return (type(path) is str and len(path) <= 512 and (path in MODULE_DIAGNOSTIC_NAMES or re.fullmatch(
+        r'kernel/(?:[A-Za-z0-9_+-][A-Za-z0-9_.+-]*/)*[A-Za-z0-9_+-][A-Za-z0-9_.+-]*\.ko(?:\.(?:gz|xz|zst))?', path) is not None or
+        directory is True and re.fullmatch(r'kernel(?:/[A-Za-z0-9_+-][A-Za-z0-9_.+-]*)*', path) is not None))
+
+def native_module_mismatch_summary(record):
+    if type(record) is not dict or set(record) != {'relativePath', 'differences'} or not native_module_path(record['relativePath'], directory=True):
+        return None
+    changes = record['differences']
+    if type(changes) is not dict or not 1 <= len(changes) <= len(MODULE_DIAGNOSTIC_FIELDS) or set(changes) - set(MODULE_DIAGNOSTIC_FIELDS):
+        return None
+    result = {}
+    for key, pair in changes.items():
+        if type(pair) is not dict or set(pair) != {'signed', 'actual'} or pair['signed'] == pair['actual']:
+            return None
+        for item in pair.values():
+            if item is None:
+                continue
+            if key == 'type':
+                valid = item in {'file', 'directory', 'symlink', 'missing', 'unknown'} if type(item) is str else False
+            elif key == 'sha256':
+                valid = type(item) is str and re.fullmatch(r'[a-f0-9]{64}', item) is not None
+            else:
+                limit = {'size': 768 * 1024**2, 'mode': 0o777, 'uid': 2**32 - 1, 'gid': 2**32 - 1}[key]
+                valid = type(item) is int and 0 <= item <= limit
+            if not valid:
+                return None
+        result[key] = dict(pair)
+    return {'relativePath': record['relativePath'], 'differences': result}
+
+def native_helper_summary(record):
+    base = {'helper', 'outcome'}
+    metrics = {'elapsedMs', 'selfCpuMs', 'requestExpiresAtMs', 'requestBeforeRemainingMs', 'requestAfterRemainingMs'}
+    caller = {'callerFunction', 'callerLine'}
+    if type(record) is not dict or record.get('helper') != 'kernel_cache_replica' or \
+            type(record.get('outcome')) is not str or record['outcome'] not in {'returned', 'raised'}:
+        return None
+    if record.get('metricsUnavailable') is True:
+        return dict(record) if set(record) == base | {'metricsUnavailable'} else None
+    if set(record) not in (base | metrics, base | metrics | caller):
+        return None
+    for key, lower, upper in [('elapsedMs', 0, 900000), ('selfCpuMs', 0, 900000), ('requestExpiresAtMs', 1, 2**53 - 1),
+                               ('requestBeforeRemainingMs', -900000, 60000), ('requestAfterRemainingMs', -900000, 60000)]:
+        if type(record[key]) is not int or not lower <= record[key] <= upper:
+            return None
+    if caller <= set(record) and (type(record['callerFunction']) is not str or
+            re.fullmatch(r'[a-z_]{1,64}', record['callerFunction']) is None or type(record['callerLine']) is not int or not 0 < record['callerLine'] < 100000):
+        return None
+    return dict(record)
+
 def native_diagnostic_summary(diagnostic):
+    if isinstance(diagnostic, dict) and 'helper' in diagnostic:
+        return native_helper_summary(diagnostic)
     if not isinstance(diagnostic, dict):
         return None
     if 'function' in diagnostic:
@@ -124,6 +180,14 @@ def native_diagnostic_summary(diagnostic):
                     type(diagnostic.get('callerLine')) is int and 0 < diagnostic['callerLine'] < 100000):
                 return None
             summary.update(callerFunction=diagnostic['callerFunction'], callerLine=diagnostic['callerLine'])
+        if 'moduleMismatch' in diagnostic:
+            allowed = {'reason', 'function', 'line', 'moduleMismatch'}
+            if set(diagnostic) not in (allowed, allowed | {'callerFunction', 'callerLine'}):
+                return None
+            mismatch = native_module_mismatch_summary(diagnostic['moduleMismatch'])
+            if mismatch is None or diagnostic['reason'] != 'HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE' or diagnostic['function'] != 'signed_output_metadata' or diagnostic['line'] != 1672:
+                return None
+            summary['moduleMismatch'] = mismatch
         return summary
     programs = {'apk', 'depmod', 'kmod', 'busybox', 'mkinitfs', 'grub-mkconfig', 'grub-script-check',
                 'update-extlinux', 'chronyc', 'rc-service', 'incus'}
@@ -230,7 +294,7 @@ def native_diagnostic_summaries(path, first=False):
                 break
             if len(line) > 8 * 1024**2:
                 return []
-            prefixes = (b'E04_NATIVE_COMMAND_FAILURE ', b'E04_NATIVE_COMMAND_TRACE ', b'E04_NATIVE_PRODUCT_FAILURE ')
+            prefixes = (b'E04_NATIVE_COMMAND_FAILURE ', b'E04_NATIVE_COMMAND_TRACE ', b'E04_NATIVE_PRODUCT_FAILURE ', b'E04_NATIVE_HELPER_TRACE ')
             prefix = next((item for item in prefixes if line.startswith(item)), None)
             if prefix is None:
                 continue
@@ -432,7 +496,7 @@ class Lab:
                 tail = log.read(65536)
             # Publish fixed facts only; complete APK streams stay private.
             for summary in native_diagnostic_summaries(self.dir / 'private.log'):
-                kind = 'PRODUCT' if 'function' in summary else 'COMMAND'
+                kind = 'HELPER' if 'helper' in summary else 'PRODUCT' if 'function' in summary else 'COMMAND'
                 print('E04_NATIVE_' + kind + '_SUMMARY ' + json.dumps(summary, separators=(',', ':')), flush=True)
             codes = re.findall(rb'\b(?:HARDENING_[A-Z_]{1,90}|E04_GUEST_FAILURE phase=[a-z-]{1,30} line=[0-9]{1,5})\b', tail)
             # The guest's ERR trap runs after the Python driver and can emit
@@ -445,7 +509,7 @@ class Lab:
                 # Keep the first cold source/download timings as well as the
                 # existing final failure diagnostics; both use the same cap.
                 for summary in native_diagnostic_summaries(self.dir / 'private.log', first=True):
-                    kind = 'PRODUCT' if 'function' in summary else 'COMMAND'
+                    kind = 'HELPER' if 'helper' in summary else 'PRODUCT' if 'function' in summary else 'COMMAND'
                     print('E04_NATIVE_' + kind + '_SUMMARY ' + json.dumps(summary, separators=(',', ':')), flush=True)
             print(name + ' passed', flush=True)
 
@@ -462,7 +526,7 @@ class Lab:
             try:
                 self.log.flush()
                 for summary in native_diagnostic_summaries(self.dir / 'private.log'):
-                    kind = 'PRODUCT' if 'function' in summary else 'COMMAND'
+                    kind = 'HELPER' if 'helper' in summary else 'PRODUCT' if 'function' in summary else 'COMMAND'
                     print('E04_NATIVE_' + kind + '_SUMMARY ' + json.dumps(summary, separators=(',', ':')), flush=True)
             except Exception:
                 pass

@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import stat
 import sys
 import time
@@ -75,17 +76,46 @@ apparmor.KERNEL_JOURNAL_GUARD = module.assert_kernel_idle
 original_command = module.command
 original_popen = module.subprocess.Popen
 original_fail = module.fail
+MODULE_DIAGNOSTIC_NAMES = {'vmlinuz', 'modules.alias', 'modules.alias.bin', 'modules.builtin',
+    'modules.builtin.alias.bin', 'modules.builtin.bin', 'modules.builtin.modinfo', 'modules.dep', 'modules.dep.bin',
+    'modules.devname', 'modules.order', 'modules.softdep', 'modules.symbols', 'modules.symbols.bin', 'modules.weakdep'}
+MODULE_DIAGNOSTIC_FIELDS = ('type', 'sha256', 'size', 'mode', 'uid', 'gid')
+def native_module_path(path, *, directory=False):
+    return (type(path) is str and len(path) <= 512 and (path in MODULE_DIAGNOSTIC_NAMES or re.fullmatch(
+        r'kernel/(?:[A-Za-z0-9_+-][A-Za-z0-9_.+-]*/)*[A-Za-z0-9_+-][A-Za-z0-9_.+-]*\.ko(?:\.(?:gz|xz|zst))?', path) is not None or
+        directory is True and re.fullmatch(r'kernel(?:/[A-Za-z0-9_+-][A-Za-z0-9_.+-]*)*', path) is not None))
+
+def native_module_proof(proof):
+    if proof is None:
+        return {'type': 'missing'}
+    if type(proof) is not dict:
+        return {'type': 'unknown'}
+    result = {'type': 'directory' if proof.get('directory') is True else
+              'symlink' if proof.get('symlink') is True else 'file'}
+    if type(proof.get('sha256')) is str and re.fullmatch(r'[a-f0-9]{64}', proof['sha256']):
+        result['sha256'] = proof['sha256']
+    for key, limit in (('size', 768 * 1024**2), ('mode', 0o777), ('uid', 2**32 - 1), ('gid', 2**32 - 1)):
+        if type(proof.get(key)) is int and 0 <= proof[key] <= limit:
+            result[key] = proof[key]
+    return result
+
 def diagnose_kernel_refusal(reason):
     # execute(inspect) intentionally turns a private exception into a blocked
     # plan. Retain its actual product caller before that conversion happens.
-    frame = sys._getframe(1)
-    if frame.f_code.co_filename == module.__file__ and isinstance(reason, str) and re.fullmatch(r'HARDENING_[A-Z_]{1,90}', reason):
-        diagnostic = {'reason': reason, 'line': frame.f_lineno, 'function': frame.f_code.co_name}
-        caller = frame.f_back
-        if caller is not None and caller.f_code.co_filename == module.__file__ and \
-                re.fullmatch(r'[a-z_]{1,64}', caller.f_code.co_name) and 0 < caller.f_lineno < 100000:
-            diagnostic.update(callerFunction=caller.f_code.co_name, callerLine=caller.f_lineno)
-        print('E04_NATIVE_PRODUCT_FAILURE ' + json.dumps(diagnostic, separators=(',', ':')), file=sys.stderr, flush=True)
+    try:
+        frame = sys._getframe(1)
+        if frame.f_code.co_filename == module.__file__ and isinstance(reason, str) and re.fullmatch(r'HARDENING_[A-Z_]{1,90}', reason):
+            diagnostic = {'reason': reason, 'line': frame.f_lineno, 'function': frame.f_code.co_name}
+            caller = frame.f_back
+            observer = globals().get('diagnose_signed_output_metadata')
+            if caller is not None and callable(observer) and caller.f_code is observer.__code__:
+                caller = caller.f_back
+            if caller is not None and caller.f_code.co_filename == module.__file__ and \
+                    re.fullmatch(r'[a-z_]{1,64}', caller.f_code.co_name) and 0 < caller.f_lineno < 100000:
+                diagnostic.update(callerFunction=caller.f_code.co_name, callerLine=caller.f_lineno)
+            print('E04_NATIVE_PRODUCT_FAILURE ' + json.dumps(diagnostic, separators=(',', ':')), file=sys.stderr, flush=True)
+    except Exception:
+        pass
     return original_fail(reason)
 module.fail = diagnose_kernel_refusal
 def native_process_metrics(pid):
@@ -201,6 +231,77 @@ def diagnose_kernel_command(args, timeout=8, value=None, *, stdout_only=False):
     finally:
         module.subprocess.Popen = original_popen
 module.command = diagnose_kernel_command
+
+original_signed_output_metadata = module.signed_output_metadata
+def diagnose_signed_output_metadata(transaction):
+    try:
+        return original_signed_output_metadata(transaction)
+    except BaseException as error:
+        try:
+            if error.args == ('HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE',):
+                trace = error.__traceback__
+                while trace is not None:
+                    frame = trace.tb_frame
+                    if frame.f_code is original_signed_output_metadata.__code__ and frame.f_code.co_filename == module.__file__ and trace.tb_lineno == 1672:
+                        path, proof = frame.f_locals.get('path'), frame.f_locals.get('proof')
+                        signed, modules = frame.f_locals.get('signed'), frame.f_locals.get('modules')
+                        actual_proof = modules.get(path) if type(modules) is dict and type(path) is str else None
+                        is_directory = (type(proof) is dict and proof.get('directory') is True or
+                                        type(actual_proof) is dict and actual_proof.get('directory') is True)
+                        if native_module_path(path, directory=is_directory) and type(signed) is dict and signed.get(path) is proof:
+                            expected, actual = native_module_proof(proof), native_module_proof(actual_proof)
+                            changes = {key: {'signed': expected.get(key), 'actual': actual.get(key)}
+                                       for key in MODULE_DIAGNOSTIC_FIELDS if expected.get(key) != actual.get(key)}
+                            caller = sys._getframe(1)
+                            diagnostic = {'reason': error.args[0], 'line': trace.tb_lineno, 'function': 'signed_output_metadata',
+                                          'moduleMismatch': {'relativePath': path, 'differences': changes}}
+                            if caller.f_code.co_filename == module.__file__:
+                                diagnostic.update(callerFunction=caller.f_code.co_name, callerLine=caller.f_lineno)
+                            if changes:
+                                print('E04_NATIVE_PRODUCT_FAILURE ' + json.dumps(diagnostic, separators=(',', ':')), file=sys.stderr, flush=True)
+                        break
+                    trace = trace.tb_next
+        except Exception:
+            pass
+        raise
+module.signed_output_metadata = diagnose_signed_output_metadata
+
+original_kernel_cache_replica = module.kernel_cache_replica
+def diagnose_kernel_cache_replica(archive, native, value):
+    before = None
+    outcome = 'raised'
+    try:
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        caller = sys._getframe(1)
+        before = (time.monotonic(), usage.ru_utime + usage.ru_stime,
+                  value['expiresAt'], time.time() * 1000, caller.f_code.co_name, caller.f_lineno,
+                  caller.f_code.co_filename == module.__file__)
+    except Exception:
+        pass
+    try:
+        result = original_kernel_cache_replica(archive, native, value)
+        outcome = 'returned'
+        return result
+    finally:
+        try:
+            diagnostic = {'helper': 'kernel_cache_replica', 'outcome': outcome}
+            if before is None:
+                diagnostic['metricsUnavailable'] = True
+            else:
+                elapsed = time.monotonic() - before[0]
+                usage = resource.getrusage(resource.RUSAGE_SELF)
+                diagnostic.update(elapsedMs=max(0, int(elapsed * 1000)),
+                    selfCpuMs=max(0, int((usage.ru_utime + usage.ru_stime - before[1]) * 1000)),
+                    requestExpiresAtMs=before[2], requestBeforeRemainingMs=int(before[2] - before[3]),
+                    requestAfterRemainingMs=int(before[2] - time.time() * 1000))
+                if before[6]:
+                    diagnostic.update(callerFunction=before[4], callerLine=before[5])
+            print('E04_NATIVE_HELPER_TRACE ' + json.dumps(diagnostic, separators=(',', ':')), file=sys.stderr, flush=True)
+        except Exception:
+            pass
+if os.uname().machine == 'aarch64':
+    module.kernel_cache_replica = diagnose_kernel_cache_replica
+
 
 SHA_PROBE_DIGEST = 'fbbab289f7f94b25736c58be46a994c441fd02552cc6022352e3d86d2fab7c83'
 SHA_PROBE_PROGRAM = """import hashlib,json,time
