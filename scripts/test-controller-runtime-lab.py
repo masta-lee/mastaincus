@@ -1,13 +1,13 @@
 """Check the disposable controller's native contracts and private diagnostics."""
 
 import copy
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 import textwrap
 import sys
 import tempfile
@@ -553,6 +553,220 @@ class FailureReasonTests(unittest.TestCase):
                 raise ValueError(code)
         ''', {'code': code}, filename='foreign-file.py')
         self.assertEqual(lab.failure_reason(error), code)
+
+
+class BackendDrainDiagnosticTests(unittest.TestCase):
+    CODE = 'SYSTEM_SECURITY_BACKEND_DRAIN_UNCONFIRMED'
+
+    def setUp(self):
+        original_sources, original_drain = dict(lab.FAILURE_SOURCES), lab.BACKEND_DRAIN_SOURCE
+        self.addCleanup(lambda: (lab.FAILURE_SOURCES.clear(), lab.FAILURE_SOURCES.update(original_sources),
+                                setattr(lab, 'BACKEND_DRAIN_SOURCE', original_drain)))
+        self.product = Path(__file__).with_name('system-security-inventory.py')
+        self.assertTrue(lab.register_failure_source(self.product, 'P'))
+        self.assertTrue(lab.register_backend_drain_source(inventory, self.product))
+
+    def product_error(self, current=True, after=None, predicate=None):
+        """Reach the original product rejection without file or service actions."""
+        boot = '22222222-2222-4222-8222-222222222222'
+        policy = {'bootId': '11111111-1111-4111-8111-111111111111', 'token': 'a' * 32}
+        backend = {'pid': 123, 'start': '456', 'app': '/opt/incudal', 'environmentHash': 'e' * 64,
+                   'codeHash': 'c' * 64, 'serviceHash': 's' * 64, 'unitHashes': {}}
+        journal = {'systemdPolicy': policy, 'backend': backend, 'systemdBootPolicies': [{'bootId': boot}]}
+        before = {'MainPID': '123' if current else '0', 'ActiveState': 'active' if current else 'inactive',
+                  'Result': 'success'}
+        after = after or {'MainPID': '0' if current else '9', 'ActiveState': 'failed', 'Result': 'exit-code'}
+        states = [before, after]
+        calls = []
+
+        def command(args, timeout):
+            calls.append((args, timeout))
+            if args == ['systemctl', 'stop', 'incudal-backend.service']:
+                return ''
+            self.assertEqual(args, ['systemctl', 'show', 'incudal-backend.service',
+                                   '--property=MainPID,ActiveState,Result'])
+            return '\n'.join(key + '=' + value for key, value in states.pop(0).items())
+
+        patches = {
+            'validated_runtime_package_plan': ({'libc6:amd64': '1'}, {'libc6:amd64': '2'}, {}, ['libc6']),
+            'debian_package_states': {'libc6:amd64': {'version': '2', 'status': 'installed'}},
+            'verify_runtime_systemd_package_authority': None,
+            'verify_runtime_payload': {'unchanged': False, 'complete': False},
+            'runtime_systemd_policy_lineage': [policy], 'runtime_systemd_policy_history': {'actions': []},
+            'verify_runtime_original_dumps': None, 'preserve_runtime_past_boot_dumps': None,
+            'backend_runtime_proof': backend if current else None, 'verify_runtime_node_authority': None,
+            'runtime_boot_backup_database': None, 'runtime_boot_shared_database': None,
+            'prepare_runtime_systemd_boot_policy': {**policy, 'bootId': boot},
+            'write_runtime_maintenance': None, 'runtime_boot_dump_materials': [],
+            'runtime_boot_service_recovery': None, 'runtime_psql_boot_confirmation': None,
+            'runtime_boot_launch_for_backend': None,
+        }
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(inventory.pathlib, 'Path',
+                                             return_value=SimpleNamespace(read_text=lambda: boot)))
+            for name, value in patches.items():
+                stack.enter_context(patch.object(inventory, name, return_value=value))
+            stack.enter_context(patch.object(inventory, 'command', side_effect=command))
+            if predicate is not None:
+                stack.enter_context(patch.object(inventory, 'runtime_boot_drain_confirmed', side_effect=predicate))
+            try:
+                inventory.prepare_runtime_boot_recovery(journal)
+            except ValueError as error:
+                self.assertEqual(str(error), self.CODE)
+                self.assertNotIn('databaseServiceRecoveryLaunches', journal['bootRecoveries'][boot])
+                return error, calls
+        self.fail('The original unconfirmed drain must refuse before any PG launch')
+
+    def test_original_rejection_exports_fixed_state_and_preserves_service_actions(self):
+        error, calls = self.product_error()
+        trace = error.__traceback__
+        while trace.tb_next:
+            trace = trace.tb_next
+        self.assertIs(trace.tb_frame.f_code, inventory.prepare_runtime_boot_recovery.__code__)
+        reason = lab.failure_reason(error)
+        self.assertTrue(reason.endswith('_PID0_ASFAILED_RSEXIT_CODE_C1_S1_PHSTOPPING_BACKEND_RQ1'))
+        self.assertIn('_L' + str(trace.tb_lineno), reason)
+        self.assertRegex(reason, r'^[A-Z][A-Z0-9_]{1,199}$')
+        self.assertEqual(calls, [(['systemctl', 'show', 'incudal-backend.service',
+                                '--property=MainPID,ActiveState,Result'], 20),
+                               (['systemctl', 'stop', 'incudal-backend.service'], 36 * 60),
+                               (['systemctl', 'show', 'incudal-backend.service',
+                                '--property=MainPID,ActiveState,Result'], 20)])
+
+    def test_no_current_backend_and_absent_stop_request_are_boolean_observations(self):
+        error, calls = self.product_error(current=False)
+        self.assertTrue(lab.failure_reason(error).endswith('_PID9_ASFAILED_RSEXIT_CODE_C0_S0_PHPREPARED_RQ0'))
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(any(args[:2] == ['systemctl', 'stop'] for args, _ in calls))
+
+    def test_longest_reviewed_fields_remain_bounded_without_accessing_other_values(self):
+        reason = lab.backend_drain_state_reason(self.CODE + '_L9999999_FROM9999999',
+            {'MainPID': '2147483647', 'ActiveState': 'deactivating', 'Result': 'start-limit-hit'},
+            {'secret': 'PRIVATE_CURRENT'}, False,
+            {'phase': 'stopping-database', 'stopRequested': False, 'token': 'PRIVATE_TOKEN',
+             'unrelatedJournal': {'password': 'PRIVATE_PASSWORD'}})
+        self.assertTrue(reason.endswith('_PID2147483647_ASDEACTIVATING_RSSTART_LIMIT_HIT_C1_S0_PHSTOPPING_DATABASE_RQ0'))
+        self.assertRegex(reason, r'^[A-Z][A-Z0-9_]{1,199}$')
+        self.assertNotIn('PRIVATE', reason)
+
+    def test_unknown_types_values_and_extra_state_fields_are_not_emitted(self):
+        defaults = ({'MainPID': '0', 'ActiveState': 'failed', 'Result': 'exit-code'}, None, True,
+                    {'phase': 'stopping-backend', 'stopRequested': True})
+        cases = []
+        for value in (True, 0, '', '-1', '01', '2147483648', '9' * 100, '\u0661', 'PRIVATE_PID'):
+            state = dict(defaults[0]); state['MainPID'] = value; cases.append((state, *defaults[1:]))
+        for key, value in (('ActiveState', 'PRIVATE_STATE'), ('ActiveState', True),
+                           ('Result', 'PRIVATE_RESULT'), ('Result', 1)):
+            state = dict(defaults[0]); state[key] = value; cases.append((state, *defaults[1:]))
+        cases.extend([(None, *defaults[1:]), ({**defaults[0], 'secret': 'PRIVATE_STATE'}, *defaults[1:]),
+                      (defaults[0], object(), *defaults[2:]), (defaults[0], None, 1, defaults[3]),
+                      (defaults[0], None, True, None),
+                      (defaults[0], None, True, {**defaults[3], 'phase': 'PRIVATE_PHASE'}),
+                      (defaults[0], None, True, {**defaults[3], 'stopRequested': 'PRIVATE_REQUEST'}),
+                      (defaults[0], None, True, {**defaults[3], 'stopRequested': 1})])
+        for i, values in enumerate(cases):
+            with self.subTest(case=i):
+                self.assertEqual(lab.backend_drain_state_reason(self.CODE, *values), self.CODE)
+
+    def test_dictionary_and_string_subclasses_cannot_execute_diagnostic_accessors(self):
+        class UnreviewedDict(dict):
+            def get(self, *_): raise AssertionError('PRIVATE_ACCESSOR_MUST_NOT_RUN')
+        class UnreviewedString(str):
+            def upper(self): raise AssertionError('PRIVATE_STRING_MUST_NOT_RUN')
+        state = {'MainPID': '0', 'ActiveState': 'failed', 'Result': 'exit-code'}
+        recovery = {'phase': 'stopping-backend', 'stopRequested': True}
+        for values in [(UnreviewedDict(state), None, True, recovery),
+                       (state, UnreviewedDict(), True, recovery),
+                       (state, None, True, UnreviewedDict(recovery)),
+                       ({**state, 'ActiveState': UnreviewedString('failed')}, None, True, recovery)]:
+            self.assertEqual(lab.backend_drain_state_reason(self.CODE, *values), self.CODE)
+
+    def test_an_overlong_existing_reason_is_preserved_without_appending_fields(self):
+        reason = 'A' * 199
+        self.assertEqual(lab.backend_drain_state_reason(reason,
+            {'MainPID': '0', 'ActiveState': 'failed', 'Result': 'exit-code'}, None, True,
+            {'phase': 'stopping-backend', 'stopRequested': True}), reason)
+
+    def test_same_filename_and_function_name_cannot_forge_the_original_code_object(self):
+        namespace = {}
+        exec(compile("def prepare_runtime_boot_recovery():\n"
+                     "    state = {'MainPID': '0', 'ActiveState': 'failed', 'Result': 'exit-code'}\n"
+                     "    current, stop_issued = None, True\n"
+                     "    recovery = {'phase': 'stopping-backend', 'stopRequested': True}\n"
+                     "    raise ValueError('" + self.CODE + "')\n", str(self.product), 'exec'), namespace)
+        try:
+            namespace['prepare_runtime_boot_recovery']()
+        except ValueError as error:
+            self.assertNotIn('_PID', lab.failure_reason(error))
+        else:
+            self.fail('Expected the foreign fixed-code refusal')
+
+    def test_a_foreign_innermost_origin_cannot_use_the_real_outer_product_frame(self):
+        def foreign(*_, **__):
+            raise ValueError(self.CODE)
+        error, _ = self.product_error(predicate=foreign)
+        self.assertNotIn('_PID', lab.failure_reason(error))
+
+    def test_truncated_trace_does_not_authorize_an_unseen_origin(self):
+        error, _ = self.product_error()
+        def outer(depth):
+            if depth:
+                return outer(depth - 1)
+            raise error
+        try:
+            outer(70)
+        except ValueError as caught:
+            self.assertNotIn('_PID', lab.failure_reason(caught))
+        else:
+            self.fail('Expected the original refusal')
+
+    def test_missing_binding_wrong_exception_type_and_wrong_code_do_not_export_state(self):
+        error, _ = self.product_error()
+        with patch.object(lab, 'BACKEND_DRAIN_SOURCE', None):
+            self.assertNotIn('_PID', lab.failure_reason(error))
+        class ForeignError(ValueError): pass
+        foreign = ForeignError(self.CODE).with_traceback(error.__traceback__)
+        self.assertNotIn('_PID', lab.failure_reason(foreign))
+        error.args = ('SYSTEM_SECURITY_DATABASE_PROCESS_CHANGED',)
+        self.assertNotIn('_PID', lab.failure_reason(error))
+
+    def test_registration_requires_registered_product_filename_and_module_globals(self):
+        foreign = ModuleType('foreign_product')
+        foreign.__file__ = str(self.product)
+        foreign.prepare_runtime_boot_recovery = inventory.prepare_runtime_boot_recovery
+        for module, path in [(SimpleNamespace(prepare_runtime_boot_recovery=inventory.prepare_runtime_boot_recovery), self.product),
+                             (foreign, self.product),
+                             (inventory, Path('/private/system-security-inventory.py'))]:
+            with self.subTest(path=str(path)):
+                self.assertFalse(lab.register_backend_drain_source(module, path))
+                self.assertIsNone(lab.BACKEND_DRAIN_SOURCE)
+        with patch.object(inventory, '__file__', '/private/foreign.py'):
+            self.assertFalse(lab.register_backend_drain_source(inventory, self.product))
+        lab.FAILURE_SOURCES.clear()
+        self.assertFalse(lab.register_backend_drain_source(inventory, self.product))
+
+    def test_failed_optional_registration_clears_stale_binding_without_replacing_refusal(self):
+        error, _ = self.product_error()
+        trace = error.__traceback__
+        with patch.object(lab, 'FAILURE_SOURCES', Mock(get=Mock(side_effect=OSError('PRIVATE_REGISTRATION_ERROR')))):
+            self.assertFalse(lab.register_backend_drain_source(inventory, self.product))
+        self.assertIsNone(lab.BACKEND_DRAIN_SOURCE)
+        self.assertNotIn('_PID', lab.failure_reason(error))
+        self.assertIs(error.__traceback__, trace)
+        self.assertEqual(str(error), self.CODE)
+
+    def test_diagnostic_and_publication_failures_preserve_original_exception_and_trace(self):
+        error, calls = self.product_error()
+        trace = error.__traceback__
+        with (patch.object(lab, 'backend_drain_state_reason', side_effect=OSError('PRIVATE_DIAGNOSTIC_ERROR')),
+              patch.object(lab, 'capture_guest_failure', side_effect=OSError('PRIVATE_TRACE_ERROR')),
+              patch.object(lab, 'guest_event', side_effect=OSError('PRIVATE_SERIAL_ERROR'))):
+            reason = lab.failure_reason(error)
+            self.assertNotIn('_PID', reason)
+            lab.report_guest_failure({'challenge': 'test-only'}, 'database', error)
+        self.assertIs(error.__traceback__, trace)
+        self.assertEqual(str(error), self.CODE)
+        self.assertEqual(len(calls), 3)
 
 
 class KeyErrorDiagnosticTests(unittest.TestCase):

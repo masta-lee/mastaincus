@@ -15,6 +15,7 @@ import sys
 import tarfile
 import time
 import traceback
+import types
 import uuid
 
 IMAGE_URL = ('https://cloud.debian.org/images/cloud/trixie/20261103-2651/'
@@ -25,6 +26,7 @@ JOURNAL = Path('/var/lib/incudal-system-security/runtime-maintenance.json')
 BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
 PHASES = ('install', 'candidate', 'installed', 'reboot', 'database', 'client', 'recovery', 'complete')
 FAILURE_SOURCES = {}
+BACKEND_DRAIN_SOURCE = None
 
 
 def need(condition, code):
@@ -105,6 +107,74 @@ def register_failure_source(path, label):
 def stat_is_regular_source(info, path):
     import stat
     return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not path.is_symlink() and 0 < info.st_size <= 1024 * 1024
+
+
+def register_backend_drain_source(module, path):
+    """Bind only the function loaded from the already checked product source."""
+    global BACKEND_DRAIN_SOURCE
+    BACKEND_DRAIN_SOURCE = None
+    try:
+        filename = str(path)
+        source = FAILURE_SOURCES.get(filename)
+        if type(module) is not types.ModuleType or source is None or source['label'] != 'P':
+            return False
+        function = module.__dict__.get('prepare_runtime_boot_recovery')
+        if (type(function) is not types.FunctionType or function.__globals__ is not module.__dict__
+                or function.__code__.co_name != 'prepare_runtime_boot_recovery'
+                or function.__code__.co_filename != filename or module.__file__ != filename):
+            return False
+        BACKEND_DRAIN_SOURCE = (function.__code__, filename, module.__dict__)
+        return True
+    except BaseException:
+        return False
+
+
+def backend_drain_state_reason(reason, state, current, stop_issued, recovery):
+    # No other local, journal field, output or value is inspected or emitted.
+    if (type(state) is not dict or len(state) != 3
+            or set(state) != {'MainPID', 'ActiveState', 'Result'}
+            or type(current) not in (dict, type(None)) or type(stop_issued) is not bool
+            or type(recovery) is not dict):
+        return reason
+    pid, active, result = (state.get(key) for key in ('MainPID', 'ActiveState', 'Result'))
+    phase, requested = recovery.get('phase'), recovery.get('stopRequested', False)
+    if (type(pid) is not str or not re.fullmatch(r'0|[1-9][0-9]{0,9}', pid) or int(pid) >= 2**31
+            or type(active) is not str or active not in ('active', 'reloading', 'inactive', 'failed',
+                'activating', 'deactivating', 'maintenance', 'refreshing')
+            or type(result) is not str or result not in ('success', 'exit-code', 'signal', 'core-dump',
+                'timeout', 'resources', 'protocol', 'start-limit-hit', 'watchdog', 'oom-kill')
+            or type(phase) is not str or phase not in ('prepared', 'stopping-backend', 'drained', 'stopping-database')
+            or type(requested) is not bool):
+        return reason
+    details = (f'_PID{pid}_AS{active.upper()}_RS{result.upper().replace("-", "_")}'
+               f'_C{int(current is not None)}_S{int(stop_issued)}'
+               f'_PH{phase.upper().replace("-", "_")}_RQ{int(requested)}')
+    return reason + details if len(reason) + len(details) <= 199 else reason
+
+
+def backend_drain_failure_reason(error, reason):
+    try:
+        source = BACKEND_DRAIN_SOURCE
+        if (source is None or type(error) is not ValueError or len(error.args) != 1
+                or type(error.args[0]) is not str
+                or error.args[0] != 'SYSTEM_SECURITY_BACKEND_DRAIN_UNCONFIRMED'):
+            return reason
+        trace, last = error.__traceback__, None
+        for _ in range(64):
+            if trace is None:
+                break
+            last, trace = trace, trace.tb_next
+        if trace is not None or last is None:
+            return reason
+        frame = last.tb_frame
+        if (frame.f_code is not source[0] or frame.f_code.co_filename != source[1]
+                or frame.f_globals is not source[2]):
+            return reason
+        values = frame.f_locals
+        return backend_drain_state_reason(reason, values.get('state'), values.get('current', object()),
+            values.get('stop_issued'), values.get('recovery'))
+    except BaseException:
+        return reason  # optional diagnosis cannot replace the original refusal
 
 
 def keyerror_context(error):
@@ -268,6 +338,8 @@ def failure_reason(error):
     if isinstance(error, KeyError):
         return keyerror_reason(error)
     reason = str(error)
+    original_error = error
+    drain_error = reason == 'SYSTEM_SECURITY_BACKEND_DRAIN_UNCONFIRMED'
     if not re.fullmatch(r'[A-Z][A-Z0-9_]{1,100}', reason):
         return type(error).__name__.upper()
     archive_error = reason == 'SYSTEM_SECURITY_ARCHIVE_UNREVIEWED'
@@ -299,6 +371,8 @@ def failure_reason(error):
     reason += '_L' + str(rejected.tb_lineno)
     if caller is not None:
         reason += '_FROM' + str(caller.tb_lineno)
+    if drain_error:
+        return backend_drain_failure_reason(original_error, reason)
     frame = rejected.tb_frame.f_locals
     if not archive_error and not query_error and not untrusted_error:
         return reason
@@ -494,6 +568,7 @@ def runtime(root):
     spec.loader.exec_module(module)
     need(module.AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED is False, 'AUTOMATIC_RUNTIME_GATE_CHANGED')
     register_failure_source(path, 'P')
+    register_backend_drain_source(module, path)
     capture_native_query_diagnostics(module, GUEST)
     return module
 

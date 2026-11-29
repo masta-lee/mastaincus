@@ -11,8 +11,8 @@
 | 唯一维护仓库 | [masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，公开；main 与工作分支分批同步 |
 | 原正式版 | [v1.8.14](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.14)；原 tar、签名、校验及 tag 保持 |
 | 原配套 Agent | [v1.0.16](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.16) |
-| 最近已核源码 CI | f84b6a70ac8e56607f483efe761a2b70d0b98acf 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46286810615) 已终态30／30成功；此前结果保留 |
-| 最近完整成功预览 | f84b6a70 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46286811745) 17项必需任务通过，含双首装及原worker升级／回滚；Release预期跳过，实际双包独立核验正在接续 |
+| 最近已核源码 CI | 245e44615e71783480caf7deab7392fb3f736b29 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46300226560) 已终态30／30成功；此前结果保留 |
+| 最近完整成功预览 | 245e4461 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46300416069) 17项必需任务通过，含双首装及原worker升级／回滚；Release预期跳过，最近独立核包仍为f84 |
 | 最近独立核过的测试包 | v1.8.14-test.f84b6a7。各321源码、8个ELF、原签名及反控、权限／全部链接／完整归档通过；AMD64 221419043B／SHA2156da9c…、ARM64 220471293B／SHAae1465ac…。completion SHAdfc9c6dc…，两次证据复核通过，原双包证据保留 |
 | 最新已保存产品修复 | 9ada5ecbbc7e4914abc8ed541f2beb31411d6c4b已推送E03客户端自动恢复；原27方法／完整B保护通过，预览46275802209必需17／17成功，源码CI46275731474因一处旧原生夹具缺包而28成功／1失败／Build跳过，正在修夹具，尚未放行完整Debian。d78诊断CI30／30、内核双失败；最近已独审双包仍为ac82，未新发行／部署 |
 | 已保存 CI 修复 | 47accbab：原 v1.8.14 两个固定资产下载最多 3 次、每次独立临时目录；原 SHA 保持。真实 Bash 故障控制、同提交 CI／完整预览通过；线上该轮首次下载成功，不冒称发生过真实重试 |
@@ -40,6 +40,10 @@
 资金链前一批的源码、真实 PG 篡改/回调/余额/购买/续费和加密备份往返证据见[资金报告](docs/financial-audit-2026-11-22.md)。未备份的较新交易不能凭空还原，主机/应用密钥整体失陷的信任边界见[安全事件](docs/security-incident-2026-11-24.md)。
 
 ## 本轮实机进展
+
+245e44615e71783480caf7deab7392fb3f736b29已原子推送main与工作分支，源码CI46300226560已30／30成功，完整具名预览46300416069已17必需成功／Release预期跳过。内核46300333623实际双失败，完整job日志各仅一次私有保存：AMD47733B／SHA39ba444115db4977661660b20777593392e10bbf4ea74f49901644e45484df4e，ARM32766B／SHAf22fa4479070e4c21f6ab3ac5b4fe1266162854f12f07e595e321827ec748034。新fresh复制和原副本完整验签真实通过；AMD已候选启动，在runtime_services:2202时钟就绪拒绝，测试入口却在verify后才等待原host_ready；ARM副本verify已exit0，后续完整payload／manifest／DTB后首次simulate入口耗尽原59秒。继续最小入口顺序及流式解析效率修正，不扩大期限、不删完整校验，当前实启未闭环。
+
+E03原后端停止门禁诊断已冻结：lab49947B／SHAe7e6bf890ef9516cb16d3fbfb0be7c7f18264f310f2f0f33e70d74a7ba8823ac，test63325B／SHAb3f3abb291added3561871f57f4519f0bec95b4ac45bfde6ecc595a11c24e2dd。Root独审完整差异、实际SHA及原八测试类AST保持；新增13纯内存方法零skip通过，完整69方法64通过／5原平台专用skip，自然0。仅从原产品code／filename／globals及完整末trace帧读取有界PID／ActiveState／Result／current存在／stop_issued／phase／stopRequested；未知或诊断失败保留原拒绝，不扫描其他locals／journal、不执行新服务动作。产品9e／原inventory测试c5e保持，原未确认stop零launch守卫不变。新诊断仍待同提交CI和显式f84候选的真实Debian回执，不当产品根因已修。
 
 E04新建缓存副本精修已冻结：模板131065B／SHAd01d0a67d0532119a60431f3f5576c81637456c9095eeaceb34e712bb6363899，测试325013B／SHA9c38aec13eeb4f7bbe1278788dc3937889ab1fde58d4d5faf8ccaf84368f0318。仅copy_checked／private_cache_permissions／signed_planning_cache／source_transaction四函数和cache_stat辅助；115其他产品函数及原常量AST保持，默认copy移除新增receipts支路后的AST与f84完全相同，原两处copied局部proof与新参数分离。fresh副本完整最终proof、NOFOLLOW FD的九项身份、当前目录身份和精确文件集均须一致；默认复制／权限收紧／已验证prefix续接／reactivation仍完整校验，不复用旧缓存。196方法自然0：100执行通过／96Linux专用跳过，17个新增方法中的16便携通过；1672／2104和128KiB保持，三条易再犯安全原因注释保留。Root server type-check、安全修复、平台备份及中断守卫均自然0；新Linux/root fresh和ARM59秒实启／回滚仍待同提交CI，尚未生产部署或正式发行。
 
