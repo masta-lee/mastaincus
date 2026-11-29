@@ -6,13 +6,19 @@ if [[ "${PAYINCUS_HOST_KERNEL_NATIVE:-}" != "1" || "${PAYINCUS_HOST_KERNEL_DISPO
   exit 1
 fi
 phase="${1:-}"
-case "$phase" in prepare|status|reboot|verify|rollback) ;; *) printf '%s\n' 'HARDENING_KERNEL_NATIVE_PHASE_UNKNOWN' >&2; exit 1 ;; esac
+case "$phase" in prepare|status|reboot|verify|rollback|qualify-sha) ;; *) printf '%s\n' 'HARDENING_KERNEL_NATIVE_PHASE_UNKNOWN' >&2; exit 1 ;; esac
 script_root="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 kernel_module="${script_root}/../server/templates/host-kernel-maintenance.py"
 if [[ ! -f "$kernel_module" ]]; then kernel_module="${script_root}/host-kernel-maintenance.py"; fi
 apparmor_module="${script_root}/../server/templates/host-security-maintenance.py"
 if [[ ! -f "$apparmor_module" ]]; then apparmor_module="${script_root}/host-security-maintenance.py"; fi
-python3 -I -B - "$phase" "$kernel_module" "$apparmor_module" <<'PY'
+kernel_python=(python3 -I -B)
+# Only the authenticated disposable ARM/TCG lab can request the measured
+# dispatch. The Python driver checks its private qualification before any wire.
+if [[ "${PAYINCUS_E04_ARM_TCG_SHA:-}" == "1" && "$phase" != "qualify-sha" ]]; then
+  kernel_python=(env OPENSSL_armcap=0 python3 -I -B)
+fi
+"${kernel_python[@]}" - "$phase" "$kernel_module" "$apparmor_module" <<'PY'
 import base64
 import fcntl
 import json
@@ -75,6 +81,10 @@ def diagnose_kernel_refusal(reason):
     frame = sys._getframe(1)
     if frame.f_code.co_filename == module.__file__ and isinstance(reason, str) and re.fullmatch(r'HARDENING_[A-Z_]{1,90}', reason):
         diagnostic = {'reason': reason, 'line': frame.f_lineno, 'function': frame.f_code.co_name}
+        caller = frame.f_back
+        if caller is not None and caller.f_code.co_filename == module.__file__ and \
+                re.fullmatch(r'[a-z_]{1,64}', caller.f_code.co_name) and 0 < caller.f_lineno < 100000:
+            diagnostic.update(callerFunction=caller.f_code.co_name, callerLine=caller.f_lineno)
         print('E04_NATIVE_PRODUCT_FAILURE ' + json.dumps(diagnostic, separators=(',', ':')), file=sys.stderr, flush=True)
     return original_fail(reason)
 module.fail = diagnose_kernel_refusal
@@ -192,6 +202,86 @@ def diagnose_kernel_command(args, timeout=8, value=None, *, stdout_only=False):
         module.subprocess.Popen = original_popen
 module.command = diagnose_kernel_command
 
+SHA_PROBE_DIGEST = 'fbbab289f7f94b25736c58be46a994c441fd02552cc6022352e3d86d2fab7c83'
+SHA_PROBE_PROGRAM = """import hashlib,json,time
+data=bytes(range(256))*4096
+started=time.monotonic_ns();cpu=time.process_time_ns()
+for _ in range(4):
+    actual=hashlib.sha256(data).hexdigest()
+    if actual!='fbbab289f7f94b25736c58be46a994c441fd02552cc6022352e3d86d2fab7c83':raise ValueError('E04_SHA_INPUT_MISMATCH')
+cpu=time.process_time_ns()-cpu;elapsed=time.monotonic_ns()-started
+print(json.dumps({'sha256':actual,'cpuNs':cpu,'elapsedNs':elapsed},separators=(',',':')))
+"""
+
+def native_sha_measurement(row):
+    return (isinstance(row, dict) and set(row) == {'sha256', 'cpuNs', 'elapsedNs'} and row['sha256'] == SHA_PROBE_DIGEST and
+            all(type(row[key]) is int and 0 < row[key] <= 5_000_000_000 for key in ('cpuNs', 'elapsedNs')))
+
+def native_sha_qualification(record, identity):
+    keys = {'version', 'architecture', 'accelerator', 'identity', 'sha256', 'inputBytes', 'repetitions', 'default', 'software', 'selected'}
+    if (not isinstance(record, dict) or set(record) != keys or type(record['version']) is not int or record['version'] != 1 or
+            record['architecture'] != 'aarch64' or record['accelerator'] != 'tcg' or record['identity'] != identity or
+            not isinstance(identity, str) or not module.UUID.fullmatch(identity) or record['sha256'] != SHA_PROBE_DIGEST or
+            type(record['inputBytes']) is not int or record['inputBytes'] != 1024**2 or
+            type(record['repetitions']) is not int or record['repetitions'] != 4 or type(record['selected']) is not bool or
+            any(record[key] is not None and not native_sha_measurement(record[key]) for key in ('default', 'software'))):
+        module.fail('HARDENING_KERNEL_NATIVE_SHA_QUALIFICATION_UNKNOWN')
+    eligible = all(native_sha_measurement(record[key]) for key in ('default', 'software'))
+    faster = eligible and all(record['software'][key] < record['default'][key] for key in ('cpuNs', 'elapsedNs'))
+    if record['selected'] != faster:
+        module.fail('HARDENING_KERNEL_NATIVE_SHA_QUALIFICATION_UNKNOWN')
+    return record
+
+def qualify_native_arm_tcg_sha():
+    if os.uname().machine != 'aarch64' or os.environ.get('PAYINCUS_E04_ACCELERATOR') != 'tcg' or os.environ.get('OPENSSL_armcap') is not None:
+        module.fail('HARDENING_KERNEL_NATIVE_SHA_QUALIFICATION_UNKNOWN')
+    root = Path('/root/incudal-kernel-lab')
+    identity = module.read(root / 'id', private=True, limit=64).decode().strip()
+    if module.read(Path('/etc/incudal-onboarding-id'), limit=64).decode().strip() != identity or \
+            module.read(root / 'arch', private=True, limit=32) != b'aarch64\n':
+        module.fail('HARDENING_KERNEL_NATIVE_SHA_QUALIFICATION_UNKNOWN')
+    target = root / 'arm-tcg-sha-qualification.json'
+    if module.journal_present(target):
+        module.fail('HARDENING_KERNEL_NATIVE_SHA_QUALIFICATION_UNKNOWN')
+    program = Path(sys.executable).resolve(strict=True)
+    before = module.file_proof(program)
+    rows = {}
+    for name in ('default', 'software'):
+        environment = {'PATH': module.PATH_ENV, 'LC_ALL': 'C'}
+        if name == 'software':
+            environment['OPENSSL_armcap'] = '0'
+        row = None
+        try:
+            result = module.subprocess.run([str(program), '-I', '-B', '-c', SHA_PROBE_PROGRAM], env=environment,
+                                           capture_output=True, timeout=5)
+            if result.returncode == 0 and len(result.stdout) <= 512 and len(result.stderr) <= 512:
+                candidate = json.loads(result.stdout)
+                if native_sha_measurement(candidate):
+                    row = candidate
+        except (OSError, ValueError, module.subprocess.TimeoutExpired):
+            pass
+        if module.file_proof(program) != before:
+            module.fail('HARDENING_KERNEL_SOURCE_CHANGED')
+        rows[name] = row
+    eligible = all(native_sha_measurement(rows[key]) for key in rows)
+    selected = eligible and all(rows['software'][key] < rows['default'][key] for key in ('cpuNs', 'elapsedNs'))
+    record = native_sha_qualification({'version': 1, 'architecture': 'aarch64', 'accelerator': 'tcg', 'identity': identity,
+        'sha256': SHA_PROBE_DIGEST, 'inputBytes': 1024**2, 'repetitions': 4, **rows, 'selected': selected}, identity)
+    module.atomic(target, module.encoded(record))
+    return record
+
+def consume_native_arm_tcg_sha_qualification():
+    if os.environ.get('PAYINCUS_E04_ARM_TCG_SHA') != '1':
+        return False
+    if os.uname().machine != 'aarch64' or os.environ.get('PAYINCUS_E04_ACCELERATOR') != 'tcg' or os.environ.get('OPENSSL_armcap') != '0':
+        module.fail('HARDENING_KERNEL_NATIVE_SHA_QUALIFICATION_UNKNOWN')
+    root = Path('/root/incudal-kernel-lab')
+    identity = module.read(root / 'id', private=True, limit=64).decode().strip()
+    record = native_sha_qualification(module.strict_json(module.read(root / 'arm-tcg-sha-qualification.json', private=True, limit=4096)), identity)
+    if record['selected'] is not True or module.read(Path('/etc/incudal-onboarding-id'), limit=64).decode().strip() != identity:
+        module.fail('HARDENING_KERNEL_NATIVE_SHA_QUALIFICATION_UNKNOWN')
+    return True
+
 marker = Path('/var/lib/incudal-kernel-native.disposable')
 if module.read(marker, private=True, limit=128) != b'payincus-disposable-kernel-v1\n':
     module.fail('HARDENING_KERNEL_NATIVE_DISPOSABLE_VM_REQUIRED')
@@ -203,6 +293,10 @@ if (root.st_dev, root.st_ino) != (pid1_root.st_dev, pid1_root.st_ino) or \
     module.fail('HARDENING_KERNEL_NATIVE_REAL_VM_REQUIRED')
 if os.uname().machine not in {'x86_64', 'aarch64'} or not module.RELEASE.fullmatch(os.uname().release):
     module.fail('HARDENING_KERNEL_NATIVE_REAL_VM_REQUIRED')
+if phase == 'qualify-sha':
+    print(json.dumps(qualify_native_arm_tcg_sha(), separators=(',', ':')))
+    sys.exit(0)
+consume_native_arm_tcg_sha_qualification()
 expected = os.environ.get('PAYINCUS_KERNEL_EXPECTED_CANDIDATE', '')
 if not module.VERSION.fullmatch(expected):
     module.fail('HARDENING_KERNEL_NATIVE_EXPECTED_VERSION_REQUIRED')

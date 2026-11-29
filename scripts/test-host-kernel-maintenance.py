@@ -135,6 +135,296 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
         self.assertEqual(row['reason'],'HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
         self.assertGreater(row['line'],0);self.assertNotIn('private-package',stderr.getvalue())
 
+    def test_native_expiry_retains_only_the_actual_fixed_product_caller(self):
+        source = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
+        body = source.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+        function, = [item for item in ast.parse(body).body if isinstance(item, ast.FunctionDef) and item.name == 'diagnose_kernel_refusal']
+        namespace = {'module': module, 'original_fail': module.fail, 'sys': sys, 're': __import__('re'), 'json': json}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), '<native-expiry-test>', 'exec'), namespace)
+        stderr = io.StringIO()
+        with patch.object(module, 'fail', namespace['diagnose_kernel_refusal']), contextlib.redirect_stderr(stderr), \
+                patch.object(module.subprocess, 'Popen', side_effect=AssertionError('expired request cannot launch')), \
+                self.assertRaisesRegex(ValueError, '^HARDENING_REQUEST_EXPIRED$'):
+            module.command(['/PRIVATE_DO_NOT_EMIT'], value={'expiresAt': 0})
+        row = json.loads(stderr.getvalue().removeprefix('E04_NATIVE_PRODUCT_FAILURE '))
+        self.assertEqual(row['reason'], 'HARDENING_REQUEST_EXPIRED'); self.assertEqual(row['function'], 'current_request')
+        self.assertEqual(row['callerFunction'], 'command')
+        command, = [item for item in ast.parse(Path(module.__file__).read_text()).body if isinstance(item, ast.FunctionDef) and item.name == 'command']
+        expected, = [item.lineno for item in ast.walk(command) if isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id == 'current_request' and item.lineno < command.lineno + 5]
+        self.assertEqual(row['callerLine'], expected)
+        self.assertEqual(self.lab.native_diagnostic_summary(row), row); self.assertNotIn('PRIVATE', stderr.getvalue())
+        for changed in [{'callerLine': True}, {'callerLine': 0}, {'callerLine': 100000}, {'callerFunction': '/PRIVATE'}, {'callerFunction': None}]:
+            with self.subTest(changed=changed):
+                self.assertIsNone(self.lab.native_diagnostic_summary({**row, **changed}))
+        for removed in ['callerFunction', 'callerLine']:
+            changed = dict(row); changed.pop(removed)
+            self.assertIsNone(self.lab.native_diagnostic_summary(changed))
+
+    def sha_native_namespace(self):
+        source = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
+        body = source.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+        names = {'native_sha_measurement', 'native_sha_qualification', 'qualify_native_arm_tcg_sha', 'consume_native_arm_tcg_sha_qualification'}
+        selected = [item for item in ast.parse(body).body if isinstance(item, ast.FunctionDef) and item.name in names or
+                    isinstance(item, ast.Assign) and any(isinstance(target, ast.Name) and target.id in {'SHA_PROBE_DIGEST', 'SHA_PROBE_PROGRAM'} for target in item.targets)]
+        self.assertEqual({item.name for item in selected if isinstance(item, ast.FunctionDef)}, names)
+        namespace = {'module': module, 'os': os, 'sys': sys, 'Path': Path, 'json': json}
+        exec(compile(ast.Module(body=selected, type_ignores=[]), '<native-sha-fixture-test>', 'exec'), namespace)
+        return namespace
+
+    def test_native_anonymous_or_invalid_caller_preserves_the_original_refusal_fields(self):
+        source = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
+        body = source.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+        function, = [item for item in ast.parse(body).body if isinstance(item, ast.FunctionDef) and item.name == 'diagnose_kernel_refusal']
+        for caller_name, line, filename in [('<dictcomp>', 701, module.__file__), ('<listcomp>', 702, module.__file__),
+                                          ('<lambda>', 703, module.__file__), ('command', 0, module.__file__),
+                                          ('command', 100000, module.__file__), ('command', 314, '/PRIVATE_SOURCE')]:
+            caller = types.SimpleNamespace(f_code=types.SimpleNamespace(co_filename=filename, co_name=caller_name), f_lineno=line)
+            frame = types.SimpleNamespace(f_code=types.SimpleNamespace(co_filename=module.__file__, co_name='current_request'), f_lineno=215, f_back=caller)
+            stderr = io.StringIO()
+            namespace = {'module': module, 'original_fail': module.fail, 'sys': types.SimpleNamespace(_getframe=lambda _: frame, stderr=stderr),
+                         're': __import__('re'), 'json': json}
+            exec(compile(ast.Module(body=[function], type_ignores=[]), '<anonymous-native-refusal-test>', 'exec'), namespace)
+            with self.subTest(caller=caller_name, line=line), contextlib.redirect_stderr(stderr), self.assertRaisesRegex(ValueError, '^HARDENING_REQUEST_EXPIRED$'):
+                namespace['diagnose_kernel_refusal']('HARDENING_REQUEST_EXPIRED')
+            row = json.loads(stderr.getvalue().removeprefix('E04_NATIVE_PRODUCT_FAILURE '))
+            self.assertEqual(row, {'reason': 'HARDENING_REQUEST_EXPIRED', 'function': 'current_request', 'line': 215})
+            self.assertEqual(self.lab.native_diagnostic_summary(row), row); self.assertNotIn('PRIVATE', stderr.getvalue())
+
+    def sha_qualification(self, *, selected=True):
+        digest = 'fbbab289f7f94b25736c58be46a994c441fd02552cc6022352e3d86d2fab7c83'
+        return {'version': 1, 'architecture': 'aarch64', 'accelerator': 'tcg', 'identity': '22222222-3333-4444-5555-666666666666',
+                'sha256': digest, 'inputBytes': 1024**2, 'repetitions': 4, 'selected': selected,
+                'default': {'sha256': digest, 'cpuNs': 90000000, 'elapsedNs': 100000000},
+                'software': {'sha256': digest, 'cpuNs': 40000000, 'elapsedNs': 50000000}}
+
+    def test_software_sha_qualification_requires_same_input_and_both_faster_clocks(self):
+        namespace = self.sha_native_namespace(); original = self.sha_qualification(); identity = original['identity']
+        self.assertEqual(namespace['native_sha_qualification'](original, identity), original)
+        self.assertIs(self.lab.native_sha_qualification_summary(original, identity)['selected'], True)
+        self.assertNotIn('identity', self.lab.native_sha_qualification_summary(original, identity))
+        for key, value in [('cpuNs', 90000000), ('cpuNs', 95000000), ('elapsedNs', 100000000), ('elapsedNs', 110000000)]:
+            with self.subTest(clock=key, value=value):
+                row = copy.deepcopy(original); row['software'][key] = value; row['selected'] = False
+                self.assertEqual(namespace['native_sha_qualification'](row, identity), row)
+                self.assertIs(self.lab.native_sha_qualification_summary(row, identity)['selected'], False)
+                row['selected'] = True
+                with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_NATIVE_SHA_QUALIFICATION_UNKNOWN$'):
+                    namespace['native_sha_qualification'](row, identity)
+                self.assertIsNone(self.lab.native_sha_qualification_summary(row, identity))
+        for key in ('default', 'software'):
+            row = copy.deepcopy(original); row[key] = None; row['selected'] = False
+            self.assertEqual(namespace['native_sha_qualification'](row, identity), row)
+            summary = self.lab.native_sha_qualification_summary(row, identity)
+            self.assertIs(summary['selected'], False); self.assertIs(summary['measurementUnavailable'], True)
+
+    def test_software_sha_qualification_rejects_forged_identity_input_and_measurements(self):
+        namespace = self.sha_native_namespace(); original = self.sha_qualification(); identity = original['identity']
+        changed = [{'version': True}, {'architecture': 'x86_64'}, {'accelerator': 'kvm'}, {'identity': str(uuid.uuid4())},
+                   {'sha256': '0' * 64}, {'inputBytes': True}, {'inputBytes': 1024**2 - 1}, {'repetitions': 5}, {'selected': 1},
+                   {'PRIVATE': 'DO_NOT_EMIT'}]
+        for key, value in [('sha256', '0' * 64), ('cpuNs', True), ('cpuNs', 0), ('cpuNs', 5_000_000_001),
+                           ('elapsedNs', -1), ('elapsedNs', '10'), ('PRIVATE', 'DO_NOT_EMIT')]:
+            row = dict(original['software']); row[key] = value; changed.append({'software': row})
+        for delta in changed:
+            with self.subTest(fields=list(delta)), self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_NATIVE_SHA_QUALIFICATION_UNKNOWN$'):
+                namespace['native_sha_qualification']({**original, **delta}, identity)
+            self.assertIsNone(self.lab.native_sha_qualification_summary({**original, **delta}, identity))
+        self.assertIsNone(self.lab.native_sha_qualification_summary(original, '/PRIVATE'))
+        self.assertIsNone(self.lab.native_sha_qualification_summary(original, True))
+
+    def test_software_sha_phase_choice_never_changes_amd_kvm_or_the_default_arm_command(self):
+        phases = ['setup', 'base', 'pre-rollback', 'prepare-activation', 'activated', 'post-rollback']
+        for architecture, accelerator in [('x86_64', 'kvm'), ('aarch64', 'kvm'), ('aarch64', 'tcg')]:
+            with self.subTest(architecture=architecture, accelerator=accelerator):
+                self.assertEqual(self.lab.native_sha_probe_allowed(architecture, accelerator), architecture == 'aarch64' and accelerator == 'tcg')
+                for phase in phases:
+                    original = 'bash /root/incudal-kernel-lab/host-kernel-lab-guest.sh ' + phase
+                    self.assertEqual(self.lab.native_phase_command(architecture, accelerator, False, phase), original)
+                    if architecture == 'aarch64' and accelerator == 'tcg':
+                        self.assertEqual(self.lab.native_phase_command(architecture, accelerator, True, phase),
+                                         'PAYINCUS_E04_ACCELERATOR=tcg PAYINCUS_E04_ARM_TCG_SHA=1 ' + original)
+                    else:
+                        with self.assertRaises(ValueError):self.lab.native_phase_command(architecture, accelerator, True, phase)
+        for architecture, accelerator, selected, phase in [('aarch64', 'tcg', 1, 'base'), ('aarch64', 'tcg', True, '/PRIVATE'),
+                                                          ('unknown', 'tcg', False, 'base'), ('x86_64', 'tcg', False, 'base')]:
+            with self.subTest(architecture=architecture, accelerator=accelerator), self.assertRaises(ValueError):
+                self.lab.native_phase_command(architecture, accelerator, selected, phase)
+
+    def test_software_sha_probe_uses_two_independent_bounded_interpreters_before_selection(self):
+        namespace = self.sha_native_namespace(); record = self.sha_qualification(); launches = []; writes = []
+        def launch(args, **options):
+            launches.append((copy.deepcopy(args), copy.deepcopy(options)))
+            row = record['default' if len(launches) == 1 else 'software']
+            return types.SimpleNamespace(returncode=0, stdout=json.dumps(row).encode(), stderr=b'')
+        def read(path, **options):
+            return {'id': record['identity'].encode() + b'\n', 'incudal-onboarding-id': record['identity'].encode() + b'\n', 'arch': b'aarch64\n'}[Path(path).name]
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(module.os, 'uname', return_value=types.SimpleNamespace(machine='aarch64'), create=True))
+            stack.enter_context(patch.dict(os.environ, {'PAYINCUS_E04_ACCELERATOR': 'tcg'}, clear=True))
+            stack.enter_context(patch.object(module, 'read', side_effect=read)); stack.enter_context(patch.object(module, 'journal_present', return_value=False))
+            stack.enter_context(patch.object(module, 'file_proof', return_value={'sha256': 'a' * 64, 'size': 17}))
+            stack.enter_context(patch.object(module.subprocess, 'run', side_effect=launch))
+            stack.enter_context(patch.object(module, 'atomic', side_effect=lambda path, data: writes.append((path, data))))
+            self.assertEqual(namespace['qualify_native_arm_tcg_sha'](), record)
+        self.assertEqual(len(launches), 2); self.assertEqual(launches[0][0], launches[1][0])
+        self.assertEqual(launches[0][0][1:4], ['-I', '-B', '-c'])
+        self.assertEqual(launches[0][1], {'env': {'PATH': module.PATH_ENV, 'LC_ALL': 'C'}, 'capture_output': True, 'timeout': 5})
+        self.assertEqual(launches[1][1], {'env': {'PATH': module.PATH_ENV, 'LC_ALL': 'C', 'OPENSSL_armcap': '0'}, 'capture_output': True, 'timeout': 5})
+        self.assertEqual(len(writes), 1); self.assertEqual(writes[0][0].name, 'arm-tcg-sha-qualification.json')
+        self.assertEqual(module.strict_json(writes[0][1]), record); self.assertLess(len(writes[0][1]), 4096)
+        tree = ast.parse(namespace['SHA_PROBE_PROGRAM'])
+        loops = [item for item in ast.walk(tree) if isinstance(item, ast.For)]
+        self.assertEqual(len(loops), 1); self.assertEqual(ast.unparse(loops[0].iter), 'range(4)')
+        self.assertEqual(hashlib.sha256(bytes(range(256)) * 4096).hexdigest(), namespace['SHA_PROBE_DIGEST'])
+
+    def test_software_sha_probe_timeout_or_bad_digest_keeps_default_without_more_probes(self):
+        namespace = self.sha_native_namespace(); record = self.sha_qualification()
+        cases = [module.subprocess.TimeoutExpired(['fixed-python'], 5),
+                 types.SimpleNamespace(returncode=1, stdout=b'', stderr=b'bounded failure'),
+                 types.SimpleNamespace(returncode=0, stdout=b'not-json', stderr=b''),
+                 types.SimpleNamespace(returncode=0, stdout=json.dumps({**record['software'], 'sha256': '0' * 64}).encode(), stderr=b''),
+                 types.SimpleNamespace(returncode=0, stdout=b'x' * 513, stderr=b'')]
+        for outcome in cases:
+            writes = []; launches = []
+            def run(args, **options):
+                launches.append(args)
+                if len(launches) == 1:return types.SimpleNamespace(returncode=0, stdout=json.dumps(record['default']).encode(), stderr=b'')
+                if isinstance(outcome, BaseException):raise outcome
+                return outcome
+            with self.subTest(outcome=type(outcome).__name__), ExitStack() as stack:
+                stack.enter_context(patch.object(module.os, 'uname', return_value=types.SimpleNamespace(machine='aarch64'), create=True))
+                stack.enter_context(patch.dict(os.environ, {'PAYINCUS_E04_ACCELERATOR': 'tcg'}, clear=True))
+                stack.enter_context(patch.object(module, 'read', side_effect=lambda path, **_: b'aarch64\n' if Path(path).name == 'arch' else record['identity'].encode() + b'\n'))
+                stack.enter_context(patch.object(module, 'journal_present', return_value=False))
+                stack.enter_context(patch.object(module, 'file_proof', return_value={'sha256': 'a' * 64, 'size': 17}))
+                stack.enter_context(patch.object(module.subprocess, 'run', side_effect=run))
+                stack.enter_context(patch.object(module, 'atomic', side_effect=lambda path, data: writes.append(data)))
+                reply = namespace['qualify_native_arm_tcg_sha']()
+                self.assertEqual(len(launches), 2); self.assertEqual(len(writes), 1)
+                self.assertIsNone(reply['software']); self.assertIs(reply['selected'], False)
+                self.assertIs(self.lab.native_sha_qualification_summary(reply, record['identity'])['measurementUnavailable'], True)
+
+    def test_software_sha_consumption_requires_private_qualified_record_and_same_vm(self):
+        namespace = self.sha_native_namespace(); record = self.sha_qualification(); reads = []
+        def read(path, **options):
+            reads.append((Path(path).name, options))
+            return module.encoded(record) if Path(path).name.endswith('.json') else record['identity'].encode() + b'\n'
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(module.os, 'uname', return_value=types.SimpleNamespace(machine='aarch64'), create=True))
+            stack.enter_context(patch.dict(os.environ, {'PAYINCUS_E04_ARM_TCG_SHA': '1', 'PAYINCUS_E04_ACCELERATOR': 'tcg', 'OPENSSL_armcap': '0'}, clear=True))
+            stack.enter_context(patch.object(module, 'read', side_effect=read))
+            self.assertIs(namespace['consume_native_arm_tcg_sha_qualification'](), True)
+        self.assertEqual(reads[1], ('arm-tcg-sha-qualification.json', {'private': True, 'limit': 4096}))
+        with patch.dict(os.environ, {}, clear=True), patch.object(module, 'read', side_effect=AssertionError('default dispatch must not consume qualification')):
+            self.assertIs(namespace['consume_native_arm_tcg_sha_qualification'](), False)
+        for machine, environment in [('x86_64', {'PAYINCUS_E04_ARM_TCG_SHA': '1', 'PAYINCUS_E04_ACCELERATOR': 'tcg', 'OPENSSL_armcap': '0'}),
+                                     ('aarch64', {'PAYINCUS_E04_ARM_TCG_SHA': '1', 'PAYINCUS_E04_ACCELERATOR': 'kvm', 'OPENSSL_armcap': '0'}),
+                                     ('aarch64', {'PAYINCUS_E04_ARM_TCG_SHA': '1', 'PAYINCUS_E04_ACCELERATOR': 'tcg'})]:
+            with patch.object(module.os, 'uname', return_value=types.SimpleNamespace(machine=machine), create=True), \
+                    patch.dict(os.environ, environment, clear=True), patch.object(module, 'read', side_effect=AssertionError('unqualified dispatch cannot read record')), \
+                    self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_NATIVE_SHA_QUALIFICATION_UNKNOWN$'):
+                namespace['consume_native_arm_tcg_sha_qualification']()
+        rejected = [dict(record, identity=str(uuid.uuid4())), dict(record, software=None, selected=False), dict(record, selected=False)]
+        for changed in rejected:
+            with self.subTest(recordIdentity=changed['identity']), \
+                    patch.object(module.os, 'uname', return_value=types.SimpleNamespace(machine='aarch64'), create=True), \
+                    patch.dict(os.environ, {'PAYINCUS_E04_ARM_TCG_SHA': '1', 'PAYINCUS_E04_ACCELERATOR': 'tcg', 'OPENSSL_armcap': '0'}, clear=True), \
+                    patch.object(module, 'read', side_effect=lambda path, **_: module.encoded(changed) if Path(path).name.endswith('.json') else record['identity'].encode() + b'\n'), \
+                    patch.object(module, 'execute', side_effect=AssertionError('unknown qualification cannot reach wire')), \
+                    self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_NATIVE_SHA_QUALIFICATION_UNKNOWN$'):
+                namespace['consume_native_arm_tcg_sha_qualification']()
+
+    def test_software_sha_qualification_is_once_after_authenticated_base_and_outside_requests(self):
+        tree = ast.parse(Path(self.lab.__file__).read_text())
+        cls, = [item for item in tree.body if isinstance(item, ast.ClassDef) and item.name == 'Lab']
+        flow, = [item for item in cls.body if isinstance(item, ast.FunctionDef) and item.name == 'check']
+        calls = [item for item in ast.walk(flow) if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute) and
+                 isinstance(item.func.value, ast.Name) and item.func.value.id == 'self']
+        probes = [item for item in calls if item.func.attr == 'qualify_sha']
+        self.assertEqual(len(probes), 1)
+        base, = [item for item in calls if item.func.attr == 'phase' and item.args and isinstance(item.args[0], ast.Constant) and item.args[0].value == 'base']
+        prepare, = [item for item in calls if item.func.attr == 'phase' and item.args and isinstance(item.args[0], ast.Constant) and item.args[0].value == 'pre-rollback']
+        ready = [item for item in calls if item.func.attr == 'ready' and item.lineno < base.lineno]
+        self.assertTrue(ready); self.assertLess(base.lineno, probes[0].lineno); self.assertLess(probes[0].lineno, prepare.lineno)
+        with patch.object(self.lab.Lab, 'ssh_output', side_effect=AssertionError('AMD/KVM must not run qualification')):
+            for architecture, accelerator in [('x86_64', 'kvm'), ('aarch64', 'kvm')]:
+                self.lab.Lab.qualify_sha(types.SimpleNamespace(arch=architecture, accel=accelerator))
+
+    def test_software_sha_failure_only_publishes_existing_summaries_and_keeps_original_exception(self):
+        product = {'reason': 'HARDENING_REQUEST_EXPIRED', 'line': 215, 'function': 'current_request',
+                   'callerFunction': 'command', 'callerLine': 310, 'private': 'PRIVATE_DO_NOT_EMIT'}
+        command = self.diagnostic(b'PRIVATE_STDOUT_DO_NOT_EMIT\n')
+        command.update(exit=1, arguments=['/PRIVATE_COMMAND_DO_NOT_EMIT', 'fetch'],
+                       stderrPrefix='permission denied: PRIVATE_STDERR_DO_NOT_EMIT')
+        valid = (b'E04_NATIVE_PRODUCT_FAILURE ' + json.dumps(product).encode() + b'\n' +
+                 b'E04_NATIVE_COMMAND_FAILURE ' + json.dumps(command).encode() + b'\n')
+        invalid = (b'PRIVATE_RAW_DO_NOT_EMIT\n' + b'E04_NATIVE_PRODUCT_FAILURE ' +
+                   json.dumps({**product, 'function': '/PRIVATE_FUNCTION_DO_NOT_EMIT'}).encode() + b'\n' +
+                   b'E04_NATIVE_COMMAND_FAILURE ' + json.dumps({**command, 'program': 'ssh'}).encode() + b'\n' +
+                   b'E04_NATIVE_PRODUCT_FAILURE not-json-PRIVATE_DO_NOT_EMIT\n')
+        expected_command = ('PAYINCUS_E04_ACCELERATOR=tcg PAYINCUS_HOST_KERNEL_NATIVE=1 PAYINCUS_HOST_KERNEL_DISPOSABLE_VM=1 '
+                            'bash /root/incudal-kernel-lab/test-host-kernel-boot-native.sh qualify-sha')
+        for exception_type in (self.lab.subprocess.CalledProcessError, self.lab.subprocess.TimeoutExpired):
+            for with_valid in (False, True):
+                with self.subTest(exception=exception_type.__name__, checked_records=with_valid), tempfile.TemporaryDirectory() as directory:
+                    argv = ['PRIVATE_SSH_DO_NOT_EMIT', 'PRIVATE_CREDENTIAL_DO_NOT_EMIT']
+                    stdout, stderr = b'PRIVATE_EXCEPTION_STDOUT_DO_NOT_EMIT', b'PRIVATE_EXCEPTION_STDERR_DO_NOT_EMIT'
+                    error = (exception_type(23, argv, output=stdout, stderr=stderr)
+                             if exception_type is self.lab.subprocess.CalledProcessError else
+                             exception_type(argv, 30, output=stdout, stderr=stderr))
+                    calls = []
+                    def ssh_output(actual, seconds):
+                        calls.append((actual, seconds))
+                        raise error
+                    path = Path(directory) / 'private.log'
+                    body = invalid + (valid if with_valid else b'')
+                    with path.open('wb') as log:
+                        log.write(body)
+                        lab = types.SimpleNamespace(arch='aarch64', accel='tcg', dir=Path(directory), log=log,
+                                                    ssh_output=ssh_output, software_sha=False)
+                        public, errors = io.StringIO(), io.StringIO()
+                        with contextlib.redirect_stdout(public), contextlib.redirect_stderr(errors), self.assertRaises(exception_type) as raised:
+                            self.lab.Lab.qualify_sha(lab)
+                        self.assertIs(raised.exception, error); self.assertIs(error.cmd, argv)
+                        self.assertIs(error.output, stdout); self.assertIs(error.stderr, stderr)
+                        self.assertEqual(calls, [(expected_command, 30)]); self.assertIs(lab.software_sha, False)
+                        self.assertEqual(path.read_bytes(), body); self.assertEqual(errors.getvalue(), '')
+                        self.assertNotIn('PRIVATE', public.getvalue())
+                        lines = public.getvalue().splitlines()
+                        self.assertEqual(len(lines), 2 if with_valid else 0)
+                        if with_valid:
+                            self.assertTrue(lines[0].startswith('E04_NATIVE_PRODUCT_SUMMARY '))
+                            self.assertEqual(json.loads(lines[0].split(' ', 1)[1]), {key: value for key, value in product.items() if key != 'private'})
+                            self.assertTrue(lines[1].startswith('E04_NATIVE_COMMAND_SUMMARY '))
+                            checked = json.loads(lines[1].split(' ', 1)[1])
+                            self.assertEqual((checked['program'], checked['operation'], checked['errorClass']), ('apk', 'fetch', 'PERMISSION_DENIED'))
+                            for key in ('arguments', 'stderrPrefix', 'stdoutBase64'):
+                                self.assertNotIn(key, checked)
+
+    def test_software_sha_diagnostic_io_failure_cannot_replace_original_nonzero_or_timeout(self):
+        for exception_type in (self.lab.subprocess.CalledProcessError, self.lab.subprocess.TimeoutExpired):
+            for fail_flush in (False, True):
+                with self.subTest(exception=exception_type.__name__, fail_flush=fail_flush):
+                    argv = ['PRIVATE_SSH_DO_NOT_EMIT']
+                    error = exception_type(23, argv) if exception_type is self.lab.subprocess.CalledProcessError else exception_type(argv, 30)
+                    calls = []
+                    def ssh_output(actual, seconds):
+                        calls.append(seconds)
+                        raise error
+                    def flush():
+                        if fail_flush:
+                            raise OSError('PRIVATE_FLUSH_DO_NOT_EMIT')
+                    lab = types.SimpleNamespace(arch='aarch64', accel='tcg', dir=Path('/PRIVATE_PATH_DO_NOT_EMIT'),
+                                                log=types.SimpleNamespace(flush=flush), ssh_output=ssh_output, software_sha=False)
+                    public, errors = io.StringIO(), io.StringIO()
+                    with patch.object(self.lab, 'native_diagnostic_summaries', side_effect=OSError('PRIVATE_SCAN_DO_NOT_EMIT')) as scan, \
+                            contextlib.redirect_stdout(public), contextlib.redirect_stderr(errors), self.assertRaises(exception_type) as raised:
+                        self.lab.Lab.qualify_sha(lab)
+                    self.assertIs(raised.exception, error); self.assertIs(error.cmd, argv)
+                    self.assertEqual(calls, [30]); self.assertIs(lab.software_sha, False)
+                    self.assertEqual(scan.call_count, 0 if fail_flush else 1)
+                    self.assertEqual(public.getvalue(), ''); self.assertEqual(errors.getvalue(), '')
+
     def native_diagnostic_functions(self):
         source = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
         body = source.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
@@ -1365,9 +1655,51 @@ class KernelDeviceTreePlanTests(unittest.TestCase):
         self.assertEqual(old, module.expected_dtb_tree(self.transaction(payload)))
 
 
+class KernelMulticallDispatchTests(unittest.TestCase):
+    def test_canonical_kmod_uses_only_fixed_depmod_argv0_without_mutating_caller_or_other_commands(self):
+        for args, expected, executable in [
+                (['/usr/bin/kmod', 'depmod', '-a', '6.18.65-0-virt'], ['depmod', '-a', '6.18.65-0-virt'], '/usr/bin/kmod'),
+                (['/bin/busybox', 'depmod', '-a', '6.18.65-0-virt'], ['/bin/busybox', 'depmod', '-a', '6.18.65-0-virt'], None),
+                (['/sbin/depmod', '-a', '6.18.65-0-virt'], ['/sbin/depmod', '-a', '6.18.65-0-virt'], None),
+                (['/usr/bin/kmod', '--version'], ['/usr/bin/kmod', '--version'], None),
+                (['/usr/bin/kmod', 'reboot'], ['/usr/bin/kmod', 'reboot'], None)]:
+            with self.subTest(program=args[0], executable=executable), ExitStack() as stack:
+                original = list(args); captured = []
+                def popen(actual, **options):
+                    captured.append((actual, options))
+                    options['stdout'].write(b'bounded original output'); options['stdout'].flush()
+                    return types.SimpleNamespace(pid=987, wait=lambda **_: 0)
+                stack.enter_context(patch.object(module.subprocess, 'Popen', side_effect=popen))
+                stack.enter_context(patch.object(module, 'command_group_alive', return_value=False))
+                stack.enter_context(patch.object(module, 'LOCK_FD', 91))
+                for name, value in [('P_PID', 1), ('WEXITED', 2), ('WNOHANG', 4), ('WNOWAIT', 8), ('CLD_EXITED', 1)]:
+                    stack.enter_context(patch.object(module.os, name, value, create=True))
+                stack.enter_context(patch.object(module.os, 'waitid', return_value=types.SimpleNamespace(si_code=1, si_status=0), create=True))
+                self.assertEqual(module.command(args, timeout=3, stdout_only=True), b'bounded original output')
+                self.assertEqual(args, original); self.assertEqual(len(captured), 1)
+                actual, options = captured[0]
+                self.assertEqual(actual, expected); self.assertEqual(options.get('executable'), executable)
+                if executable is None:self.assertIs(actual, args); self.assertNotIn('executable', options)
+                else:self.assertIsNot(actual, args)
+                self.assertEqual(options['env'], {'PATH': module.PATH_ENV, 'LC_ALL': 'C'})
+                self.assertEqual(options['pass_fds'], (91,)); self.assertIs(options['start_new_session'], True)
+
+
 @unittest.skipUnless(os.name == 'posix' and hasattr(os, 'waitid') and hasattr(os, 'getuid') and os.getuid() == 0,
                      'requires isolated Linux subprocess fixtures')
 class KernelCommandTests(unittest.TestCase):
+    def test_real_canonical_kmod_help_dispatch_matches_the_original_depmod_alias(self):
+        tool = module.trusted_program('depmod'); canonical = Path(tool['path'])
+        if canonical.name != 'kmod':self.skipTest('the native host uses another depmod provider')
+        before = module.file_proof(canonical)
+        alias = shutil.which('depmod', path=module.PATH_ENV)
+        self.assertEqual(Path(alias).resolve(strict=True), canonical)
+        expected = module.subprocess.run([alias, '--help'], capture_output=True, timeout=3,
+                                  env={'PATH': module.PATH_ENV, 'LC_ALL': 'C'})
+        self.assertEqual(expected.returncode, 0); self.assertLessEqual(len(expected.stdout) + len(expected.stderr), 16384)
+        self.assertEqual(module.command([str(canonical), 'depmod', '--help'], timeout=3), expected.stdout + expected.stderr)
+        self.assertEqual(module.file_proof(canonical), before)
+
     def inventory_output_program(self, directory, stdout, stderr, exit_code=0):
         program = Path(directory) / 'apk-output'
         program.write_text('\n'.join(['#!' + sys.executable, 'import sys',

@@ -309,7 +309,9 @@ def command(args, timeout=8, value=None, *, stdout_only=False):
         timeout = min(timeout, max(0.001, (value['expiresAt'] - time.time() * 1000) / 1000))
     # Bound generator descendants/output; no child may keep the lock or write after failure.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as errors:
-        process = subprocess.Popen(args, stdout=out, stderr=errors, start_new_session=True,
+        launch = {'executable': args[0]} if len(args) > 1 and Path(args[0]).name == 'kmod' and args[1] == 'depmod' else {}
+        argv = [args[1], *args[2:]] if launch else args
+        process = subprocess.Popen(argv, **launch, stdout=out, stderr=errors, start_new_session=True,
                                    env={'PATH': PATH_ENV, 'LC_ALL': 'C'}, pass_fds=(() if LOCK_FD is None else (LOCK_FD,)))
         deadline = time.monotonic() + timeout
         unreaped = True

@@ -65,6 +65,49 @@ def native_qemu_cpu(architecture, accelerator):
     return 'max,pauth=off'
 
 
+def native_sha_probe_allowed(architecture, accelerator):
+    native_qemu_cpu(architecture, accelerator)
+    return architecture == 'aarch64' and accelerator == 'tcg'
+
+
+def native_phase_command(architecture, accelerator, software_sha, phase):
+    native_qemu_cpu(architecture, accelerator)
+    require(type(software_sha) is bool and phase in {'setup', 'base', 'pre-rollback', 'prepare-activation', 'activated', 'post-rollback'},
+            'Invalid native phase fixture')
+    command = 'bash /root/incudal-kernel-lab/host-kernel-lab-guest.sh ' + phase
+    if software_sha:
+        require(native_sha_probe_allowed(architecture, accelerator), 'Software SHA fixture requires ARM TCG')
+        command = 'PAYINCUS_E04_ACCELERATOR=tcg PAYINCUS_E04_ARM_TCG_SHA=1 ' + command
+    return command
+
+
+def native_sha_qualification_summary(record, identity):
+    keys = {'version', 'architecture', 'accelerator', 'identity', 'sha256', 'inputBytes', 'repetitions', 'default', 'software', 'selected'}
+    expected = 'fbbab289f7f94b25736c58be46a994c441fd02552cc6022352e3d86d2fab7c83'
+    if (not isinstance(record, dict) or set(record) != keys or type(record['version']) is not int or record['version'] != 1 or
+            record['architecture'] != 'aarch64' or record['accelerator'] != 'tcg' or record['identity'] != identity or
+            not isinstance(identity, str) or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', identity) or
+            record['sha256'] != expected or type(record['inputBytes']) is not int or record['inputBytes'] != 1024**2 or
+            type(record['repetitions']) is not int or record['repetitions'] != 4 or type(record['selected']) is not bool):
+        return None
+    for key in ('default', 'software'):
+        row = record[key]
+        if row is not None and not (isinstance(row, dict) and set(row) == {'sha256', 'cpuNs', 'elapsedNs'} and row['sha256'] == expected and
+                all(type(row[field]) is int and 0 < row[field] <= 5_000_000_000 for field in ('cpuNs', 'elapsedNs'))):
+            return None
+    eligible = all(record[key] is not None for key in ('default', 'software'))
+    faster = eligible and all(record['software'][key] < record['default'][key] for key in ('cpuNs', 'elapsedNs'))
+    if record['selected'] != faster:
+        return None
+    summary = {key: record[key] for key in ('architecture', 'accelerator', 'sha256', 'inputBytes', 'repetitions', 'selected')}
+    for key in ('default', 'software'):
+        if record[key] is not None:
+            summary[key + 'CpuMs'] = record[key]['cpuNs'] // 1000000
+            summary[key + 'ElapsedMs'] = record[key]['elapsedNs'] // 1000000
+    summary['measurementUnavailable'] = not eligible
+    return summary
+
+
 def native_diagnostic_summary(diagnostic):
     if not isinstance(diagnostic, dict):
         return None
@@ -74,7 +117,14 @@ def native_diagnostic_summary(diagnostic):
                 isinstance(diagnostic['function'], str) and re.fullmatch(r'[a-z_]{1,64}', diagnostic['function']) and
                 type(diagnostic.get('line')) is int and 0 < diagnostic['line'] < 100000):
             return None
-        return {key: diagnostic[key] for key in ('reason', 'line', 'function')}
+        summary = {key: diagnostic[key] for key in ('reason', 'line', 'function')}
+        if 'callerFunction' in diagnostic or 'callerLine' in diagnostic:
+            if not (isinstance(diagnostic.get('callerFunction'), str) and
+                    re.fullmatch(r'[a-z_]{1,64}', diagnostic['callerFunction']) and
+                    type(diagnostic.get('callerLine')) is int and 0 < diagnostic['callerLine'] < 100000):
+                return None
+            summary.update(callerFunction=diagnostic['callerFunction'], callerLine=diagnostic['callerLine'])
+        return summary
     programs = {'apk', 'depmod', 'kmod', 'busybox', 'mkinitfs', 'grub-mkconfig', 'grub-script-check',
                 'update-extlinux', 'chronyc', 'rc-service', 'incus'}
     if diagnostic.get('program') not in programs or type(diagnostic.get('exit')) is not int:
@@ -209,6 +259,7 @@ class Lab:
         self.emulator_log = None
         self.boot_console_start = 0
         self.accel = 'kvm' if os.path.exists('/dev/kvm') else 'tcg'
+        self.software_sha = False
         self.boots = 0
         self.log = (directory / 'private.log').open('xb')
 
@@ -371,7 +422,7 @@ class Lab:
     def phase(self, name, reboot=False):
         if reboot:
             self.boot_console_start = (self.dir / f'console-{self.boots}.log').stat().st_size
-        proc = subprocess.run(self.ssh + ['bash /root/incudal-kernel-lab/host-kernel-lab-guest.sh ' + name],
+        proc = subprocess.run(self.ssh + [native_phase_command(self.arch, self.accel, self.software_sha, name)],
                               timeout=900, stdout=self.log, stderr=self.log)
         if proc.returncode and not (reboot and proc.returncode == 255):
             # Print only the product's constrained error code, never raw customer data or keys.
@@ -397,6 +448,31 @@ class Lab:
                     kind = 'PRODUCT' if 'function' in summary else 'COMMAND'
                     print('E04_NATIVE_' + kind + '_SUMMARY ' + json.dumps(summary, separators=(',', ':')), flush=True)
             print(name + ' passed', flush=True)
+
+    def qualify_sha(self):
+        # Qualify only this already authenticated ARM TCG guest, before any
+        # root request exists. Product command environments/budgets stay fixed.
+        if not native_sha_probe_allowed(self.arch, self.accel):
+            return
+        command = ('PAYINCUS_E04_ACCELERATOR=tcg PAYINCUS_HOST_KERNEL_NATIVE=1 PAYINCUS_HOST_KERNEL_DISPOSABLE_VM=1 '
+                   'bash /root/incudal-kernel-lab/test-host-kernel-boot-native.sh qualify-sha')
+        try:
+            reply = self.ssh_output(command, 30)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            try:
+                self.log.flush()
+                for summary in native_diagnostic_summaries(self.dir / 'private.log'):
+                    kind = 'PRODUCT' if 'function' in summary else 'COMMAND'
+                    print('E04_NATIVE_' + kind + '_SUMMARY ' + json.dumps(summary, separators=(',', ':')), flush=True)
+            except Exception:
+                pass
+            raise
+        require(len(reply) <= 4096, 'SHA qualification output exceeded its bound')
+        record = json.loads(reply)
+        summary = native_sha_qualification_summary(record, self.id)
+        require(summary is not None, 'Invalid ARM TCG SHA qualification')
+        self.software_sha = summary['selected']
+        print('E04_ARM_TCG_SHA_QUALIFICATION ' + json.dumps(summary, separators=(',', ':')), flush=True)
 
     def poweroff(self):
         proc = subprocess.run(self.ssh + ['sync; poweroff'], timeout=45, stdout=self.log, stderr=self.log)
@@ -452,6 +528,7 @@ class Lab:
         self.start()
         base = self.ready(old=first)
         self.phase('base')
+        self.qualify_sha()
         self.phase('pre-rollback')
         self.phase('prepare-activation', reboot=True)
         active = self.ready(old=base)
