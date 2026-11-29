@@ -1616,6 +1616,18 @@ def runtime_systemd_boot_confirmation(journal):
 
 BOOT_CLIENT_FAILURE_CODES=frozenset(['SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED','SYSTEM_SECURITY_DATABASE_CLIENT_CHANGED','SYSTEM_SECURITY_DATABASE_BACKUP_PROOF_MISSING'])
 
+class _RuntimeDatabaseClientObservationUnavailable(ValueError):
+    """Complete current observations only; this never grants recovery authority."""
+    def __init__(self,error,observed):
+        if error!='SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED':raise ValueError('SYSTEM_SECURITY_RUNTIME_JOURNAL_INVALID')
+        super().__init__(error);self.observed=observed
+
+class RuntimeDatabaseClientUnavailable(ValueError):
+    """A current file dependency refusal, never an authority/schema refusal."""
+    def __init__(self,error,path=None,record=None):
+        if error not in ['SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED','SYSTEM_SECURITY_DATABASE_CLIENT_CHANGED']:raise ValueError('SYSTEM_SECURITY_RUNTIME_JOURNAL_INVALID')
+        super().__init__(error);self.path=path;self.record=record
+
 class RuntimeBootClientValidationFailed(ValueError):
     """An existing confirmed new-boot drain can recover from client refusal."""
     def __init__(self,journal,recovery,error,client_failure=None):
@@ -2206,7 +2218,14 @@ def runtime_original_dump_versions(journal):
 
 def runtime_original_dump_major(journal):return runtime_original_dump_versions(journal)['major']
 
-def runtime_boot_backup_database(journal,recovery=None):
+def runtime_boot_owned_client_recovery(journal):
+    database=journal.get('database');policy=journal.get('systemdPolicy')
+    if not isinstance(database,dict)or 'sharedReadOnly'in database and database['sharedReadOnly']is not False or journal.get('sharedDatabase')is not None or not isinstance(policy,dict):return False
+    boot=pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip();original=policy.get('bootId')
+    return isinstance(original,str)and bool(re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',original))and bool(re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',boot))and boot!=original
+
+def runtime_boot_backup_database(journal,recovery=None,_check_clients=True):
+    if _check_clients is not True and (_check_clients is not False or not runtime_boot_owned_client_recovery(journal)or recovery is not None):raise ValueError('SYSTEM_SECURITY_RUNTIME_JOURNAL_INVALID')
     original=journal['backupDatabase']if 'backupDatabase'in journal else journal.get('database')or journal.get('sharedDatabase')
     if original is None:
         # Old Node-only transactions did not save a database proof. Require
@@ -2229,7 +2248,11 @@ def runtime_boot_backup_database(journal,recovery=None):
     if not isinstance(original,dict):raise ValueError('SYSTEM_SECURITY_DATABASE_BACKUP_PROOF_MISSING')
     for existing in [journal.get('database'),journal.get('sharedDatabase')]:
         if existing is not None:verify_runtime_database_configuration(original,existing)
-    verify_runtime_database_files(original,backup_only=True);verify_runtime_database_clients(original,journal)
+    verify_runtime_database_files(original,backup_only=True)
+    if _check_clients:verify_runtime_database_clients(original,journal)
+    else:
+        _,major,proof,legacy=runtime_database_client_authority(original,journal)
+        runtime_database_client_transition_authority(journal,major,proof,legacy)
     return original
 
 def runtime_boot_dump_attempts(journal,recovery):
@@ -2392,10 +2415,14 @@ def prepare_runtime_boot_recovery(journal):
     current=backend_runtime_proof()
     if current is not None and any(current[key]!=journal['backend'].get(key)for key in ['app','environmentHash','codeHash','serviceHash','unitHashes']):raise ValueError('SYSTEM_SECURITY_BACKEND_CONFIGURATION_CHANGED')
     verify_runtime_node_authority(journal,current=current,require='mixed',allow_missing=True)
-    backup_database=runtime_boot_backup_database(journal)
+    deferred_client=None
+    try:backup_database=runtime_boot_backup_database(journal)
+    except RuntimeDatabaseClientUnavailable as error:
+        if not runtime_boot_owned_client_recovery(journal):raise
+        backup_database=runtime_boot_backup_database(journal,_check_clients=False);deferred_client=error
     shared_authority=runtime_boot_shared_database(journal,boot)
     if not isinstance(journal.get('bootRecoveries',{}),dict):raise ValueError('SYSTEM_SECURITY_SYSTEMD_POLICY_UNREVIEWED')
-    if boot not in journal.get('bootRecoveries',{})and current_packages==expected and all(value['status']=='installed'for value in states.values())and payload['complete']and not command(['dpkg','--audit'],30):
+    if deferred_client is None and boot not in journal.get('bootRecoveries',{})and current_packages==expected and all(value['status']=='installed'for value in states.values())and payload['complete']and not command(['dpkg','--audit'],30):
         try:confirmation=runtime_systemd_boot_confirmation(journal)
         except ValueError as error:
             if str(error)not in ['SYSTEM_SECURITY_SYSTEMD_ACTIVATION_PENDING','SYSTEM_SECURITY_LIBC_PAYLOAD_UNCONFIRMED']:raise
@@ -2467,6 +2494,7 @@ def prepare_runtime_boot_recovery(journal):
         # retain the actual drained ordinal rather than replacing its evidence.
         retry['confirmed']=True
     recovery['drainConfirmed']=True;recovery['phase']='drained';write_runtime_maintenance(journal)
+    if deferred_client is not None:raise RuntimeBootClientValidationFailed(journal,recovery,str(deferred_client))
     shared=recovery.get('sharedDatabase')
     if shared is not None:
         fresh=database_runtime_proof(shared_read_only=True,journal=journal);verify_runtime_database_configuration(fresh,journal['sharedDatabase'])
@@ -3409,17 +3437,30 @@ def runtime_database_client_paths(major):
     return {name:'/usr/lib/postgresql/'+str(major)+'/bin/'+name for name in ['psql','pg_dump','pg_restore']}
 
 def runtime_database_client_files(major,names=('psql','pg_dump','pg_restore')):
-    paths=runtime_database_client_paths(major);files={}
+    paths=runtime_database_client_paths(major);files={};observed={};unavailable=False
     try:
         for name in names:
             if name not in paths:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
-            path=paths[name];parents=runtime_payload_parents(path);record=runtime_payload_regular(path,16*1024*1024)
-            if record['size']<1 or record['mode']&0o7000 or record['mode']&0o111!=0o111:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
+            path=paths[name];parents=runtime_payload_parents(path);record=None
+            try:record=runtime_payload_regular(path,16*1024*1024)
+            except FileNotFoundError:
+                if runtime_path_present(pathlib.Path(path)):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
             for parent,before in parents:
                 after=parent.lstat()
                 if not os.path.samestat(before,after)or any(getattr(before,key)!=getattr(after,key)for key in ['st_mode','st_uid','st_gid']):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
+            if record is None:
+                if len(parents)!=len(pathlib.Path(path).parents):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
+                observed[path]=None;unavailable=True;continue
+            validate_runtime_payload_record(path,record,{})
+            if record['type']!='file'or record['mode']&0o7000:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
+            observed[path]=record
+            if record['size']==0 or record['mode']&0o111!=0o111:unavailable=True;continue
             files[path]=record
     except(OSError,ValueError):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
+    # A missing, empty or non-executable file cannot hide a later tool's
+    # owner/path/permissions/type or read failure. All requested tools have
+    # been observed before the consumer validates their original authority.
+    if unavailable:raise _RuntimeDatabaseClientObservationUnavailable('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED',observed)
     return {'version':1,'major':major,'files':files}
 
 def validate_runtime_database_client_proof(proof,major):
@@ -3498,22 +3539,49 @@ def runtime_database_legacy_before_clients(journal,major):
     payload=runtime_archive_payload(raw,runtime_payload_layout());proof={'version':1,'major':client_major,'files':{path:payload.get(path)for path in paths.values()}}
     validate_runtime_database_client_proof(proof,client_major);return proof
 
-def verify_runtime_database_clients(database,journal=None):
+def runtime_database_client_authority(database,journal=None):
     if not isinstance(database,dict):raise ValueError('SYSTEM_SECURITY_DATABASE_BACKUP_PROOF_MISSING')
     major=database.get('major');runtime_database_client_paths(major);proof=database.get('clientTools');client_major=major;legacy_before=None
     if proof is None or isinstance(proof,dict)and proof.get('major')!=major:
-        # Legacy receipts are never filled in or re-signed from current files.
-        # Only their authenticated exact original Before material can supply
-        # the missing client identity.
         if journal is None:raise ValueError('SYSTEM_SECURITY_DATABASE_BACKUP_PROOF_MISSING')
         legacy_before=runtime_database_legacy_before_clients(journal,major);client_major=legacy_before['major']
         if proof is None:proof=legacy_before
         elif proof!=legacy_before:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_CHANGED')
-    paths=validate_runtime_database_client_proof(proof,client_major);current=runtime_database_client_files(client_major);validate_runtime_database_client_proof(current,client_major)
+    paths=validate_runtime_database_client_proof(proof,client_major)
+    return paths,client_major,proof,legacy_before
+
+def runtime_database_client_transition_authority(journal,major,proof,legacy_before):
+    if journal is None or journal.get('phase')not in ['installing','installed']:return [proof]
+    before=legacy_before if legacy_before is not None else runtime_database_payload_clients(journal,major,'before');expected=runtime_database_payload_clients(journal,major,'expected')
+    if before is not None and before!=proof or expected is not None and before!=proof:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_CHANGED')
+    if expected is None:return [proof]
+    validate_runtime_database_client_proof(expected,major)
+    return [proof,expected]
+
+def runtime_database_client_dependency_refusal(proofs,error,current=None,path=None,record=None,observed=None):
+    for proof in proofs:validate_runtime_database_client_proof(proof,proofs[0]['major'])
+    if observed is not None:
+        if not isinstance(observed,dict)or set(observed)!=set(proofs[0]['files']):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
+        records={selected:actual for selected,actual in observed.items()if actual is not None}
+    else:records=current['files']if current is not None else {path:record}if record is not None else {}
+    if path is not None and path not in proofs[0]['files']:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
+    for selected,actual in records.items():
+        validate_runtime_payload_record(selected,actual,{})
+        if actual['type']!='file'or not 0<=actual['size']<=16*1024*1024 or actual['mode']&0o7000:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
+        if selected not in proofs[0]['files']or not any(actual['uid']==proof['files'][selected]['uid']and actual['gid']==proof['files'][selected]['gid']and actual['mode']&~0o111==proof['files'][selected]['mode']&~0o111 for proof in proofs):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_CHANGED')
+    raise RuntimeDatabaseClientUnavailable(error,path,record)
+
+def verify_runtime_database_clients(database,journal=None):
+    paths,client_major,proof,legacy_before=runtime_database_client_authority(database,journal)
+    try:current=runtime_database_client_files(client_major)
+    except _RuntimeDatabaseClientObservationUnavailable as error:
+        proofs=runtime_database_client_transition_authority(journal,client_major,proof,legacy_before)
+        runtime_database_client_dependency_refusal(proofs,str(error),observed=error.observed)
+    validate_runtime_database_client_proof(current,client_major)
     if current==proof:return paths,current
-    if journal is None or journal.get('phase')not in ['installing','installed']:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_CHANGED')
-    before=legacy_before if legacy_before is not None else runtime_database_payload_clients(journal,client_major,'before');expected=runtime_database_payload_clients(journal,client_major,'expected')
-    if before!=proof or expected is None or any(current['files'][path]not in [proof['files'][path],expected['files'][path]]for path in paths.values()):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_CHANGED')
+    proofs=runtime_database_client_transition_authority(journal,client_major,proof,legacy_before)
+    if journal is None or journal.get('phase')not in ['installing','installed']or len(proofs)==1 or any(current['files'][path]not in [trusted['files'][path]for trusted in proofs]for path in paths.values()):
+        runtime_database_client_dependency_refusal(proofs,'SYSTEM_SECURITY_DATABASE_CLIENT_CHANGED',current=current)
     return paths,current
 
 def verify_runtime_database_psql(journal,major):
@@ -3885,6 +3953,7 @@ def recover_runtime_maintenance(path=pathlib.Path('/var/lib/incudal-system-secur
     except ValueError as error:
         if str(error)not in BOOT_CLIENT_FAILURE_CODES:raise
         request=runtime_boot_client_recovery_request(journal,str(error))
+        if request is None and runtime_boot_owned_client_recovery(journal):raise
         restore_runtime_backup_failure(journal,path,str(error),boot_dump=request)
     boot_confirmation=boot_recovery.get('confirmation')if boot_recovery else None
     if boot_recovery is None and not journal.get('drainConfirmed')and command(['systemctl','show','incudal-backend.service','--property=Result','--value'],20)!='success':raise ValueError('SYSTEM_SECURITY_BACKEND_DRAIN_UNCONFIRMED')

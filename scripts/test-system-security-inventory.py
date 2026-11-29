@@ -4063,4 +4063,212 @@ class NativeRuntimeCompletions(unittest.TestCase):
                     if complete:self.assertEqual((backup/'completed.json').read_bytes(),data)
                     else:self.assertFalse((backup/'completed.json').exists())
 
+import copy,errno,json
+
+class FirstBootClientRegressions(unittest.TestCase):
+    @contextlib.contextmanager
+    def first_boot(self,kind='missing',owned=True,inject=True):
+        flow=RuntimeBootDumpRecovery();client_flow=RuntimeRecoveryPsql()
+        real_probe=module.database_runtime_proof;real_files=module.runtime_database_client_files
+        with RuntimeBootFlow.fixture(flow,mode='complete',recovery_checks=True,owned_pg=owned)as(path,backup,originals,frozen,state,events,saved):
+            state.update(backendRunning=True,backendPID=224,backendStart='new',backendInvocation='c'*32,backendExecPID=224,backendExecStart=77,backendResult='success',pgRunning=True)
+            with client_flow.client_files(root=backup.parent,real_files=real_files)as(logical,physical,change,restore),client_flow.sql_probe(state=state,fallback=module.command)as queries,patch.object(module,'runtime_database_payload_clients',return_value=None),patch.object(module,'database_runtime_proof',new=real_probe),contextlib.ExitStack()as stack:
+                if sys.platform=='win32':
+                    # The original helper intentionally adapts Unix parents to []
+                    # on Windows. This new missing-parent boundary needs the full
+                    # stable physical chain; Unix permission checks still require Linux.
+                    allowed={logical[name]:physical[name]for name in logical}
+                    def parents(selected):
+                        self.assertIn(selected,allowed)
+                        return [(parent,parent.lstat())for parent in reversed(allowed[selected].parents)]
+                    stack.enter_context(patch.object(module,'runtime_payload_parents',side_effect=parents))
+                tools=module.runtime_database_client_files(16);journal=flow.journal(path)
+                self.assertNotIn('bootRecoveries',journal);self.assertNotIn('systemdBootPolicies',journal)
+                journal['backupDatabase']['clientTools']=tools
+                observed=client_flow.probe(real_probe,journal)
+                bound={key:value for key,value in observed.items()if key!='sharedReadOnly'}
+                prior=journal['database']if owned else journal['sharedDatabase']
+                bound.update(pid=prior['pid'],start=prior['start'])
+                if owned:journal['database']=copy.deepcopy(bound)
+                else:journal['sharedDatabase']={**copy.deepcopy(bound),'sharedReadOnly':True}
+                journal['backupDatabase']={**copy.deepcopy(bound),'clientTools':tools}
+                path.write_text(json.dumps(journal));retained=copy.deepcopy(journal);queries.clear();events.clear();saved.clear()
+                if inject:
+                    if kind=='empty':physical['psql'].write_bytes(b'')
+                    else:change('psql',kind)
+                    if owned:state.update(pgRunning=False,pgClusterRunning=False,pgStopped=False,pgResult='exit-code')
+                yield flow,path,backup,originals,frozen,state,events,saved,queries,retained,lambda:restore('psql'),physical,logical
+
+    def assert_originals(self,backup,originals):
+        for name,raw in originals.items():self.assertEqual((backup/name).read_bytes(),raw)
+
+    def assert_first_policy_absent(self,path,events,state):
+        journal=json.loads(path.read_text())
+        self.assertNotIn('bootRecoveries',journal);self.assertNotIn('systemdBootPolicies',journal)
+        self.assertEqual(events,[]);self.assertEqual(state.get('pgStarts',0),0);self.assertEqual(state['backendStarts'],0)
+
+    def test_actual_missing_psql_before_first_policy_retains_one_native_launch_then_requires_repair(self):
+        self.check_first_refusal('missing')
+
+    def test_actual_nonexecutable_psql_before_first_policy_retains_one_native_launch_then_requires_repair(self):
+        self.check_first_refusal('not-executable')
+
+    def test_actual_changed_psql_before_first_policy_retains_one_native_launch_then_requires_repair(self):
+        self.check_first_refusal('changed')
+
+    def test_actual_zero_byte_psql_before_first_policy_retains_one_native_launch_then_requires_repair(self):
+        self.check_first_refusal('empty')
+
+    def check_first_refusal(self,kind):
+        with self.first_boot(kind)as(flow,path,backup,originals,frozen,state,events,saved,queries,retained,restore,_,_):
+            error='CLIENT_CHANGED'if kind=='changed'else'CLIENT_UNCONFIRMED'
+            with patch.object(module,'complete_runtime_package_transaction')as install:
+                for _ in range(2):
+                    with self.assertRaisesRegex(ValueError,error):module.recover_runtime_maintenance(path)
+                pending=flow.journal(path)
+                self.assertIn('bootRecoveries',pending,'first observed new boot must own its confirmed drain and native recovery')
+                recovery=flow.recovery(pending);launch=copy.deepcopy(recovery['databaseServiceRecoveryLaunches'][0])
+                self.assertTrue(recovery['drainConfirmed']);self.assertEqual(recovery['phase'],'drained');self.assertTrue(recovery['dumpPending'])
+                self.assertEqual(len(recovery['databaseServiceRecoveryLaunches']),1);self.assertIsNone(launch['database']);self.assertIn('native',launch);self.assertNotIn('settingsHash',launch['native'])
+                self.assertNotIn('databaseServiceRecovery',recovery);self.assertNotIn('serviceRecovery',recovery);self.assertNotIn('serviceRecoveryStart',recovery)
+                self.assertEqual(queries,[]);self.assertTrue(state['pgRunning']);self.assertFalse(state['backendRunning']);self.assertEqual(state['pgStarts'],1);self.assertEqual(state['backendStarts'],0)
+                self.assertEqual(events,['stop-backend','start-pg']);install.assert_not_called();module.dump_runtime_database.assert_not_called()
+                self.assertEqual(pending['database'],retained['database']);self.assertEqual(pending['backupDatabase'],retained['backupDatabase']);self.assertEqual(pending['systemdPolicy'],frozen)
+                self.assert_originals(backup,originals)
+                restore()
+                with self.assertRaisesRegex(ValueError,error):module.recover_runtime_maintenance(path)
+                after=flow.journal(path);closed=flow.recovery(after)
+                self.assertEqual(closed['databaseServiceRecoveryLaunches'],[launch]);self.assertEqual(closed['databaseServiceRecovery']['launchHash'],module.runtime_boot_record_hash(launch))
+                self.assertEqual(closed['databaseServiceRecovery']['database']['settingsHash'],retained['database']['settingsHash'])
+                self.assertEqual(state['pgStarts'],1);self.assertEqual(state['backendStarts'],1);self.assertTrue(state['backendRunning']);self.assertGreater(len(queries),1)
+                self.assertEqual(after['database'],retained['database']);self.assertEqual(after['backupDatabase'],retained['backupDatabase']);self.assertEqual(after['systemdPolicy'],frozen)
+                self.assertEqual(after['phase'],'installed');self.assertNotIn('activatedBackendPID',after);install.assert_not_called();self.assert_originals(backup,originals)
+
+    def test_raw_invalid_original_client_schema_cannot_gain_new_drain_from_same_error_text(self):
+        for case in ['false-version','missing-file','unknown-field']:
+            with self.subTest(case=case),self.first_boot()as(flow,path,backup,originals,frozen,state,events,saved,queries,retained,_,_,_):
+                journal=flow.journal(path);proof=journal['backupDatabase']['clientTools']
+                if case=='false-version':proof['version']=True
+                elif case=='missing-file':proof['files'].pop('/usr/lib/postgresql/16/bin/psql')
+                else:proof['unchecked']=True
+                path.write_text(json.dumps(journal));before=path.read_bytes()
+                with self.assertRaisesRegex(ValueError,'CLIENT_UNCONFIRMED')as caught:module.recover_runtime_maintenance(path)
+                if hasattr(module,'RuntimeDatabaseClientUnavailable'):self.assertNotIsInstance(caught.exception,module.RuntimeDatabaseClientUnavailable)
+                self.assertEqual(path.read_bytes(),before);self.assert_first_policy_absent(path,events,state);self.assertTrue(state['backendRunning']);self.assertFalse(state['pgRunning']);self.assertEqual(queries,[]);self.assert_originals(backup,originals)
+
+    def test_raw_acl_owner_and_io_refusals_cannot_gain_first_boot_drain(self):
+        for case in ['owner','writable','setuid','nonexe-unknown-group','nonexe-other-mode','permission','io']:
+            with self.subTest(case=case),self.first_boot(inject=False)as(flow,path,backup,originals,frozen,state,events,saved,queries,retained,_,_,logical):
+                state.update(pgRunning=False,pgClusterRunning=False,pgStopped=False,pgResult='exit-code')
+                original=module.runtime_payload_regular
+                def invalid(selected,*args,**kwargs):
+                    if str(selected)==logical['psql']:
+                        if case=='permission':raise PermissionError(errno.EACCES,'isolated client permission failure')
+                        if case=='io':raise OSError(errno.EIO,'isolated client read failure')
+                        record=original(selected,*args,**kwargs)
+                        if case=='owner':record['uid']=1
+                        elif case=='writable':record['mode']=0o775
+                        elif case=='setuid':record['mode']=0o4755
+                        elif case=='nonexe-unknown-group':record.update(mode=0o644,gid=1)
+                        else:record['mode']=0o700
+                        return record
+                    return original(selected,*args,**kwargs)
+                before=path.read_bytes()
+                with patch.object(module,'runtime_payload_regular',side_effect=invalid),self.assertRaisesRegex(ValueError,'CLIENT_CHANGED|CLIENT_UNCONFIRMED')as caught:module.recover_runtime_maintenance(path)
+                if hasattr(module,'RuntimeDatabaseClientUnavailable'):self.assertNotIsInstance(caught.exception,module.RuntimeDatabaseClientUnavailable)
+                self.assertEqual(path.read_bytes(),before);self.assert_first_policy_absent(path,events,state);self.assertTrue(state['backendRunning']);self.assertEqual(queries,[]);self.assert_originals(backup,originals)
+
+    def test_missing_parent_is_an_authority_refusal_and_not_a_current_file_dependency(self):
+        with self.first_boot()as(flow,path,backup,originals,frozen,state,events,saved,queries,retained,_,_,_):
+            parents=module.runtime_payload_parents
+            def incomplete(selected):return parents(selected)[:-1]
+            before=path.read_bytes()
+            with patch.object(module,'runtime_payload_parents',side_effect=incomplete),self.assertRaisesRegex(ValueError,'CLIENT_UNCONFIRMED')as caught:module.recover_runtime_maintenance(path)
+            if hasattr(module,'RuntimeDatabaseClientUnavailable'):self.assertNotIsInstance(caught.exception,module.RuntimeDatabaseClientUnavailable)
+            self.assertEqual(path.read_bytes(),before);self.assert_first_policy_absent(path,events,state);self.assertEqual(queries,[]);self.assert_originals(backup,originals)
+
+    def test_original_dumps_configuration_and_package_authority_fail_before_any_new_recovery(self):
+        for case in ['original-dump','database-files','package-authority']:
+            with self.subTest(case=case),self.first_boot()as(flow,path,backup,originals,frozen,state,events,saved,queries,retained,_,_,_):
+                with contextlib.ExitStack()as stack:
+                    if case=='original-dump':(backup/'database.dump').write_bytes(b'PGDMPchanged original proof')
+                    elif case=='database-files':stack.enter_context(patch.object(module,'verify_runtime_database_files',side_effect=ValueError('SYSTEM_SECURITY_DATABASE_CONFIGURATION_CHANGED')))
+                    else:stack.enter_context(patch.object(module,'verify_runtime_systemd_package_authority',side_effect=ValueError('SYSTEM_SECURITY_SYSTEMD_POLICY_UNREVIEWED')))
+                    before=path.read_bytes()
+                    with self.assertRaisesRegex(ValueError,'BACKUP_FAILED|CONFIGURATION_CHANGED|POLICY_UNREVIEWED'):module.recover_runtime_maintenance(path)
+                    self.assertEqual(path.read_bytes(),before);self.assert_first_policy_absent(path,events,state);self.assertTrue(state['backendRunning']);self.assertEqual(queries,[])
+
+    def test_real_unconfirmed_backend_stop_cannot_authorize_pg_recovery(self):
+        with self.first_boot()as(flow,path,backup,originals,frozen,state,events,saved,queries,retained,_,_,_):
+            original=module.command
+            def failed(args,*values):
+                result=original(args,*values)
+                if args==['systemctl','stop','incudal-backend.service']:state['backendResult']='exit-code';state['backendStopped']=False
+                return result
+            with patch.object(module,'command',side_effect=failed),self.assertRaisesRegex(ValueError,'BACKEND_DRAIN_UNCONFIRMED'):module.recover_runtime_maintenance(path)
+            recovery=flow.recovery(flow.journal(path));self.assertNotIn('drainConfirmed',recovery);self.assertNotIn('databaseServiceRecoveryStart',recovery);self.assertNotIn('databaseServiceRecoveryLaunches',recovery)
+            self.assertEqual(state['pgStarts'],0);self.assertEqual(state['backendStarts'],0);self.assertEqual(events,['stop-backend']);self.assertEqual(queries,[]);self.assert_originals(backup,originals)
+
+    def test_lost_drain_publication_resumes_real_stop_without_repeating_it(self):
+        with self.first_boot()as(flow,path,backup,originals,frozen,state,events,saved,queries,retained,_,_,_):
+            original=module.write_runtime_maintenance;blocked=[False]
+            def interrupted(journal,*args,**kwargs):
+                recovery=journal.get('bootRecoveries',{}).get('22222222-2222-4222-8222-222222222222',{})
+                if recovery.get('phase')=='drained'and not blocked[0]:blocked[0]=True;raise KeyboardInterrupt('ISOLATED_DRAIN_PUBLISH_LOST')
+                return original(journal,*args,**kwargs)
+            with patch.object(module,'write_runtime_maintenance',side_effect=interrupted),self.assertRaisesRegex(KeyboardInterrupt,'ISOLATED_DRAIN_PUBLISH_LOST'):module.recover_runtime_maintenance(path)
+            pending=flow.recovery(flow.journal(path));self.assertEqual(pending['phase'],'stopping-backend');self.assertNotIn('drainConfirmed',pending);self.assertEqual(state['pgStarts'],0)
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError,'CLIENT_UNCONFIRMED'):module.recover_runtime_maintenance(path)
+            after=flow.recovery(flow.journal(path));self.assertTrue(after['drainConfirmed']);self.assertEqual(len(after['databaseServiceRecoveryLaunches']),1);self.assertEqual(events,['stop-backend','start-pg']);self.assertFalse(state['backendRunning']);self.assertEqual(queries,[]);self.assert_originals(backup,originals)
+
+    def test_shared_database_keeps_original_refusal_path_without_any_pg_service_change(self):
+        with self.first_boot(kind='changed',owned=False)as(flow,path,backup,originals,frozen,state,events,saved,queries,retained,_,_,_):
+            with self.assertRaisesRegex(ValueError,'CLIENT_CHANGED'):module.recover_runtime_maintenance(path)
+            pending=flow.journal(path);self.assertNotIn('bootRecoveries',pending);self.assertNotIn('systemdBootPolicies',pending);self.assertTrue(state['backendRunning']);self.assertTrue(state['pgRunning'])
+            self.assertEqual(state['backendStarts'],0);self.assertFalse(any(args[:2]in [('systemctl','start'),('systemctl','stop')]for args in state['commands']));self.assertEqual(pending['sharedDatabase'],retained['sharedDatabase']);self.assert_originals(backup,originals)
+
+    def test_incomplete_client_scan_cannot_hide_another_tools_safety_refusal(self):
+        for first in ['missing','empty']:
+            for case in ['owner','group','writable','setuid','type','io','parent','hardlink','oversize','boolean-size']:
+                with self.subTest(first=first,case=case),self.first_boot(kind=first)as(flow,path,backup,originals,frozen,state,events,saved,queries,retained,_,physical,logical):
+                    regular=module.runtime_payload_regular;parents=module.runtime_payload_parents
+                    def invalid(selected,*args,**kwargs):
+                        if str(selected)==logical['pg_dump']:
+                            if case=='io':raise OSError(errno.EIO,'isolated later client read failure')
+                            record=regular(selected,*args,**kwargs)
+                            if case=='owner':record['uid']=1
+                            elif case=='group':record['gid']=1
+                            elif case=='writable':record['mode']=0o775
+                            elif case=='setuid':record['mode']=0o4755
+                            elif case=='type':record={'type':'directory','mode':0o755,'uid':0,'gid':0}
+                            elif case=='oversize':record['size']=16*1024*1024+1
+                            elif case=='boolean-size':record['size']=True
+                            return record
+                        return regular(selected,*args,**kwargs)
+                    def invalid_parent(selected):
+                        if case=='parent'and selected==logical['pg_dump']:raise ValueError('SYSTEM_SECURITY_RUNTIME_PAYLOAD_UNCONFIRMED')
+                        return parents(selected)
+                    if case=='hardlink':os.link(physical['pg_dump'],physical['pg_dump'].with_name('isolated-hardlink'))
+                    before=path.read_bytes()
+                    with patch.object(module,'runtime_payload_regular',side_effect=invalid),patch.object(module,'runtime_payload_parents',side_effect=invalid_parent),self.assertRaisesRegex(ValueError,'CLIENT_CHANGED|CLIENT_UNCONFIRMED')as caught:module.recover_runtime_maintenance(path)
+                    self.assertIs(type(caught.exception),ValueError,'safety or authority refusal cannot become typed availability')
+                    self.assertEqual(path.read_bytes(),before);self.assert_first_policy_absent(path,events,state);self.assertTrue(state['backendRunning']);self.assertFalse(state['pgRunning']);self.assertEqual(queries,[]);self.assert_originals(backup,originals)
+
+    def test_zero_boolean_and_oversize_original_client_proofs_remain_authority_errors(self):
+        for size in [0,True,16*1024*1024+1]:
+            with self.subTest(size=size),self.first_boot()as(flow,path,backup,originals,frozen,state,events,saved,queries,retained,_,_,_):
+                journal=flow.journal(path);journal['backupDatabase']['clientTools']['files']['/usr/lib/postgresql/16/bin/psql']['size']=size
+                path.write_text(json.dumps(journal));before=path.read_bytes()
+                with self.assertRaisesRegex(ValueError,'CLIENT_UNCONFIRMED')as caught:module.recover_runtime_maintenance(path)
+                self.assertIs(type(caught.exception),ValueError)
+                self.assertEqual(path.read_bytes(),before);self.assert_first_policy_absent(path,events,state);self.assertTrue(state['backendRunning']);self.assertFalse(state['pgRunning']);self.assertEqual(queries,[]);self.assert_originals(backup,originals)
+
+    def test_same_boot_never_qualifies_for_deferred_current_client_check(self):
+        with self.first_boot(inject=False)as(flow,path,backup,originals,frozen,state,events,saved,queries,retained,_,_,_):
+            boot=module.pathlib.Path('/proc/sys/kernel/random/boot_id');boot.write_text(retained['systemdPolicy']['bootId'])
+            self.assertFalse(module.runtime_boot_owned_client_recovery(retained))
+            with self.assertRaisesRegex(ValueError,'RUNTIME_JOURNAL_INVALID'):module.runtime_boot_backup_database(retained,_check_clients=False)
+            self.assert_first_policy_absent(path,events,state);self.assert_originals(backup,originals)
+
 if __name__=='__main__':unittest.main()

@@ -6,6 +6,7 @@ import pathlib
 import tempfile
 import io
 import base64
+import contextlib
 import hashlib
 import os
 import sys
@@ -145,6 +146,60 @@ class MaintenanceCapabilityTests(unittest.TestCase):
                         gateway.maintain_host(job, ipaddress.IPv4Interface('10.253.240.1/20'))
                     self.assertEqual(content, [])
                     probe.assert_not_called()
+
+
+    @contextlib.contextmanager
+    def maintenance_error_reply(self, error):
+        job = '00000000-0000-4000-8000-000000000001'
+        peer = base64.b64encode(bytes([2]) * 32).decode()
+        request = {'managementIp': '10.253.240.3', 'sshPort': 22,
+                   'sshFingerprint': 'SHA256:' + 'a' * 43, 'nodePublicKey': peer,
+                   'operation': {'action': 'inspect', 'nodeId': job, 'requestId': job,
+                                 'identityHash': 'a' * 64, 'bootId': job, 'prepareHash': '0' * 64,
+                                 'recipe': 'alpine-kernel-patch-v1', 'architecture': 'x86_64',
+                                 'expiresAt': 130000, 'customers': [], 'expectedPlanHash': None}}
+        def read(path, limit, complete=False):
+            if path == gateway.STATE / (job + '.json'):
+                return json.dumps({'managementIp': request['managementIp'], 'nodePublicKey': peer}).encode()
+            self.assertTrue(complete)
+            self.assertIn(path.name, gateway.MAINTENANCE_MODULE_LIMITS)
+            return b'# fixed packaged module\n'
+        def run(args, **kwargs):
+            if args[0] == 'ssh-keyscan':
+                return types.SimpleNamespace(returncode=0, stdout=b'fixture host scan', stderr=b'')
+            self.assertEqual(args[0], 'ssh')
+            self.assertIn('StrictHostKeyChecking=yes', args)
+            self.assertEqual(args[-1], 'python3 -I -B -')
+            self.assertEqual(kwargs['timeout'], 55)
+            self.assertIn(b'kernel_scope', kwargs['input'])
+            return types.SimpleNamespace(returncode=1, stdout=json.dumps({'error': error}).encode(), stderr=b'')
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(gateway.tempfile, 'TemporaryDirectory', return_value=contextlib.nullcontext(directory)), \
+             mock.patch.object(gateway.sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode()))), \
+             mock.patch.object(gateway.time, 'time', return_value=100), \
+             mock.patch.object(gateway, 'run', return_value=peer + '\t10.253.240.3/32'), \
+             mock.patch.object(gateway, 'read_protected_state', side_effect=read), \
+             mock.patch.object(gateway, 'verified_host_scan', return_value=['fixture known host']), \
+             mock.patch.object(gateway.subprocess, 'run', side_effect=run) as execute:
+            yield lambda: gateway.maintain_host(job, ipaddress.IPv4Interface('10.253.240.1/20')), execute
+
+    def test_authenticated_kernel_backup_and_boot_failures_retain_specific_fixed_codes(self):
+        for reason in ['HARDENING_KERNEL_BACKUP_CHANGED', 'HARDENING_KERNEL_BOOT_FILES_CHANGED',
+                       'HARDENING_KERNEL_COPY_CHANGED', 'HARDENING_KERNEL_PACKAGE_INVENTORY_UNKNOWN']:
+            with self.subTest(reason=reason), self.maintenance_error_reply(reason) as (call, execute):
+                with self.assertRaises(gateway.GatewayOperationError) as caught:
+                    call()
+                self.assertEqual(caught.exception.code, reason)
+                self.assertEqual(execute.call_count, 2)
+
+    def test_unknown_or_raw_diagnostics_never_leave_the_maintenance_gateway(self):
+        for reason in ['HARDENING_NOT_REVIEWED', 'HARDENING_KERNEL_BACKUP_CHANGED\nuntrusted suffix',
+                       'untrusted diagnostic', None, False, ['HARDENING_KERNEL_BACKUP_CHANGED']]:
+            with self.subTest(reason=reason), self.maintenance_error_reply(reason) as (call, execute):
+                with self.assertRaises(gateway.GatewayOperationError) as caught:
+                    call()
+                self.assertEqual(caught.exception.code, 'HARDENING_REMOTE_RESULT_UNKNOWN')
+                self.assertEqual(execute.call_count, 2)
 
 
 class RecoveryRouteTests(unittest.TestCase):

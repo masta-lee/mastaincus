@@ -9,7 +9,7 @@
 | 唯一维护仓库 | [masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，公开；main 与工作分支分批同步 |
 | 原正式版 | [v1.8.14](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.14)；原 tar、签名、校验及 tag 保持 |
 | 原配套 Agent | [v1.0.16](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.16) |
-| 最近已核源码 CI | 7e48c132 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46200077563) 全部成功；86719712 的30项CI及原70d4c722／0618ab1a完整证据保留 |
+| 最近已核源码 CI | 7bf0a005d12c2425515c322cb4a56ba642fd99cf 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46210844649) 30项全部成功；7e48c132／86719712及原70d4c722／0618ab1a完整证据保留 |
 | 最近完整成功预览 | 86719712 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46191332953) 17项必需任务通过，含两次首装、10个原worker升级／回滚。正式发布步骤按预期跳过 |
 | 最近独立核过的测试包 | v1.8.14-test.8671971。各321源码、8个ELF、原签名与反控、权限／全部链接／完整归档通过；AMD64 SHA4584215a…、ARM64 e7564ca2…。原70d4及b607双包审计分别保留 |
 | 最新已保存产品修复 | 86719712已推送main和工作分支，保存PG原生整数版本兼容、模块备份／回滚目录umask修复及精确诊断。CI／完整预览／双包独审通过；Debian完整事务与双架构内核实机尚待，不代表正式发行 |
@@ -38,6 +38,18 @@
 资金链前一批的源码、真实 PG 篡改/回调/余额/购买/续费和加密备份往返证据见[资金报告](docs/financial-audit-2026-11-22.md)。未备份的较新交易不能凭空还原，主机/应用密钥整体失陷的信任边界见[安全事件](docs/security-incident-2026-11-24.md)。
 
 ## 本轮实机进展
+
+11月29日本批源码已集成：E03 首次新 boot 在当前 PostgreSQL 客户端缺失、不可执行、被替换或为空时，先核原备份／包／配置／客户端权限与身份；属于可恢复依赖拒绝且只有原 owned PG 时，确认真实后端停止并持久保存 drain 后，沿原 native 恢复回执续接。未知原 proof、owner／ACL／I/O／其他工具异常不能据相同错误文字取得新恢复权限。产品70af8489…、守卫ea5546cd…，新增14项零跳过通过；完整249项自然0，Windows实际195通过／54个Linux专用跳过。server type-check、安全修复与平台备份守卫均自然0，原SQL／服务命令及期限保持。完整Debian事务仍待本批同来源候选，不代表生产已部署。
+
+同批网关固定错误码遗漏已修：内核备份、启动文件、复制、包清单等已定义拒绝原因保持原码传递，未知或含原始诊断的内容仍过滤。8项便携守卫自然0；同样四项输入对原代码自然失败，保留该负对照。本项已登记总守卫清单，完整清单校验通过。E04四份未提交源码仍按ffa697cb／6d70310e／cd5fa1ad／07feb95f冻结，51项原生检查待窗口；不将本批错误传递修复算作内核实启验收。
+
+PG R29本轮已正常收口但未全通过：原22场景和源端native三类客户端控制通过，目标端native返回PG_MATRIX_NATIVE_PG_API_FAILED、目标native结果未发布，正在追原0307完整流中的首异常。实际累计source26／target24；两个QEMU正常停止、exit0、句柄和端口释放，caller自然1，冻结来源已释放。B最终保护还在独审；不重跑已完成22场景，后续只修复／续接目标未完成部分。主控10:30的新鲜只读结果仍为ad2ca04、唯一健康进程、恢复保护关闭；任务68是此前成功更新的记录。本次源码尚未再次热更新。
+
+最新只读取证：主控实际仍为 `v1.8.14-test.ad2ca04`，原更新记录68是a241→ad2的成功热更新；业务后端PID3629954，active/running，实际业务进程数1，health=ok／businessStartupReady=true／recoveryHeld=false。本次后续源码尚未再次热更新，正式版仍为v1.8.14。原19组账目／208组身份／5个运行实例与95.00实购回归是上次更新证据，不冒充本次重新跑过；当前只读结果保存于仓库外urgent-owner-ad2ca04/compat-current-controller-status-r2.json。
+
+最新阶段7bf0a005的源码CI30/30成功；[Debian实际运行46210846060](https://github.com/masta-lee/mastaincus/actions/runs/46210846060)仍失败，新诊断已明确到首次客户端拒绝后缺bootRecoveries：journal／dump／财务／配置／原生PG检查、kill确认、client rename和recover拒绝回执均到，最后在recovery-receipt读缺失字段失败。已由源码复审定位到新boot政策／恢复记录建立前的客户端依赖检查。首个新boot的实际文件依赖拒绝须与坏proof／ACL／owner／I/O区分；正在外部草案复现和修正，当前9304966产品仍不变，不在活动PG窗口改其来源。
+
+PG R29唯一窗口已由Root独审后启动（freeze8aa43924…）；原两次审批与consume均真实成功，前1–8未重跑。原9新归档／完整TOC、SQL及旧4文件经Root双重独审后放行；10/11实际成功，原4个OID及新57344、全数据摘要保持。当前真实source25／target23，worker source2／target4；正在原12–22及native API，最终26／24和完整收口仍待，不能把11/22当全部恢复完成。B1 R18原完整验证自然0但46.122秒超25／30，原3116未读取；R19只准备qemu64单因素续接，CPU原生三布尔未确认前不运行。E04新测试方法只修错用status入口，其他252函数／149案例AST保持，原32成功与第三组9/10失败分别保留；新51项原生入口等待PG独立CPU窗口结束。
 
 最新接续：实现与测试继续使用 `C:/payincus`，旧工作树的两份库存修改及其它无关文件保持。原对话最近一轮的消息和本节实际证据已核；不是从旧工作树或旧失败重新开始。新提交作者已在本机按当前已认证 GitHub 账号设为 masta-lee，历史作者及原签名包不重写。
 

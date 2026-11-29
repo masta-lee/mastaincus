@@ -336,6 +336,7 @@
     "test:review-locale-messages": "node --import tsx scripts/test-review-locale-messages.ts",
     "test:onboarding-gateway-endpoint": "node --import tsx scripts/test-onboarding-gateway-endpoint.ts",
     "test:onboarding-peer-allocation": "python ../scripts/test-onboarding-gateway.py GatewayTests.test_address_selection_preserves_first_free_and_full_occupied_ranges",
+    "test:onboarding-maintenance-errors": "python ../scripts/test-onboarding-gateway.py MaintenanceCapabilityTests",
     "test:host-gateway-dns-integration": "node --import tsx scripts/test-host-gateway-dns-integration.ts",
     "test:billing-expiry-enforcement": "node --import tsx scripts/test-billing-expiry-enforcement.ts",
     "test:billing-expiry-integration": "node --import tsx scripts/test-billing-expiry-integration.mjs",

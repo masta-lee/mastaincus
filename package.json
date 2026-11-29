@@ -74,6 +74,7 @@
     "pnpm --filter server test:review-locale-messages",
     "pnpm --filter server test:onboarding-gateway-endpoint",
     "pnpm --filter server test:onboarding-peer-allocation",
+    "pnpm --filter server test:onboarding-maintenance-errors",
     "pnpm --filter server test:billing-expiry-enforcement",
     "pnpm --filter server test:gateway-management-route-guards",
     "pnpm --filter server test:gateway-preflight-guards",
