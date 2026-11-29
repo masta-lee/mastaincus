@@ -51,6 +51,10 @@ AMD64 重装前第一次停止请求返回 HTTP 409／`INSTANCE_OPERATION_BUSY`�
 
 10:30 通过原固定 SSH 身份只读核主控：仍为 `v1.8.14-test.ad2ca04`，任务 68 为 success，唯一后端 active/running，health=ok、businessStartupReady=true、recoveryHeld=false。该次只读结果不代替更新时的账目／客户比对，也不代表后续修复已部署。
 
+11月29日13:50沿同一原SSH pin再次只读核验：任务68仍success、运行版本仍ad2ca04、同一后端PID3629954且count=1，health=ok、businessStartupReady=true、recoveryHeld=false。原查询只用READ ONLY事务及systemd／proc／健康读取；无部署、配置、客户或数据库写入。新记录保存在仓库外`urgent-owner-ad2ca04/compat-status-20261129-1349.json`，后续源码未因此被算作生产已生效。
+
+89e3源码CI46229090042的30项成功；完整预览46229861225为16项成功／1项失败。原worker回滚及再次升级均成功，失败在随后prepare模式漏用已完成原生启动观察。独立重放原失败的两份同InvocationID／MainPID记录，第一份完整成功，第二份为daemon-reload清零，严格历史判断为true。本批保留原执行成功判断，只分开并完成prepare／真实rollback两份观察；原日志及失败终态不改，新同提交预览继续跟进。
+
 本次错误是把 owner 询问任务编号和进度当成阶段退出点，连续给最终回复而未继续剩余三项。Owner明确只是在询问进度。已恢复原 PG R29 活动窗口，保留此前完成步骤和失败证据；E03 首次新 boot 客户端故障的复现与修复草案继续独审，E04 原生检查继续接续。以后进度询问先简明回答，然后继续原授权工作；只有实际完成或无法自主解决的真实阻碍才结束，不在进度回复后停工。
 
 随后 E03 首次新 boot 客户端修复完成独审并集成；新增14项通过，完整249项自然0（195实际通过，54项Linux专用跳过），server类型、安全修复与备份守卫通过。网关丢失固定内核错误码的问题一并精修，8项便携守卫通过，原代码的四项失败对照保留。对应源码未部署生产，完整Debian系统事务和E04内核实启继续验收。

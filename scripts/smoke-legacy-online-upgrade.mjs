@@ -84,17 +84,18 @@ async function verifyRootLauncherGitGate() {
       fileURLToPath(new URL('./test-repository-current-rollback-native-trace.py',import.meta.url)),'--snapshot'],
       {encoding:'utf8',maxBuffer:1024*1024,timeout:60000}))
     let completed=hasCompletedRepositoryStartup(snapshot)
-    if(!completed&&['root-rollback-wait','root-duplicate-after'].includes(mode)) {
+    if(!completed&&['root-rollback-prepare','root-rollback-wait','root-duplicate-after'].includes(mode)) {
       const work=process.env.UPGRADE_DRILL_WORK
       assert.match(work||'',/^\/root\/incudal-upgrade-drill-[A-Za-z0-9]{6}$/)
       const directoryInfo=await lstat(work)
       assert.ok(directoryInfo.isDirectory()&&!directoryInfo.isSymbolicLink()&&directoryInfo.uid===0&&directoryInfo.gid===0&&(directoryInfo.mode&0o777)===0o700)
-      const proof=await open(work+'/startup-observation.jsonl',fileFlags.O_RDONLY|fileFlags.O_NOFOLLOW|fileFlags.O_NONBLOCK)
+      const observation=mode==='root-rollback-prepare'?'startup-preflight-observation.jsonl':'startup-observation.jsonl'
+      const proof=await open(work+'/'+observation,fileFlags.O_RDONLY|fileFlags.O_NOFOLLOW|fileFlags.O_NONBLOCK)
       try {
         const before=await proof.stat()
         assert.ok(before.isFile()&&before.uid===0&&before.gid===0&&before.nlink===1&&(before.mode&0o777)===0o600&&before.size>0&&before.size<=2*1024*1024)
         const bytes=await proof.readFile()
-        const after=await proof.stat(),named=await lstat(work+'/startup-observation.jsonl')
+        const after=await proof.stat(),named=await lstat(work+'/'+observation)
         for(const key of ['dev','ino','size','mtimeMs','ctimeMs','mode','uid','gid','nlink'])assert.equal(after[key],before[key])
         assert.equal(named.dev,before.dev);assert.equal(named.ino,before.ino)
         const reports=bytes.toString('utf8').trimEnd().split('\n').map(line=>JSON.parse(line))

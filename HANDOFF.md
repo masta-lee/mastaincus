@@ -9,7 +9,7 @@
 | 唯一维护仓库 | [masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，公开；main 与工作分支分批同步 |
 | 原正式版 | [v1.8.14](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.14)；原 tar、签名、校验及 tag 保持 |
 | 原配套 Agent | [v1.0.16](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.16) |
-| 最近已核源码 CI | 7bf0a005d12c2425515c322cb4a56ba642fd99cf 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46210844649) 30项全部成功；7e48c132／86719712及原70d4c722／0618ab1a完整证据保留 |
+| 最近已核源码 CI | 89e3b4718bf0519a9c27d836b1c5da28e4b6d8ab 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46229090042) 30项全部成功；此前各来源完整证据保留 |
 | 最近完整成功预览 | 86719712 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46191332953) 17项必需任务通过，含两次首装、10个原worker升级／回滚。正式发布步骤按预期跳过 |
 | 最近独立核过的测试包 | v1.8.14-test.8671971。各321源码、8个ELF、原签名与反控、权限／全部链接／完整归档通过；AMD64 SHA4584215a…、ARM64 e7564ca2…。原70d4及b607双包审计分别保留 |
 | 最新已保存产品修复 | 86719712已推送main和工作分支，保存PG原生整数版本兼容、模块备份／回滚目录umask修复及精确诊断。CI／完整预览／双包独审通过；Debian完整事务与双架构内核实机尚待，不代表正式发行 |
@@ -17,7 +17,7 @@
 | 当前安装精修 | 31b10f94已推送main和工作分支。installer 3cc6304b…、guard 221a4506…；完整包认证后续接、原配置／证书保持、真实身份残留写前拒绝及失败传播。Windows完整守卫自然0（877.934秒），同提交Linux双架构各69续接／25文件操作／7升级控制通过且无跳过；未正式发布或生产部署 |
 | 本批实质修复 | 库存读取 template 87f84759…；测试 8a88d4a6…，Linux 89/89、零跳过、原环境保持；已随当前31b10f94通过源码CI及完整双架构预览 |
 | 本批仓库展示 | README 与 10 个文档文件统一 MastaIncus，新仓库入门/更新/发行链接、文档旧 base 路径已修，文档构建及 8 个本地入口通过 |
-| 生产版本 | 主控任务 68 更新至 v1.8.14-test.ad2ca04，签名包 25,763 文件、唯一健康后端、原资金／身份／运行实例比对通过。Agent 最近登记为 security.10 |
+| 生产版本 | 主控任务 68 更新至 v1.8.14-test.ad2ca04，签名包 25,763 文件、唯一健康后端、原资金／身份／运行实例比对通过。11月29日13:50再次只读核到任务success、同版、唯一active/running后端、health=ok、营业就绪且未处于恢复保护。Agent 最近登记为 security.10 |
 
 安装、更新和匿名下载入口均使用新仓库。当前源码中旧官方地址的匹配用于识别并迁移已有旧安装；旧签名包与历史记录仍保持，不能机械替换匹配值而破坏迁移。
 
@@ -39,7 +39,9 @@
 
 ## 本轮实机进展
 
-已保存E04修复54dbd207076826c99702085d7617e2e053d89a3f，双架构实机工作流46225398354和具名预览46225501912已派发。05945ebc源码CI46221116745已30/30成功；其预览46221274875失败在AMD64「全套业务守卫」，具体为controller-runtime-lab六项KeyError诊断注册拒绝。根因是pnpm从server目录调用产生server/../scripts拼写，固定源码注册用未规范化路径作比较。修复仅规范该本地固定路径拼写，保留原traceback名称、文件类型／inode／内容及外来路径拒绝；54项守卫自然0（49通过／5 Linux专用跳过），新增点路径、外来同名、symlink拒绝覆盖。54dbd207预览相同旧失败另保留，待本批新提交重新完整验。
+89e3b471源码CI46229090042已30/30成功；具名预览46229861225已终态，16项通过，唯一失败为AMD64 current rollback的root-rollback-prepare启动取证。原日志中同一InvocationID／MainPID的第一份原生tuple完整成功，随后daemon-reload把实时tuple置零；原完成记录的严格校验实际为true，但该prepare模式遗漏历史记录入口。本批只让prepare消费其独立且已结束的观察文件，真实rollback另用新文件／reader，原身份、完整tuple、文件与原worker判断不变；相关守卫、JS／Bash语法通过，新同提交完整预览仍待。原失败私有日志SHA d6adc11ee4492a24e997703d8fed0ab584141b41462a276209d27b0d4816185a。
+
+E04 54dbd207双架构实机46225398354均已失败：setup／base通过；AMD原生kmod错误派发depmod，ARM准备段超过原请求期限，具体原生取证和最小修复继续。05945／54dbd207旧预览的固定路径注册失败已在89e3修复，原失败均保留；不重派无变化的失败，也不把源码CI当完整内核实启／回滚通过。
 
 原备份恢复R19已正常关机并收口，repair／atomic完成，3116仍未读取：完整组件验证自然0但实际30.930515573秒，仍超过25秒观察余量及30秒产品限额。CPU/IO原采样显示主要为原enroll Python的文件读取／哈希（子CPU27.602431秒、读296980480B）；不改旧包／签名或放宽限额。当前Windows外层仅4逻辑CPU、无可用WHP接口，继续核执行条件和原验证瓶颈。原三个失败及本轮正常退出证据保留。
 

@@ -244,6 +244,13 @@ assert.ok(legacyDrill.includes('stage=actual-root-postflight-rollback') &&
   legacyWorkerDrill.includes('root-rollback-prepare') && legacyWorkerDrill.includes('root-rollback-wait') &&
   legacyWorkerDrill.includes('root duplicate task must preserve the completed rollback'),
   'rollback regression must use the real root units and admit the next duplicate worker without an extra backend restart')
+const rollbackStage=legacyDrill.slice(legacyDrill.indexOf('stage=actual-root-postflight-rollback'))
+assert.match(rollbackStage,/start_startup_observer startup-preflight-observation\.jsonl\s+stop_startup_observer\s+node[^\n]+root-rollback-prepare/,
+  'preflight must consume its own finished observer before preparation can lose the execution tuple')
+assert.ok(rollbackStage.indexOf('root-rollback-prepare')<rollbackStage.indexOf('start_startup_observer startup-observation.jsonl') &&
+  rollbackStage.indexOf('start_startup_observer startup-observation.jsonl')<rollbackStage.indexOf('systemctl restart --no-block incudal-backend') &&
+  legacyWorkerDrill.includes("mode==='root-rollback-prepare'?'startup-preflight-observation.jsonl':'startup-observation.jsonl'"),
+  'the real rollback must retain a separate native observation without overwriting completed preflight evidence')
 const migrationDiagnostics = read('.github/workflows/repository-migration-diagnostics.yml')
 const currentRollbackTrace = read('scripts/test-repository-current-rollback-native-trace.py')
 assert.ok(migrationDiagnostics.includes("ref: '4a3d7c84aa66c2d2508344bfb8b0a6dd0bc54c78'") &&

@@ -26,6 +26,25 @@ export UPGRADE_DRILL_WORK="$work"
 stage=legacy-install
 startup_observer_pid=''
 startup_observer_output=''
+start_startup_observer() {
+  [[ ${UPGRADE_DRILL_STARTUP_OBSERVE:-true} == true ]] || return 0
+  [[ -z "$startup_observer_pid" ]]
+  [[ $1 == startup-preflight-observation.jsonl || $1 == startup-observation.jsonl ]]
+  startup_observer_output="$work/$1"
+  [[ ! -e "$startup_observer_output" && ! -L "$startup_observer_output" ]]
+  (
+    umask 077
+    exec /usr/bin/python3 -I -B "$repo/scripts/test-repository-current-rollback-native-trace.py" --observe > "$startup_observer_output"
+  ) &
+  startup_observer_pid=$!
+  for ((observer_ready_attempt=0; observer_ready_attempt<80; observer_ready_attempt++)); do
+    grep -Fq '"phase": "current-startup-observer-snapshot"' "$startup_observer_output" && break
+    kill -0 "$startup_observer_pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  grep -Fq '"phase": "current-startup-observer-ready"' "$startup_observer_output"
+  grep -Fq '"phase": "current-startup-observer-snapshot"' "$startup_observer_output"
+}
 stop_startup_observer() {
   if [[ -n "$startup_observer_pid" ]]; then
     local observer_status
@@ -273,22 +292,14 @@ fi
 if [[ $scenario == rollback && $installer_source == current ]]; then
   stage=actual-root-postflight-rollback
   reset_healthy_fixture_start_budget
-  if [[ ${UPGRADE_DRILL_STARTUP_OBSERVE:-true} == true ]]; then
-    startup_observer_output="$work/startup-observation.jsonl"
-    (
-      umask 077
-      exec /usr/bin/python3 -I -B "$repo/scripts/test-repository-current-rollback-native-trace.py" --observe > "$startup_observer_output"
-    ) &
-    startup_observer_pid=$!
-    for ((observer_ready_attempt=0; observer_ready_attempt<80; observer_ready_attempt++)); do
-      grep -Fq '"phase": "current-startup-observer-ready"' "$startup_observer_output" && break
-      kill -0 "$startup_observer_pid" 2>/dev/null || break
-      sleep 0.1
-    done
-    grep -Fq '"phase": "current-startup-observer-ready"' "$startup_observer_output"
-  fi
+  # Keep completed preflight evidence if daemon-reload clears the same live
+  # invocation's execution tuples. Finish this reader before consuming it;
+  # the later real rollback has its own file and reader, not a reused proof.
+  start_startup_observer startup-preflight-observation.jsonl
+  stop_startup_observer
   node "$repo/scripts/smoke-legacy-online-upgrade.mjs" root-rollback-prepare "$candidate"
   root_rollback_task=$(python3 -c 'import json; print(json.load(open("/root/incudal-legacy-upgrade.json"))["taskId"])')
+  start_startup_observer startup-observation.jsonl
   # Queue the genuine root unit behind a normal backend startup. Its worker
   # performs another real restart; no candidate HTTP adapter is involved.
   systemctl restart --no-block incudal-backend
