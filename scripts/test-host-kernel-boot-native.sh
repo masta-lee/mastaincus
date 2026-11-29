@@ -115,6 +115,9 @@ def diagnose_kernel_command(args, timeout=8, value=None, *, stdout_only=False):
     last_process = None
     started = time.monotonic()
     timing = {'budgetMs': max(1, int(timeout * 1000))}
+    caller = sys._getframe(1)
+    if caller.f_code.co_filename == module.__file__:
+        timing.update(callerFunction=caller.f_code.co_name, callerLine=caller.f_lineno)
     if value is not None:
         timing['requestRemainingMs'] = max(0, int(value['expiresAt'] - time.time() * 1000))
         timing['budgetMs'] = max(1, min(timing['budgetMs'], timing['requestRemainingMs']))
@@ -143,13 +146,20 @@ def diagnose_kernel_command(args, timeout=8, value=None, *, stdout_only=False):
                     'durationMs': max(0, int((time.monotonic() - started) * 1000)),
                     **timing, **metrics,
                 }
-                # The product already enforces this shared bound. pread
-                # preserves its stream offsets and never reads another file.
-                if Path(args[0]).name == 'apk' and stdout_size + stderr_size <= 4 * 1024**2:
+                # Both complete streams stay in this private diagnostic only.
+                # Keep the product's shared cap and leave offsets unchanged.
+                if stdout_size + stderr_size <= 4 * 1024**2:
                     stdout = os.pread(output.fileno(), stdout_size, 0)
-                    if len(stdout) == stdout_size:
+                    stderr = os.pread(errors.fileno(), stderr_size, 0)
+                    if len(stdout) == stdout_size and len(stderr) == stderr_size and \
+                            os.fstat(output.fileno()).st_size == stdout_size and os.fstat(errors.fileno()).st_size == stderr_size:
                         process.kernel_test_diagnostic.update(
-                            stdoutSha256=module.digest(stdout), stdoutBase64=base64.b64encode(stdout).decode())
+                            stdoutSha256=module.digest(stdout), stderrSha256=module.digest(stderr),
+                            stdoutBase64=base64.b64encode(stdout).decode(), stderrBase64=base64.b64encode(stderr).decode())
+                    else:
+                        process.kernel_test_diagnostic['streamHashesUnavailable'] = True
+                else:
+                    process.kernel_test_diagnostic['streamHashesUnavailable'] = True
             except Exception:
                 process.kernel_test_diagnostic = {'program': Path(args[0]).name, 'exit': result, 'diagnosticUnavailable': True}
             return result
@@ -164,9 +174,18 @@ def diagnose_kernel_command(args, timeout=8, value=None, *, stdout_only=False):
                 # Full bounded output remains in the host's private.log only.
                 print('E04_NATIVE_COMMAND_TRACE ' + json.dumps(diagnostic, ensure_ascii=True, separators=(',', ':')), file=sys.stderr, flush=True)
         return result
-    except BaseException:
+    except BaseException as error:
         diagnostic = getattr(last_process, 'kernel_test_diagnostic', None)
         if diagnostic is not None:
+            reason = str(error)
+            if re.fullmatch(r'HARDENING_[A-Z_]{1,90}', reason):
+                diagnostic['productReason'] = reason
+            traceback = error.__traceback__
+            while traceback is not None:
+                frame = traceback.tb_frame
+                if frame.f_code.co_filename == module.__file__ and frame.f_code.co_name == 'command':
+                    diagnostic['productLine'] = traceback.tb_lineno
+                traceback = traceback.tb_next
             print('E04_NATIVE_COMMAND_FAILURE ' + json.dumps(diagnostic, ensure_ascii=True, separators=(',', ':')), file=sys.stderr, flush=True)
         raise
     finally:

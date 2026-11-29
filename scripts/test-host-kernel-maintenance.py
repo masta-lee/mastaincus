@@ -192,7 +192,8 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
                     return status
                 process = types.SimpleNamespace(pid=987, wait=original_wait)
                 original_popen = lambda *positional, **keywords: process
-                fake_module = types.SimpleNamespace(subprocess=types.SimpleNamespace(Popen=original_popen), digest=module.digest)
+                fake_module = types.SimpleNamespace(subprocess=types.SimpleNamespace(Popen=original_popen), digest=module.digest,
+                                                    __file__='<not-the-fixture-caller>')
                 def original_command(actual, **keywords):
                     calls.append((actual, keywords))
                     current = fake_module.subprocess.Popen(actual,
@@ -209,7 +210,7 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
                     'time': types.SimpleNamespace(monotonic=lambda: ticks.pop(0), time=lambda: 2000.0),
                     'os': types.SimpleNamespace(fstat=lambda fd: types.SimpleNamespace(st_size=len(streams[fd])),
                                                pread=lambda fd, size, offset: streams[fd][offset:offset + size]),
-                    'base64': base64, 'sys': sys, 'json': json}
+                    'base64': base64, 'sys': sys, 'json': json, 're': __import__('re')}
                 exec(compile(ast.Module(body=[function], type_ignores=[]), '<native-command-fixture>', 'exec'), namespace)
                 output = io.StringIO()
                 with contextlib.redirect_stderr(output):
@@ -230,6 +231,9 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
                                  [10000, 10000, 59000])
                 self.assertEqual(diagnostic['processWriteChars'], 44_615_895)
                 self.assertEqual(base64.b64decode(diagnostic['stdoutBase64']), body)
+                self.assertEqual(base64.b64decode(diagnostic['stderrBase64']), error)
+                self.assertEqual(diagnostic['stderrSha256'], hashlib.sha256(error).hexdigest())
+                if status: self.assertEqual(diagnostic['productReason'], 'HARDENING_KERNEL_STEP_TIMEOUT')
                 public = self.lab.native_diagnostic_summary(diagnostic)
                 self.assertEqual(public['budgetMs'], 10000); self.assertEqual(public['durationMs'], 10000)
                 self.assertNotIn('PRIVATE', json.dumps(public)); self.assertNotIn('DO_NOT_EMIT', json.dumps(public))
@@ -283,6 +287,22 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
             with patch.object(self.lab.os, 'fstat', return_value=types.SimpleNamespace(st_size=len(large))):
                 self.assertEqual(self.lab.native_diagnostic_summaries(fake_path, first=True), [])
                 self.assertEqual(self.lab.native_diagnostic_summaries(fake_path), [])
+
+    def test_canonical_multicall_failure_retains_checked_two_stream_proofs_without_private_output(self):
+        errors = b"kmod: unrecognized option '-a'\nPRIVATE_ERROR_AND_PATH\n"
+        record = {**self.diagnostic(b'PRIVATE_STDOUT'), 'program': 'kmod', 'arguments': ['-a', '/private/DO_NOT_EMIT'],
+                  'exit': 1, 'stderrBytes': len(errors), 'stderrPrefix': errors.decode(),
+                  'stderrSha256': hashlib.sha256(errors).hexdigest(), 'stderrBase64': base64.b64encode(errors).decode(),
+                  'callerFunction': 'stage_original', 'callerLine': 1844, 'productReason': 'HARDENING_KERNEL_PREPARE_FAILED',
+                  'productLine': 317}
+        public = self.lab.native_diagnostic_summary(record)
+        self.assertEqual(public['program'], 'kmod'); self.assertEqual(public['exit'], 1)
+        self.assertEqual(public['stderrSha256'], hashlib.sha256(errors).hexdigest())
+        self.assertEqual(public['callerLine'], 1844); self.assertEqual(public['productLine'], 317)
+        self.assertNotIn('PRIVATE', json.dumps(public)); self.assertNotIn('Base64', json.dumps(public))
+        for change in [{'stderrSha256': '0' * 64}, {'stderrBytes': len(errors) + 1}, {'stderrBase64': 'invalid!'},
+                       {'productLine': True}, {'callerFunction': '/private/DO_NOT_EMIT'}, {'productReason': 'PRIVATE'}]:
+            self.assertIsNone(self.lab.native_diagnostic_summary({**record, **change}))
 
 
 def base_request():
@@ -524,6 +544,36 @@ WARNING: opening from cache https://dl-cdn.alpinelinux.org/alpine/v3.24/communit
 
 
 class KernelPlanTests(unittest.TestCase):
+    def test_verified_kernel_tool_command_keeps_canonical_proofs_and_adds_only_fixed_applets(self):
+        proof = {'sha256': 'a' * 64, 'size': 100, 'mode': 0o755, 'uid': 0, 'gid': 0}
+        for name, provider, applet in [('depmod', 'depmod', None), ('depmod', 'kmod', 'depmod'),
+                                       ('depmod', 'busybox', 'depmod'), ('reboot', 'reboot', None),
+                                       ('reboot', 'busybox', 'reboot')]:
+            with self.subTest(name=name, provider=provider):
+                tools = {name: {'path': '/sbin/' + provider, 'proof': proof},
+                         'mkinitfs': {'path': '/sbin/mkinitfs', 'proof': proof}}
+                before = copy.deepcopy(tools)
+                with patch.object(module, 'trusted_program', side_effect=lambda key: tools[key]) as lookup:
+                    self.assertEqual(module.kernel_tool_command({'tools': tools}, name),
+                                     ['/sbin/' + provider, applet] if applet else ['/sbin/' + provider])
+                self.assertEqual({call.args[0] for call in lookup.call_args_list}, set(tools))
+                self.assertEqual(tools, before)
+
+    def test_kernel_tool_command_refuses_unknown_provider_or_any_changed_baseline_proof(self):
+        proof = {'sha256': 'a' * 64, 'size': 100, 'mode': 0o755, 'uid': 0, 'gid': 0}
+        for name, provider in [('depmod', 'unknown'), ('reboot', 'kmod'), ('reboot', 'unknown')]:
+            tools = {name: {'path': '/sbin/' + provider, 'proof': proof}}
+            with patch.object(module, 'trusted_program', side_effect=lambda key: tools[key]), \
+                    self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_UNTRUSTED_PATH$'):
+                module.kernel_tool_command({'tools': tools}, name)
+        tools = {'depmod': {'path': '/sbin/kmod', 'proof': proof}, 'reboot': {'path': '/bin/busybox', 'proof': proof}}
+        for key in tools:
+            for field, value in [('path', '/sbin/other'), ('proof', {**proof, 'sha256': 'b' * 64})]:
+                changed = copy.deepcopy(tools); changed[key][field] = value
+                with patch.object(module, 'trusted_program', side_effect=lambda name: changed[name]), \
+                        self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_SOURCE_CHANGED$'):
+                    module.kernel_tool_command({'tools': tools}, 'depmod')
+
     def kernel_index_fixture(self, body, *, suffix='.tar.gz'):
         stack = ExitStack()
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='kernel-index-parser-'))).resolve()
@@ -1233,6 +1283,88 @@ class KernelMetadataPlanTests(unittest.TestCase):
             module.validate_metadata_payload('/usr/share/kernel/lts/kernel.release', proof, plan)
 
 
+class KernelDeviceTreePlanTests(unittest.TestCase):
+    def entries(self, flavor='linux-virt'):
+        root = 'boot/dtbs-' + flavor[6:]
+        return [(root, b'', {'type': tarfile.DIRTYPE, 'mode': 0o755}),
+                (root + '/vendor', b'', {'type': tarfile.DIRTYPE, 'mode': 0o755}),
+                (root + '/vendor/board.dtb', b'fixture-board-bytes', {})]
+
+    def parse(self, entries, flavor='linux-virt', architecture='aarch64'):
+        body = KernelMetadataPlanTests.metadata_apk(self, flavor, architecture, extra=entries)
+        return KernelAliasPlanTests.parse_alias_apk(self, body, flavor, architecture)
+
+    def transaction(self, payload, old=None, flavor='linux-virt'):
+        return {'plan': {'flavor': flavor}, 'baseline': {'deviceTree': old}, 'payload': payload}
+
+    def test_dtb_parser_proves_every_fixed_flavor_member_only_for_aarch64(self):
+        for flavor in ['linux-virt', 'linux-lts']:
+            payload = self.parse(self.entries(flavor), flavor)
+            root = '/boot/dtbs-' + flavor[6:]
+            self.assertEqual(payload[root], {'directory': True, 'mode': 0o755})
+            self.assertEqual(payload[root + '/vendor/board.dtb']['sha256'], module.digest(b'fixture-board-bytes'))
+            candidate = module.expected_dtb_tree(self.transaction(payload, flavor=flavor))
+            self.assertEqual(candidate['entries']['vendor/board.dtb'], payload[root + '/vendor/board.dtb'])
+            with self.assertRaises(ValueError): self.parse(self.entries(flavor), flavor, 'x86_64')
+
+    def test_dtb_archive_refuses_wrong_owners_modes_types_links_and_extra_paths(self):
+        for which, changes in [(0, {'uid': 1}), (0, {'gid': 1}), (0, {'mode': 0o700}), (0, {'mode': 0o4777}),
+                               (0, {'type': tarfile.SYMTYPE, 'linkname': '/boot'}),
+                               (2, {'uid': 1}), (2, {'gid': 1}), (2, {'mode': 0o755}), (2, {'mode': 0o666}),
+                               (2, {'type': tarfile.SYMTYPE, 'linkname': '/etc/passwd'}),
+                               (2, {'type': tarfile.LNKTYPE, 'linkname': '/boot/vmlinuz-virt'})]:
+            entries = self.entries(); name, body, options = entries[which]
+            entries[which] = (name, body, {**options, **changes})
+            with self.subTest(which=which, changes=changes), self.assertRaises(ValueError): self.parse(entries)
+        for path in ['boot/dtbs-lts/vendor/board.dtb', 'boot/dtbs-virt/vendor/board.txt',
+                     'boot/dtbs-virt/../outside.dtb', 'boot/dtbs-virt//board.dtb', 'etc/unrelated.dtb']:
+            entries = self.entries(); entries[-1] = (path, entries[-1][1], {})
+            with self.subTest(path=path), self.assertRaises(ValueError): self.parse(entries)
+
+    def test_dtb_payload_requires_one_root_closed_parents_and_no_duplicate_members(self):
+        entries = self.entries()
+        for changed in [entries[1:], [entries[0], entries[2]], entries + [entries[0]], entries + [entries[-1]]]:
+            with self.subTest(changed=changed), self.assertRaises(ValueError): self.parse(changed)
+
+    def test_dtb_tree_proof_rejects_false_types_unclosed_paths_unknown_fields_and_copy_intent(self):
+        payload = self.parse(self.entries())
+        tree = module.expected_dtb_tree(self.transaction(payload))
+        cases = [{**tree, 'mode': True}, {**tree, 'mode': 0o777}, {**tree, 'extra': 'untrusted'},
+                 {'mode': 0o755, 'entries': {'../outside.dtb': tree['entries']['vendor/board.dtb']}},
+                 {'mode': 0o755, 'entries': {'missing/board.dtb': tree['entries']['vendor/board.dtb']}},
+                 {'mode': 0o755, 'entries': {'.kernel-copy-board.dtb': tree['entries']['vendor/board.dtb']}}]
+        for proof in [{**tree['entries']['vendor/board.dtb'], 'gid': 1},
+                      {**tree['entries']['vendor/board.dtb'], 'size': True},
+                      {**tree['entries']['vendor/board.dtb'], 'symlink': True}]:
+            cases.append({'mode': 0o755, 'entries': {'board.dtb': proof}})
+        for changed in cases:
+            with self.subTest(changed=changed), self.assertRaises(ValueError): module.validate_dtb_tree(changed)
+
+    def test_dtb_disk_budget_contains_old_new_and_atomic_scratch_and_keeps_tree_caps(self):
+        self.assertLessEqual(source.stat().st_size, 128 * 1024, 'the authenticated template byte limit must not grow')
+        payload = self.parse(self.entries()); new = module.expected_dtb_tree(self.transaction(payload))
+        old = copy.deepcopy(new); old['entries']['vendor/board.dtb']['size'] = 8000
+        transaction = self.transaction(payload, old)
+        total = module.manifest_size(new['entries'])
+        self.assertEqual(module.dtb_reservation(transaction), (2 * (8000 + total + 8000), total + 8000))
+        self.assertEqual(module.dtb_reservation(transaction, include_before=False), (2 * (total + 8000), total + 8000))
+        oversized = copy.deepcopy(old); oversized['entries']['vendor/board.dtb']['size'] = module.MAX_TREE_BYTES
+        oversized['entries']['vendor/second.dtb'] = dict(new['entries']['vendor/board.dtb'])
+        with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_DISK_LOW$'): module.validate_dtb_tree(oversized)
+        with patch.object(module, 'MAX_TREE_FILES', 2), self.assertRaises(ValueError): module.validate_dtb_tree(old)
+
+    def test_dtb_plan_refuses_file_directory_kind_conflicts_before_any_write(self):
+        payload = self.parse(self.entries()); old = module.expected_dtb_tree(self.transaction(payload))
+        changed = dict(payload)
+        changed['/boot/dtbs-virt/vendor/board.dtb'] = {'directory': True, 'mode': 0o755}
+        changed['/boot/dtbs-virt/vendor/board.dtb/child.dtb'] = old['entries']['vendor/board.dtb']
+        with patch.object(module, 'copy_checked', side_effect=AssertionError('conflict cannot write')), \
+                patch.object(module, 'module_destination_directory', side_effect=AssertionError('conflict cannot mkdir')), \
+                self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_BOOT_LAYOUT_UNSUPPORTED$'):
+            module.expected_dtb_tree(self.transaction(changed, old))
+        self.assertEqual(old, module.expected_dtb_tree(self.transaction(payload)))
+
+
 @unittest.skipUnless(os.name == 'posix' and hasattr(os, 'waitid') and hasattr(os, 'getuid') and os.getuid() == 0,
                      'requires isolated Linux subprocess fixtures')
 class KernelCommandTests(unittest.TestCase):
@@ -1505,6 +1637,62 @@ class KernelCommandTests(unittest.TestCase):
             module.command([sys.executable, '-c', 'import sys;sys.stdout.buffer.write(b"x"*(5*1024*1024))'], timeout=3)
 
 
+@unittest.skipUnless(os.name == 'posix' and hasattr(os, 'getuid') and os.getuid() == 0, 'requires isolated Linux root tool-link fixtures')
+class KernelToolLinkFilesystemTests(unittest.TestCase):
+    def fixture(self, depmod_provider='kmod'):
+        stack = ExitStack()
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='kernel-tool-link-unit-', dir='/var/lib'))).resolve()
+        root.chmod(0o700)
+        binaries, links = root / 'bin', root / 'sbin'
+        binaries.mkdir(mode=0o755); links.mkdir(mode=0o755)
+        for name in ['kmod', 'busybox', 'incus', 'unknown']:
+            path = binaries / name
+            path.write_bytes(('non-executed fixture ' + name).encode()); path.chmod(0o755)
+        (links / 'depmod').symlink_to('../bin/' + depmod_provider)
+        (links / 'reboot').symlink_to('../bin/busybox')
+        stack.enter_context(patch.object(module, 'PATH_ENV', str(links) + ':' + str(binaries)))
+        # These cases only resolve paths and construct argv, never invoke a tool.
+        stack.enter_context(patch.object(module, 'command', side_effect=AssertionError('tool-link fixture cannot execute commands')))
+        stack.enter_context(patch.object(module.subprocess, 'Popen', side_effect=AssertionError('tool-link fixture cannot launch processes')))
+        baseline = {'tools': {name: module.trusted_program(name) for name in ['depmod', 'reboot', 'incus']}}
+        return stack, root, baseline
+
+    def test_real_root_links_keep_exact_canonical_proofs_and_fixed_multicall_applets(self):
+        for provider in ['kmod', 'busybox']:
+            with self.subTest(provider=provider):
+                stack, root, baseline = self.fixture(provider)
+                with stack:
+                    before = copy.deepcopy(baseline)
+                    self.assertEqual(module.kernel_tool_command(baseline, 'depmod'), [str(root / 'bin' / provider), 'depmod'])
+                    self.assertEqual(module.kernel_tool_command(baseline, 'reboot'), [str(root / 'bin/busybox'), 'reboot'])
+                    self.assertEqual(baseline, before)
+                    for name, proof in baseline['tools'].items():
+                        self.assertEqual(module.trusted_program(name), proof)
+
+    def test_real_changed_link_target_or_any_other_tool_content_refuses_original_baseline(self):
+        for change in ['depmod-link', 'reboot-link', 'other-tool']:
+            with self.subTest(change=change):
+                stack, root, baseline = self.fixture()
+                with stack:
+                    if change == 'other-tool':
+                        (root / 'bin/incus').write_bytes(b'changed non-executed fixture')
+                    else:
+                        name = change.removesuffix('-link'); path = root / 'sbin' / name
+                        path.unlink(); path.symlink_to('../bin/' + ('busybox' if name == 'depmod' else 'kmod'))
+                    with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_SOURCE_CHANGED$'):
+                        module.kernel_tool_command(baseline, 'depmod')
+
+    def test_real_unknown_provider_untrusted_link_owner_or_writable_tool_is_refused(self):
+        for change in ['unknown-provider', 'link-owner', 'writable-tool']:
+            with self.subTest(change=change):
+                stack, root, baseline = self.fixture('unknown' if change == 'unknown-provider' else 'kmod')
+                with stack:
+                    if change == 'link-owner': os.lchown(root / 'sbin/depmod', 65534, 65534)
+                    elif change == 'writable-tool': (root / 'bin/kmod').chmod(0o777)
+                    with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_UNTRUSTED_PATH$'):
+                        module.kernel_tool_command(baseline, 'depmod')
+
+
 @unittest.skipUnless(os.name == 'posix' and hasattr(os, 'getuid') and os.getuid() == 0, 'requires isolated Linux root alias fixtures')
 class KernelModuleAliasFilesystemTests(unittest.TestCase):
     def tree(self, parent, name, flavor):
@@ -1647,7 +1835,7 @@ class KernelModuleAliasFilesystemTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == 'posix' and hasattr(os, 'getuid') and os.getuid() == 0, 'requires isolated Linux root filesystem fixtures')
 class KernelFilesystemTests(unittest.TestCase):
-    def fixture(self, include_alias=False, include_metadata=False):
+    def fixture(self, include_alias=False, include_metadata=False, include_dtbs=False, dtbs_present=True):
         stack = ExitStack()
         directory = stack.enter_context(tempfile.TemporaryDirectory(prefix='incudal-kernel-unit-', dir='/var/lib'))
         root, fs = Path(directory), Path(directory) / 'fs'
@@ -1665,6 +1853,8 @@ class KernelFilesystemTests(unittest.TestCase):
             target.chmod(mode)
             return target
         value = base_request()
+        if include_dtbs:
+            value['architecture'] = 'aarch64'
         boot_id, current_boot, running = value['bootId'], [value['bootId']], ['6.12.100-0-virt']
         put('/etc/incudal-onboarding-id', (value['nodeId'] + '\n').encode())
         put('/etc/apk/world', b'linux-virt\nincus\n')
@@ -1684,6 +1874,11 @@ class KernelFilesystemTests(unittest.TestCase):
             put('/boot/config-6.12.100-0-virt', b'old-config')
             put('/boot/System.map-6.12.100-0-virt', b'old-map')
             put('/usr/share/kernel/virt/kernel.release', b'6.12.100-0-virt\n')
+        if include_dtbs and dtbs_present:
+            put('/boot/dtbs-virt/vendor/board.dtb', b'old-device-tree')
+            put('/boot/dtbs-virt/vendor/obsolete.dtb', b'old-obsolete-tree')
+            for path in ['/boot/dtbs-virt', '/boot/dtbs-virt/vendor']:
+                mapped(path).chmod(0o755)
         put('/etc/mkinitfs/mkinitfs.conf', b'features="base ext4"\n')
         put('/etc/default/grub', b'GRUB_CMDLINE_LINUX_DEFAULT="console=ttyS0 apparmor=1"\n')
         put('/etc/ssh/ssh_host_ed25519_key.pub', b'fixture-original-public-key\n')
@@ -1732,6 +1927,14 @@ class KernelFilesystemTests(unittest.TestCase):
                            'reactivation': installed == candidate, 'staging': None, 'candidateArtifacts': None, 'candidateModules': None}
             if include_metadata:
                 transaction['baseline']['packageMetadata'] = module.package_metadata_snapshot('linux-virt', running[0])
+            if include_dtbs:
+                transaction['baseline']['deviceTree'] = module.dtb_tree('linux-virt')
+                for path in ['/boot/dtbs-virt', '/boot/dtbs-virt/vendor']:
+                    payload[path] = {'directory': True, 'mode': 0o755}
+                for path, body in [('/boot/dtbs-virt/vendor/board.dtb', b'new-device-tree'),
+                                   ('/boot/dtbs-virt/vendor/new.dtb', b'new-added-tree')]:
+                    payload[path] = {'sha256': module.digest(body), 'size': len(body), 'mode': 0o644, 'uid': 0, 'gid': 0}
+                module.expected_dtb_tree(transaction)
             plan['planHash'] = module.digest(module.encoded({key: field for key, field in transaction.items() if key not in {'staging', 'candidateArtifacts', 'candidateModules'}}))
             return plan, transaction
         commands = []
@@ -1779,6 +1982,14 @@ class KernelFilesystemTests(unittest.TestCase):
                     put('/boot/config-' + installed_release, b'new-config')
                     put('/boot/System.map-' + installed_release, b'new-map')
                     put('/usr/share/kernel/virt/kernel.release', (installed_release + '\n').encode())
+                if include_dtbs:
+                    obsolete = mapped('/boot/dtbs-virt/vendor/obsolete.dtb')
+                    self.assertTrue(obsolete.is_relative_to(fs))
+                    if obsolete.exists(): obsolete.unlink()
+                    put('/boot/dtbs-virt/vendor/board.dtb', b'new-device-tree')
+                    put('/boot/dtbs-virt/vendor/new.dtb', b'new-added-tree')
+                    for path in ['/boot/dtbs-virt', '/boot/dtbs-virt/vendor']:
+                        mapped(path).chmod(0o755)
                 return b'OK\n'
             if program == 'mkinitfs':
                 Path(args[args.index('-o') + 1]).write_bytes(b'new-initramfs')
@@ -1797,9 +2008,9 @@ class KernelFilesystemTests(unittest.TestCase):
             stack.enter_context(patch.object(module, name, replacement))
         stack.enter_context(patch.object(apparmor_module, 'ROOT', root))
         stack.enter_context(patch.object(module, 'APPARMOR_JOURNAL_GUARD', lambda caller: apparmor_module.assert_apparmor_idle(caller)))
-        stack.enter_context(patch.object(module.os, 'uname', return_value=types.SimpleNamespace(machine='x86_64', release=running[0])))
+        stack.enter_context(patch.object(module.os, 'uname', return_value=types.SimpleNamespace(machine=value['architecture'], release=running[0])))
         # Release is read dynamically when a simulated different boot arrives.
-        stack.enter_context(patch.object(module.os, 'uname', side_effect=lambda: types.SimpleNamespace(machine='x86_64', release=running[0])))
+        stack.enter_context(patch.object(module.os, 'uname', side_effect=lambda: types.SimpleNamespace(machine=value['architecture'], release=running[0])))
         return stack, root, fs, value, current_boot, running, inventory, commands, put
 
     def prepared(self, value):
@@ -3153,6 +3364,205 @@ class KernelModuleRestoreDirectoryFilesystemTests(unittest.TestCase):
             self.assertEqual(chmod.call_count, 0)
             self.assertEqual(KernelModuleBackupDirectoryFilesystemTests.source_stats(self, original), live_before)
             self.assert_backup_preserved(backup, manifest, before)
+
+
+@unittest.skipUnless(os.name == 'posix' and hasattr(os, 'getuid') and os.getuid() == 0,
+                     'requires isolated Linux root device-tree fixtures')
+class KernelDeviceTreeFilesystemTests(unittest.TestCase):
+    def fixture(self, present=True):
+        return KernelFilesystemTests.fixture(self, include_alias=True, include_metadata=True, include_dtbs=True, dtbs_present=present)
+
+    def prepared(self, value):
+        return KernelFilesystemTests.prepared(self, value)
+
+    def artifacts(self, value, root):
+        return KernelFilesystemTests.metadata_artifacts(self, value, root)
+
+    def state(self, root):
+        return module.strict_json((root / 'kernel-maintenance.json').read_bytes())
+
+    def stats(self, root):
+        result = {}
+        if not root.exists() and not root.is_symlink(): return result
+        for path in [root, *root.rglob('*')]:
+            value = path.lstat()
+            row = [value.st_ino, value.st_mode, value.st_uid, value.st_gid, value.st_nlink, value.st_mtime_ns, value.st_ctime_ns]
+            if stat.S_ISREG(value.st_mode): row.append(module.digest(path.read_bytes()))
+            elif stat.S_ISLNK(value.st_mode): row.append(os.readlink(path))
+            result[str(path.relative_to(root))] = row
+        return result
+
+    def test_full_prepare_and_rollback_restore_the_original_or_absent_tree(self):
+        for present in [True, False]:
+            with self.subTest(present=present):
+                stack, root, fs, value, _, _, inventory, _, _ = self.fixture(present)
+                with stack:
+                    before = module.dtb_tree('linux-virt')
+                    request, receipt = self.prepared(value)
+                    state = self.state(root)
+                    self.assertEqual(receipt['phase'], 'prepared'); module.validate_journal(state)
+                    self.assertEqual(state['transaction']['baseline']['deviceTree'], before)
+                    self.assertEqual(module.dtb_tree('linux-virt'), module.expected_dtb_tree(state['transaction']))
+                    module.verify_dtb_backups(state)
+                    self.assertEqual(module.execute({**request, 'action': 'rollback'})['phase'], 'rolled-back')
+                    self.assertEqual(module.dtb_tree('linux-virt'), before)
+                    self.assertEqual(inventory['linux-virt'], '6.12.118-r0')
+                    saved = self.stats(fs / 'boot/dtbs-virt')
+                    self.assertEqual(module.execute({**request, 'action': 'rollback'})['phase'], 'rolled-back')
+                    self.assertEqual(self.stats(fs / 'boot/dtbs-virt'), saved)
+
+    def test_prepared_and_activated_validation_refuse_tampering_before_reboot_or_archive(self):
+        for phase in ['prepared', 'activated']:
+            with self.subTest(phase=phase):
+                stack, root, fs, value, current_boot, running, _, _, put = self.fixture()
+                with stack:
+                    request, _ = self.prepared(value)
+                    if phase == 'activated':
+                        with patch.object(module.subprocess, 'Popen', return_value=object()): module.execute({**request, 'action': 'reboot'})
+                        current_boot[0] = str(uuid.uuid4()); running[0] = '6.12.118-0-virt'
+                        put('/proc/sys/kernel/osrelease', running[0].encode())
+                        activated_receipt = module.execute({**request, 'action': 'verify'})
+                        self.assertEqual(activated_receipt['phase'], 'activated')
+                    put('/boot/dtbs-virt/vendor/board.dtb', b'unknown-admin-bytes')
+                    old_journal, old_tree = (root / 'kernel-maintenance.json').read_bytes(), self.stats(fs / 'boot/dtbs-virt')
+                    if phase == 'activated':
+                        self.assertEqual(module.execute({**request, 'action': 'status'}), activated_receipt)
+                        self.assertEqual((root / 'kernel-maintenance.json').read_bytes(), old_journal)
+                        self.assertEqual(self.stats(fs / 'boot/dtbs-virt'), old_tree)
+                    with patch.object(module.subprocess, 'Popen', side_effect=AssertionError('tampered tree cannot reboot')), \
+                            self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_BOOT_FILES_CHANGED$'):
+                        if phase == 'prepared':
+                            module.execute({**request, 'action': 'reboot'})
+                        else:
+                            module.archive_terminal(self.state(root), request)
+                    self.assertEqual((root / 'kernel-maintenance.json').read_bytes(), old_journal)
+                    self.assertEqual(self.stats(fs / 'boot/dtbs-virt'), old_tree)
+                    self.assertFalse((root / ('kernel-maintenance-' + request['requestId'] + '.json')).exists())
+
+    def test_unknown_live_modes_owners_links_content_and_members_block_apk_without_mutation(self):
+        for change in ['mode', 'owner', 'group', 'link', 'content', 'extra']:
+            with self.subTest(change=change):
+                stack, root, fs, value, _, _, _, commands, put = self.fixture()
+                with stack:
+                    request, _ = self.artifacts(value, root)
+                    path = fs / 'boot/dtbs-virt/vendor/board.dtb'
+                    if change == 'mode': (fs / 'boot/dtbs-virt/vendor').chmod(0o710)
+                    elif change == 'owner': os.chown(path, 65534, 65534)
+                    elif change == 'group': os.chown(fs / 'boot/dtbs-virt/vendor', 0, 65534)
+                    elif change == 'link': path.unlink(); path.symlink_to('/unrelated-fixture')
+                    elif change == 'content': put('/boot/dtbs-virt/vendor/board.dtb', b'unknown')
+                    else: put('/boot/dtbs-virt/vendor/unknown.dtb', b'preserve-unknown')
+                    journal, tree, previous_commands = (root / 'kernel-maintenance.json').read_bytes(), self.stats(fs / 'boot/dtbs-virt'), list(commands)
+                    with self.assertRaises(ValueError): module.execute(request)
+                    self.assertEqual((root / 'kernel-maintenance.json').read_bytes(), journal)
+                    self.assertEqual(self.stats(fs / 'boot/dtbs-virt'), tree)
+                    self.assertEqual(commands, previous_commands)
+
+    def test_known_backup_prefix_and_umask_resume_but_unknown_prefix_is_preserved(self):
+        for valid in [True, False]:
+            with self.subTest(valid=valid):
+                stack, root, fs, value, _, _, _, _, _ = self.fixture()
+                with stack:
+                    request, state = self.artifacts(value, root)
+                    backup = module.run_directory(state) / 'dtbs-before'
+                    source, destination = fs / 'boot/dtbs-virt/vendor/board.dtb', backup / 'vendor/board.dtb'
+                    destination.unlink(); partial = backup / 'vendor/.kernel-copy-board.dtb'
+                    partial.write_bytes(source.read_bytes()[:5] if valid else b'wrong'); partial.chmod(0o644)
+                    (backup / 'vendor').chmod(0o700)
+                    live, saved = self.stats(fs / 'boot/dtbs-virt'), self.stats(backup)
+                    prior = os.umask(0o077)
+                    try:
+                        if valid: module.save_dtb_before(state, request)
+                        else:
+                            with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_COPY_CHANGED$'): module.save_dtb_before(state, request)
+                    finally: os.umask(prior)
+                    self.assertEqual(self.stats(fs / 'boot/dtbs-virt'), live)
+                    if valid:
+                        module.verify_dtb_backups(state); self.assertFalse(partial.exists())
+                        self.assertEqual(stat.S_IMODE((backup / 'vendor').stat().st_mode), 0o755)
+                    else: self.assertEqual(self.stats(backup), saved)
+
+    def test_interrupted_rollback_resumes_the_exact_old_prefix_with_original_modes(self):
+        stack, root, fs, value, _, _, _, _, _ = self.fixture()
+        with stack:
+            request, _ = self.prepared(value); state = self.state(root)
+            backup = module.run_directory(state) / 'dtbs-before'; saved = self.stats(backup)
+            original_copy, interrupted = module.copy_checked, [False]
+            target = fs / 'boot/dtbs-virt/vendor/board.dtb'
+            def copy(source, destination, wanted, **options):
+                if destination == target and source == backup / 'vendor/board.dtb' and not interrupted[0]:
+                    interrupted[0] = True
+                    temporary = target.parent / '.kernel-copy-board.dtb'
+                    temporary.write_bytes(source.read_bytes()[:5]); temporary.chmod(wanted['mode'])
+                    raise OSError('private fixture interruption')
+                return original_copy(source, destination, wanted, **options)
+            with patch.object(module, 'copy_checked', side_effect=copy), self.assertRaises(OSError): module.execute({**request, 'action': 'rollback'})
+            (fs / 'boot/dtbs-virt').chmod(0o700); (fs / 'boot/dtbs-virt/vendor').chmod(0o700)
+            prior = os.umask(0o077)
+            try: self.assertEqual(module.execute({**request, 'action': 'rollback'})['phase'], 'rolled-back')
+            finally: os.umask(prior)
+            self.assertEqual(module.dtb_tree('linux-virt'), state['transaction']['baseline']['deviceTree'])
+            self.assertEqual(self.stats(backup), saved)
+            self.assertFalse((target.parent / '.kernel-copy-board.dtb').exists())
+
+    def test_absent_original_tree_cleanup_resumes_after_partial_deletion(self):
+        stack, root, fs, value, _, _, _, _, _ = self.fixture(False)
+        with stack:
+            request, _ = self.prepared(value); original_unlink = type(root).unlink
+            target = fs / 'boot/dtbs-virt/vendor/new.dtb'; interrupted = [False]
+            def unlink(path, *args, **kwargs):
+                if path == target and not interrupted[0]: interrupted[0] = True; raise OSError('private deletion interruption')
+                return original_unlink(path, *args, **kwargs)
+            with patch.object(type(root), 'unlink', new=unlink), self.assertRaises(OSError): module.execute({**request, 'action': 'rollback'})
+            self.assertTrue(interrupted[0])
+            self.assertEqual(module.execute({**request, 'action': 'rollback'})['phase'], 'rolled-back')
+            self.assertFalse((fs / 'boot/dtbs-virt').exists())
+
+    def test_dtb_space_refusal_precedes_backup_and_package_write(self):
+        stack, root, fs, value, _, _, _, commands, _ = self.fixture()
+        with stack:
+            inspection = module.execute(value); live = self.stats(fs / 'boot/dtbs-virt')
+            request = {**value, 'action': 'prepare', 'expectedPlanHash': inspection['plan']['planHash']}
+            budgets = []
+            def refuse(*args): budgets.append(args); raise ValueError('HARDENING_KERNEL_DISK_LOW')
+            with patch.object(module, 'resources', side_effect=refuse), self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_DISK_LOW$'): module.execute(request)
+            self.assertTrue(budgets); self.assertGreater(budgets[0][0], 64 * 1024**2)
+            self.assertEqual(self.stats(fs / 'boot/dtbs-virt'), live)
+            self.assertFalse(list(root.rglob('dtbs-before')))
+            self.assertFalse(any('upgrade' in args and '--simulate' not in args for args in commands))
+
+    def test_old_journal_without_device_tree_cannot_infer_or_overwrite_an_existing_tree(self):
+        stack, root, fs, value, _, _, _, commands, put = KernelFilesystemTests.fixture(self)
+        with stack:
+            request, _ = self.prepared(value); state = self.state(root)
+            self.assertNotIn('deviceTree', module.validate_journal(copy.deepcopy(state))['transaction']['baseline'])
+            put('/boot/dtbs-virt/vendor/unrecorded.dtb', b'preserve-unrecorded-original')
+            journal, tree, previous_commands = (root / 'kernel-maintenance.json').read_bytes(), self.stats(fs / 'boot/dtbs-virt'), list(commands)
+            for action in ['prepare', 'rollback', 'reboot']:
+                with self.subTest(action=action), patch.object(module.subprocess, 'Popen', side_effect=AssertionError('legacy tree cannot reboot')), \
+                        self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_BOOT_FILES_CHANGED$'): module.execute({**request, 'action': action})
+                self.assertEqual((root / 'kernel-maintenance.json').read_bytes(), journal)
+                self.assertEqual(self.stats(fs / 'boot/dtbs-virt'), tree); self.assertEqual(commands, previous_commands)
+
+    def test_original_directory_to_candidate_file_conflict_refuses_source_plan_without_touching_tree(self):
+        stack, root, fs, value, _, _, _, _, put = self.fixture()
+        with stack:
+            target = fs / 'boot/dtbs-virt/vendor/board.dtb'; target.unlink(); target.mkdir(mode=0o755)
+            put('/boot/dtbs-virt/vendor/board.dtb/original.dtb', b'original-nested-tree')
+            before = self.stats(fs / 'boot/dtbs-virt')
+            with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_BOOT_LAYOUT_UNSUPPORTED$'):
+                module.source_transaction(value, root / 'kind-conflict-plan')
+            self.assertEqual(self.stats(fs / 'boot/dtbs-virt'), before)
+            self.assertFalse(list(root.rglob('dtbs-before')))
+
+    def test_direct_completed_restore_is_idempotent_without_file_or_mode_changes(self):
+        stack, root, fs, value, _, _, _, _, _ = self.fixture()
+        with stack:
+            request, _ = self.prepared(value)
+            module.execute({**request, 'action': 'rollback'}); state = self.state(root)
+            before = self.stats(fs / 'boot/dtbs-virt')
+            with patch.object(module.os, 'fchmod', wraps=os.fchmod) as chmod: module.restore_dtb(state, request)
+            self.assertEqual(chmod.call_count, 0); self.assertEqual(self.stats(fs / 'boot/dtbs-virt'), before)
 
 
 if __name__ == '__main__':

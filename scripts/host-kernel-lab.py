@@ -75,7 +75,7 @@ def native_diagnostic_summary(diagnostic):
                 type(diagnostic.get('line')) is int and 0 < diagnostic['line'] < 100000):
             return None
         return {key: diagnostic[key] for key in ('reason', 'line', 'function')}
-    programs = {'apk', 'depmod', 'mkinitfs', 'grub-mkconfig', 'grub-script-check',
+    programs = {'apk', 'depmod', 'kmod', 'busybox', 'mkinitfs', 'grub-mkconfig', 'grub-script-check',
                 'update-extlinux', 'chronyc', 'rc-service', 'incus'}
     if diagnostic.get('program') not in programs or type(diagnostic.get('exit')) is not int:
         return None
@@ -84,10 +84,30 @@ def native_diagnostic_summary(diagnostic):
         value = diagnostic.get(key)
         if type(value) is int and 0 <= value <= 64 * 1024**2:
             summary[key] = value
-    for key in ('stderrPrefixSha256', 'stdoutSha256'):
+    for key in ('stderrPrefixSha256', 'stdoutSha256', 'stderrSha256'):
         value = diagnostic.get(key)
         if isinstance(value, str) and re.fullmatch(r'[a-f0-9]{64}', value):
             summary[key] = value
+    for key in ('callerLine', 'productLine'):
+        if key in diagnostic:
+            value = diagnostic[key]
+            if type(value) is not int or not 0 < value < 100000:
+                return None
+            summary[key] = value
+    if 'callerFunction' in diagnostic:
+        value = diagnostic['callerFunction']
+        if not isinstance(value, str) or not re.fullmatch(r'[a-z_]{1,64}', value):
+            return None
+        summary['callerFunction'] = value
+    if 'productReason' in diagnostic:
+        value = diagnostic['productReason']
+        if not isinstance(value, str) or not re.fullmatch(r'HARDENING_[A-Z_]{1,90}', value):
+            return None
+        summary['productReason'] = value
+    if 'streamHashesUnavailable' in diagnostic:
+        if diagnostic['streamHashesUnavailable'] is not True:
+            return None
+        summary['streamHashesUnavailable'] = True
     if diagnostic.get('diagnosticUnavailable') is True:
         summary['diagnosticUnavailable'] = True
     for key, limit in [('budgetMs', 900000), ('durationMs', 900000), ('requestRemainingMs', 60000),
@@ -135,6 +155,17 @@ def native_diagnostic_summary(diagnostic):
                                      ('Installing', 'Removing', 'Purging', 'Downgrading', 'Upgrading', 'Reinstalling')}
         rows = re.findall(r'(?:Installing|Removing|Purging|Downgrading|Upgrading|Reinstalling) ([a-zA-Z0-9+_.-]+) \(', text)
         summary['nonKernelPlanChange'] = any(name not in {'linux-virt', 'linux-lts'} for name in rows)
+    encoded_errors = diagnostic.get('stderrBase64')
+    if encoded_errors is not None:
+        if not isinstance(encoded_errors, str) or len(encoded_errors) > 5592408:
+            return None
+        try:
+            raw_errors = base64.b64decode(encoded_errors, validate=True)
+        except ValueError:
+            return None
+        if len(raw_errors) != summary.get('stderrBytes') or len(raw_errors) + summary.get('stdoutBytes', 0) > 4 * 1024**2 or \
+                hashlib.sha256(raw_errors).hexdigest() != summary.get('stderrSha256'):
+            return None
     return summary
 
 

@@ -67,8 +67,7 @@ def strict_json(data):
 
 
 def journal_present(path):
-    # Python 3.14 exists() also returns False for EACCES/EIO. Only a confirmed
-    # missing journal permits another recipe; an unreadable one stays blocked.
+    # exists() may hide EACCES/EIO on Python 3.14; only confirmed absence permits reuse.
     try:
         path.lstat()
     except FileNotFoundError:
@@ -177,8 +176,7 @@ def copy_checked(source, destination, wanted, mode=None, gid=None):
         copied = file_proof(temporary)
         if copied['size'] > wanted['size'] or copied['mode'] != wanted_mode or copied['gid'] != wanted_gid:
             fail('HARDENING_KERNEL_COPY_CHANGED')
-        # Interrupted copies are a prefix of their exact authenticated source.
-        # Unexpected bytes are preserved; they do not authorize truncation.
+        # Only an exact authenticated prefix permits resuming this copy.
         with source.open('rb') as original, temporary.open('rb') as partial:
             while True:
                 chunk = partial.read(1024 * 1024)
@@ -201,8 +199,7 @@ def copy_checked(source, destination, wanted, mode=None, gid=None):
         os.replace(temporary, destination)
         sync_directory(destination.parent)
     finally:
-        # Normal exceptions can leave only our proven prefix. Preserve it for
-        # the same-source recovery; do not unlink an unknown replacement.
+        # Preserve interrupted/unknown bytes for same-source recovery.
         pass
 
 
@@ -266,6 +263,23 @@ def trusted_program(name):
     return {'path': str(resolved), 'proof': proof}
 
 
+def kernel_tool_command(baseline, name):
+    tools = baseline['tools']
+    # Keep the exact existing canonical paths/proofs and journal shape. A
+    # multicall ELF still needs its fixed logical applet after resolution.
+    if {key: trusted_program(key) for key in tools} != tools:
+        fail('HARDENING_KERNEL_SOURCE_CHANGED')
+    if name not in {'depmod', 'reboot'} or name not in tools:
+        fail('HARDENING_KERNEL_UNTRUSTED_PATH')
+    path = tools[name]['path']
+    provider = Path(path).name
+    if provider == name:
+        return [path]
+    if name == 'depmod' and provider in {'kmod', 'busybox'} or name == 'reboot' and provider == 'busybox':
+        return [path, name]
+    fail('HARDENING_KERNEL_UNTRUSTED_PATH')
+
+
 def command_group_alive(group):
     checked, deadline = 0, time.monotonic() + 2
     for path in Path('/proc').iterdir():
@@ -293,9 +307,7 @@ def command(args, timeout=8, value=None, *, stdout_only=False):
     if value is not None:
         current_request(value)
         timeout = min(timeout, max(0.001, (value['expiresAt'] - time.time() * 1000) / 1000))
-    # Generators can leave a cpio/gzip child behind after their shell exits.
-    # A separate session bounds this command's descendants and its output;
-    # no package child may retain the task lock or keep writing after failure.
+    # Bound generator descendants/output; no child may keep the lock or write after failure.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as errors:
         process = subprocess.Popen(args, stdout=out, stderr=errors, start_new_session=True,
                                    env={'PATH': PATH_ENV, 'LC_ALL': 'C'}, pass_fds=(() if LOCK_FD is None else (LOCK_FD,)))
@@ -303,8 +315,7 @@ def command(args, timeout=8, value=None, *, stdout_only=False):
         unreaped = True
         try:
             while True:
-                # Keep the leader unreaped until its group is inspected. Its
-                # PID cannot be recycled into an unrelated group we might kill.
+                # Keep the leader unreaped during group inspection to prevent PID reuse.
                 exited = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
                 if os.fstat(out.fileno()).st_size + os.fstat(errors.fileno()).st_size > 4 * 1024 * 1024:
                     fail('HARDENING_KERNEL_PREPARE_FAILED')
@@ -367,8 +378,7 @@ def installed_packages(value=None):
     except ValueError as error:
         if str(error) != 'HARDENING_KERNEL_STEP_TIMEOUT':
             raise
-        # Only this read-only inventory may retry after command() has stopped
-        # its process group. Recheck the tool and the original request expiry.
+        # Retry only stopped read-only inventory; recheck its tool and original expiry.
         if value is not None:
             current_request(value)
         output = command([trusted_program('apk')['path'], 'info', '-v'], timeout=20, value=value, stdout_only=True).decode()
@@ -631,8 +641,7 @@ def module_alias_identity(info):
 
 
 def module_alias_proof(path, flavor):
-    # The package's root-level kernel alias names the independently checked
-    # boot artifact. Never resolve it or read that artifact through the link.
+    # Keep the kernel alias opaque; verify its boot target independently.
     expected = module_alias_metadata(flavor)
     path = Path(path)
     if path.name != 'vmlinuz':
@@ -665,8 +674,7 @@ def copy_module_alias(source, destination, wanted, flavor):
     try:
         destination_before = destination.lstat()
     except FileNotFoundError:
-        # Exclusive creation cannot replace an unexpected file or link. A
-        # failed fsync leaves this exact link for same-source continuation.
+        # Create exclusively; fsync interruption preserves this exact link.
         try:
             os.symlink(wanted['target'], destination)
         except FileExistsError:
@@ -698,8 +706,7 @@ def module_manifest(path, require_modules=True, flavor=None):
             if len(result) + len(children) > MAX_TREE_FILES:
                 fail('HARDENING_KERNEL_DISK_LOW')
         for child in sorted(children, key=lambda entry: entry.name):
-            # os.walk classifies entries using a following is_dir() call;
-            # lstat keeps even a dangling kernel alias completely opaque.
+            # lstat keeps dangling aliases opaque; never follow os.walk's is_dir().
             info = child.lstat()
             name = str(child.relative_to(path))
             if stat.S_ISDIR(info.st_mode):
@@ -726,9 +733,8 @@ def manifest_size(manifest):
     return sum(row.get('size', 0) for row in manifest.values())
 
 
-def module_destination_directory(path, mode, allow_masked):
-    # Only an owned private backup or the verified original rollback tree.
-    # mkdir applies umask; restore its approved mode through the same FD.
+def module_destination_directory(path, mode, allow_masked, additional_mode=None):
+    # Restore approved private/rollback modes through the same FD despite umask.
     try:
         path.mkdir(mode=mode)
         created = True
@@ -737,6 +743,10 @@ def module_destination_directory(path, mode, allow_masked):
     before = protected(path, directory=True)
     current = stat.S_IMODE(before.st_mode)
     allowed = {mode, mode & ~0o077} if allow_masked else {mode}
+    if additional_mode is not None:
+        if type(additional_mode) is not int or not 0 <= additional_mode <= 0o777 or additional_mode & 0o022:
+            fail('HARDENING_KERNEL_BACKUP_CHANGED')
+        allowed.add(additional_mode)
     if not created and current not in allowed:
         fail('HARDENING_KERNEL_BACKUP_CHANGED')
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -759,8 +769,8 @@ def module_destination_directory(path, mode, allow_masked):
         sync_directory(path.parent)
 
 
-def copy_modules(source, target, manifest, value=None, flavor=None):
-    if module_manifest(source, flavor=flavor) != manifest:
+def copy_modules(source, target, manifest, value=None, flavor=None, require_modules=True):
+    if module_manifest(source, require_modules=require_modules, flavor=flavor) != manifest:
         fail('HARDENING_KERNEL_MODULES_CHANGED')
     target.mkdir(mode=0o700, exist_ok=True)
     protected(target, directory=True, private=True)
@@ -781,8 +791,202 @@ def copy_modules(source, target, manifest, value=None, flavor=None):
             if destination.exists() and file_proof(destination) != proof:
                 fail('HARDENING_KERNEL_BACKUP_CHANGED')
             copy_checked(source / name, destination, proof)
-    if module_manifest(target, flavor=flavor) != manifest:
+    if module_manifest(target, require_modules=require_modules, flavor=flavor) != manifest:
         fail('HARDENING_KERNEL_MODULES_CHANGED')
+
+
+def dtb_root(flavor):
+    if flavor not in {'linux-virt', 'linux-lts'}:
+        fail('HARDENING_KERNEL_UNTRUSTED_PATH')
+    return '/boot/dtbs-' + flavor[6:]
+
+
+def validate_dtb_tree(tree, allow_copy=False):
+    if tree is None:
+        return
+    exact_object(tree, {'mode', 'entries'})
+    if type(tree['mode']) is not int or not 0 <= tree['mode'] <= 0o777 or tree['mode'] & 0o022 or \
+            not isinstance(tree['entries'], dict) or len(tree['entries']) >= MAX_TREE_FILES:
+        fail()
+    for name, proof in tree['entries'].items():
+        if not isinstance(name, str) or len(name) > 480 or not re.fullmatch(r'[a-zA-Z0-9_.+-]+(?:/[a-zA-Z0-9_.+-]+)*', name) or \
+                any(part in {'.', '..'} for part in name.split('/')):
+            fail()
+        parent = name.rpartition('/')[0]; parent_proof = tree['entries'].get(parent)
+        if parent and (not isinstance(parent_proof, dict) or parent_proof.get('directory') is not True):
+            fail()
+        if isinstance(proof, dict) and proof.get('directory') is True:
+            exact_object(proof, {'directory', 'mode'})
+            if type(proof['mode']) is not int or not 0 <= proof['mode'] <= 0o777 or proof['mode'] & 0o022:
+                fail()
+        else:
+            valid_proof(proof)
+            if proof['gid'] != 0 or not name.endswith('.dtb'):
+                fail()
+        if any(part.startswith('.kernel-copy-') for part in name.split('/')) and \
+                (not allow_copy or proof.get('directory') is True or not Path(name).name.startswith('.kernel-copy-')):
+            fail()
+    if manifest_size(tree['entries']) > MAX_TREE_BYTES:
+        fail('HARDENING_KERNEL_DISK_LOW')
+
+
+def dtb_tree(flavor, root=None, allow_copy=False):
+    root = Path(dtb_root(flavor)) if root is None else root
+    protected(root.parent, directory=True)
+    try:
+        info = root.lstat()
+    except FileNotFoundError:
+        return None
+    info = protected(root, directory=True)
+    entries = module_manifest(root, require_modules=False)
+    directories = {name: protected(root / name, directory=True) for name, proof in entries.items() if proof.get('directory') is True}
+    if info.st_gid != 0 or any(value.st_gid != 0 or stat.S_IMODE(value.st_mode) != entries[name]['mode'] for name, value in directories.items()):
+        fail('HARDENING_KERNEL_UNTRUSTED_PATH')
+    tree = {'mode': stat.S_IMODE(info.st_mode), 'entries': entries}
+    validate_dtb_tree(tree, allow_copy)
+    return tree
+
+
+def expected_dtb_tree(transaction):
+    root = dtb_root(transaction['plan']['flavor'])
+    rows = {path: proof for path, proof in transaction['payload'].items() if path == root or path.startswith(root + '/')}
+    if not rows:
+        return None
+    proof = rows.get(root)
+    if 'deviceTree' not in transaction['baseline'] or proof != {'directory': True, 'mode': 0o755}:
+        fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+    tree = {'mode': proof['mode'], 'entries': {path[len(root) + 1:]: proof for path, proof in rows.items() if path != root}}
+    validate_dtb_tree(tree)
+    old = transaction['baseline'].get('deviceTree'); validate_dtb_tree(old)
+    if old and any((old['entries'][name].get('directory') is True) != (tree['entries'][name].get('directory') is True)
+                   for name in set(old['entries']) & set(tree['entries'])):
+        fail('HARDENING_KERNEL_BOOT_LAYOUT_UNSUPPORTED')
+    if not any(proof.get('directory') is not True for proof in tree['entries'].values()) or \
+            any(proof['mode'] != (0o755 if proof.get('directory') is True else 0o644) for proof in tree['entries'].values()):
+        fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+    return tree
+
+
+def guard_dtb_record(transaction):
+    if 'deviceTree' not in transaction['baseline'] and journal_present(Path(dtb_root(transaction['plan']['flavor']))):
+        fail('HARDENING_KERNEL_BOOT_FILES_CHANGED')
+
+
+def dtb_reservation(transaction, include_before=True):
+    old, new = transaction['baseline'].get('deviceTree'), expected_dtb_tree(transaction)
+    rows = [tree['entries'] for tree in [old, new] if tree is not None]
+    scratch = max([proof.get('size', 0) for row in rows for proof in row.values()] or [0])
+    before = manifest_size(old['entries']) if include_before and old else 0
+    after = manifest_size(new['entries']) if new else 0
+    return 2 * (before + after + scratch), after + scratch
+
+
+def check_partial_dtb(state, backup=False):
+    transaction, flavor = state['transaction'], state['plan']['flavor']
+    guard_dtb_record(transaction)
+    old, new = transaction['baseline'].get('deviceTree'), expected_dtb_tree(transaction)
+    root = run_directory(state) / 'dtbs-before' if backup else Path(dtb_root(flavor))
+    before = {'mode': 0o700, 'entries': old['entries']} if backup and old is not None else old
+    after = None if backup else new
+    actual = dtb_tree(flavor, root, allow_copy=True)
+    if actual is None:
+        return None
+    modes = {mode for tree in [before, after] if tree is not None for mode in [tree['mode'], tree['mode'] & ~0o077]}
+    if actual['mode'] not in modes:
+        fail('HARDENING_KERNEL_BACKUP_CHANGED' if backup else 'HARDENING_KERNEL_BOOT_FILES_CHANGED')
+    for name, proof in actual['entries'].items():
+        allowed = [tree['entries'].get(name) for tree in [before, after] if tree is not None]
+        if proof.get('directory') is True:
+            allowed += [{'directory': True, 'mode': item['mode'] & ~0o077} for item in allowed if item and item.get('directory') is True]
+        if proof in allowed:
+            continue
+        leaf = Path(name)
+        restored = str(leaf.parent / leaf.name.removeprefix('.kernel-copy-'))
+        wanted = old['entries'].get(restored) if old is not None and leaf.name.startswith('.kernel-copy-') else None
+        if wanted is None or wanted.get('directory') is True or proof.get('directory') is True or \
+                proof['size'] > wanted['size'] or proof['mode'] != wanted['mode']:
+            fail('HARDENING_KERNEL_BACKUP_CHANGED' if backup else 'HARDENING_KERNEL_BOOT_FILES_CHANGED')
+        source = (Path(dtb_root(flavor)) if backup else run_directory(state) / 'dtbs-before') / restored
+        temporary = root / name
+        if file_proof(source) != wanted:
+            fail('HARDENING_KERNEL_BACKUP_CHANGED')
+        with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as original, \
+                os.fdopen(os.open(temporary, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as partial:
+            while chunk := partial.read(1024 * 1024):
+                if original.read(len(chunk)) != chunk:
+                    fail('HARDENING_KERNEL_COPY_CHANGED')
+        if file_proof(source) != wanted or file_proof(temporary) != proof:
+            fail('HARDENING_KERNEL_SOURCE_CHANGED')
+    return actual
+
+
+def verify_dtb_backups(state):
+    guard_dtb_record(state['transaction'])
+    old = state['transaction']['baseline'].get('deviceTree')
+    wanted = {'mode': 0o700, 'entries': old['entries']} if old is not None else None
+    if dtb_tree(state['plan']['flavor'], run_directory(state) / 'dtbs-before') != wanted:
+        fail('HARDENING_KERNEL_BACKUP_CHANGED')
+
+
+def verify_dtb_tree(transaction, before=False):
+    guard_dtb_record(transaction)
+    if 'deviceTree' in transaction['baseline'] and dtb_tree(transaction['plan']['flavor']) != \
+            (transaction['baseline']['deviceTree'] if before else expected_dtb_tree(transaction)):
+        fail('HARDENING_KERNEL_BOOT_FILES_CHANGED')
+
+
+def save_dtb_before(state, value):
+    transaction, flavor = state['transaction'], state['plan']['flavor']
+    verify_dtb_tree(transaction, before=True)
+    old = transaction['baseline'].get('deviceTree')
+    check_partial_dtb(state, backup=True)
+    if old is not None:
+        copy_modules(Path(dtb_root(flavor)), run_directory(state) / 'dtbs-before', old['entries'], value, require_modules=False)
+    verify_dtb_backups(state)
+
+
+def restore_dtb(state, value):
+    transaction, flavor = state['transaction'], state['plan']['flavor']
+    verify_dtb_backups(state)
+    actual = check_partial_dtb(state)
+    old, new, root = transaction['baseline'].get('deviceTree'), expected_dtb_tree(transaction), Path(dtb_root(flavor))
+    for name, proof in sorted((actual or {}).get('entries', {}).items(), key=lambda row: row[0].count('/'), reverse=True):
+        if old is not None and (name in old['entries'] or Path(name).name.startswith('.kernel-copy-')):
+            continue
+        current_request(value); target = root / name
+        if proof.get('directory') is True:
+            info = protected(target, directory=True)
+            if stat.S_IMODE(info.st_mode) != proof['mode'] or info.st_gid != 0:
+                fail('HARDENING_KERNEL_SOURCE_CHANGED')
+            target.rmdir()
+        else:
+            if file_proof(target) != proof:
+                fail('HARDENING_KERNEL_SOURCE_CHANGED')
+            target.unlink()
+        sync_directory(target.parent)
+    current_request(value)
+    if old is None:
+        if actual is not None:
+            info = protected(root, directory=True)
+            if stat.S_IMODE(info.st_mode) != actual['mode'] or info.st_gid != 0:
+                fail('HARDENING_KERNEL_SOURCE_CHANGED')
+            root.rmdir(); sync_directory(root.parent)
+    else:
+        module_destination_directory(root, old['mode'], allow_masked=True, additional_mode=new['mode'] if new else None)
+        for name, proof in sorted(old['entries'].items(), key=lambda row: (row[0].count('/'), row[0])):
+            current_request(value); target = root / name
+            candidate = new['entries'].get(name) if new else None
+            if proof.get('directory') is True:
+                module_destination_directory(target, proof['mode'], allow_masked=True,
+                                             additional_mode=candidate['mode'] if candidate and candidate.get('directory') is True else None)
+            else:
+                actual = file_proof(target) if target.exists() else None
+                if actual == proof and not journal_present(target.parent / ('.kernel-copy-' + target.name)):
+                    continue
+                if actual not in [None, proof, candidate]:
+                    fail('HARDENING_KERNEL_BOOT_FILES_CHANGED')
+                copy_checked(run_directory(state) / 'dtbs-before' / name, target, proof)
+    verify_dtb_tree(transaction, before=True)
 
 
 def linux_arguments(data, bootloader, flavor):
@@ -842,15 +1046,17 @@ def boot_baseline(flavor, running):
         fail('HARDENING_KERNEL_TOOLS_REQUIRED')
     tools = ['apk', 'depmod', 'mkinitfs', 'incus', 'rc-service', 'chronyc', 'reboot']
     tools += ['grub-mkconfig', 'grub-script-check'] if bootloader == 'grub' else ['update-extlinux']
-    # The only executable scripts sourced by the ordinary boot generator must
-    # be root-owned and stable too; none of their arguments are replaced.
-    return {'bootloader': bootloader, 'config': str(config), 'arguments': arguments,
+    # Generator scripts must remain root-owned/stable; preserve their arguments.
+    result = {'bootloader': bootloader, 'config': str(config), 'arguments': arguments,
             'artifacts': {str(path): file_proof(path) for path in artifacts},
             'controls': {str(path): file_proof(path, limit=1024 * 1024) for path in controls},
             'tools': {name: trusted_program(name) for name in tools},
             'modules': module_manifest(Path('/lib/modules') / running, flavor=flavor),
             'packageMetadata': package_metadata_snapshot(flavor, running),
             'identity': runtime_identity(), 'cmdline': Path('/proc/cmdline').read_text().strip()}
+    if os.uname().machine == 'aarch64':
+        result['deviceTree'] = dtb_tree(flavor)
+    return result
 
 
 def local_incus(path, value=None, daemon=None):
@@ -952,16 +1158,12 @@ def cache_manifest(path):
 
 
 def kernel_payload(path, flavor, version):
-    """Bounded legacy signed-APK payload parser; ADB v3 is not guessed.
-
-    Signature trust comes from apk update/fetch/verify first. This parser only
-    proves which bytes the approved package may replace before its DB commit.
-    """
+    """Bound legacy payload bytes after native APK signature verification; reject unknown ADB."""
     initial = file_proof(path, private=True, limit=256 * 1024 * 1024)
     expected_release = version_release(version, flavor)
+    dtbs = dtb_root(flavor)[1:]
     result, metadata, signed, total, count = {}, None, False, 0, 0
-    # Stream the concatenated signature/control/data tar members. Reading a
-    # complete unpacked kernel in memory would exhaust the smallest E2 hosts.
+    # Stream concatenated tar members to fit E2 memory.
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source:
       if source.read(2) != b'\x1f\x8b':
         fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
@@ -990,6 +1192,12 @@ def kernel_payload(path, flavor, version):
                     fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
                 continue
             if entry.isdir():
+                if name == dtbs or name.startswith(dtbs + '/'):
+                    if os.uname().machine != 'aarch64' or entry.uid != 0 or entry.gid != 0 or entry.mode != 0o755 or \
+                            entry.size != 0 or entry.name.removeprefix('./') not in {name, name + '/'} or '/' + name in result:
+                        fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+                    result['/' + name] = {'directory': True, 'mode': entry.mode}
+                    continue
                 if entry.uid != 0 or entry.gid != 0 or entry.mode & 0o022 or name not in {'boot', 'lib', 'lib/modules', 'lib/modules/' + expected_release,
                         'usr', 'usr/share', 'usr/share/kernel', 'usr/share/kernel/' + flavor[6:]} and \
                         not name.startswith('lib/modules/' + expected_release + '/'):
@@ -1008,7 +1216,8 @@ def kernel_payload(path, flavor, version):
             metadata_names = kernel_metadata_paths(flavor, expected_release)
             permitted = name in {'boot/vmlinuz-' + flavor[6:], 'boot/config-' + flavor[6:], 'boot/System.map-' + flavor[6:]} or \
                 '/' + name in metadata_names.values() or \
-                name.startswith('lib/modules/' + expected_release + '/')
+                name.startswith('lib/modules/' + expected_release + '/') or \
+                os.uname().machine == 'aarch64' and name.startswith(dtbs + '/') and name.endswith('.dtb') and entry.mode == 0o644
             if not permitted or '/' + name in result:
                 fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
             if '/' + name in metadata_names.values() and entry.mode > 0o777:
@@ -1029,13 +1238,13 @@ def kernel_payload(path, flavor, version):
             if '/' + name == metadata_names['release'] and bytes(release_body) != release_text:
                 fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
             result['/' + name] = {'sha256': hasher.hexdigest(), 'size': entry.size, 'mode': entry.mode, 'uid': 0, 'gid': 0}
+    expected_dtb_tree({'plan': {'flavor': flavor}, 'baseline': {'deviceTree': None}, 'payload': result})
     if file_proof(path, private=True) != initial:
         fail('HARDENING_KERNEL_CACHE_CHANGED')
     if not signed or metadata is None or '/boot/vmlinuz-' + flavor[6:] not in result or \
             not any(path.endswith(('.ko', '.ko.gz', '.ko.xz', '.ko.zst')) for path in result):
         fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-    # Every identity field must occur exactly once, including conflicting
-    # duplicates with a different value that a package consumer might select.
+    # Identity fields occur exactly once; conflicting duplicates also refuse.
     for field, expected in {'pkgname': flavor, 'pkgver': version, 'arch': os.uname().machine}.items():
         if re.findall(r'^[ \t]*' + field + r'[ \t]*=[ \t]*([^\r\n]*)$', metadata, re.M) != [expected]:
             fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
@@ -1043,6 +1252,13 @@ def kernel_payload(path, flavor, version):
 
 
 def installed_payload_proof(path, proof, flavor, release):
+    if isinstance(proof, dict) and proof.get('directory') is True:
+        if path != dtb_root(flavor) and not path.startswith(dtb_root(flavor) + '/'):
+            fail('HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE')
+        info = protected(Path(path), directory=True)
+        if info.st_gid != 0:
+            fail('HARDENING_KERNEL_UNTRUSTED_PATH')
+        return {'directory': True, 'mode': stat.S_IMODE(info.st_mode)}
     if isinstance(proof, dict) and proof.get('symlink') is True:
         if path != '/lib/modules/' + release + '/vmlinuz':
             fail('HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE')
@@ -1069,8 +1285,7 @@ def private_cache_permissions(path):
 
 
 def package_base(directory):
-    # APK3 exposes script/commit-hook controls only to commit applets. Keeping
-    # them off update/policy/fetch lets the signed read-only plan work there.
+    # APK3 script/hook controls belong only on commit applets, never read-only planning.
     return [trusted_program('apk')['path'], '--cache-dir', str(directory / 'cache'), '--repositories-file', str(directory / 'repositories'),
             '--timeout', '8']
 
@@ -1170,8 +1385,7 @@ def kernel_cache_replica(archive, native, value):
     except ValueError as error:
         if str(error) != 'HARDENING_KERNEL_COPY_CHANGED' or not journal_present(scratch):
             raise
-        # Preserve only this root-owned regular cache scratch, then retry the
-        # same signed source once. Links/owners/modes still fail file_proof.
+        # Preserve verified cache scratch; retry its same signed source once.
         preserve_kernel_cache_file(scratch, value)
         copy_checked(archive, staged, wanted)
     if file_proof(archive, private=True) != wanted or file_proof(staged, private=True) != wanted:
@@ -1220,9 +1434,7 @@ def signed_policy_candidate(output, flavor, branch, architecture, installed):
 
 
 def signed_planning_cache(value, directory, branch, flavor, expected, base):
-    # Inspection and release updates reuse an authenticated package, rather
-    # than downloading a complete kernel on every fleet polling round. The
-    # later transaction receives its own immutable copy of these exact bytes.
+    # Reuse authenticated fleet cache; each transaction retains an immutable copy.
     shared = ROOT / ('kernel-planning-cache-' + branch + '-' + flavor + '-' + value['architecture'])
     shared.mkdir(mode=0o700, exist_ok=True)
     protected(shared, directory=True, private=True)
@@ -1275,11 +1487,7 @@ def signed_planning_cache(value, directory, branch, flavor, expected, base):
             verified = True
     if not verified:
         resources(kernel_cache_space(package_size, index_bytes), 16 * 1024 * 1024)
-        # APK 3's non-recursive MATCH_EXACT compares a package name, not a
-        # version constraint. Fetch only this fixed kernel name: recursive
-        # fetch would also pull initramfs dependencies outside our plan.
-        # The already signed policy and simulation fixed `candidate`; the
-        # exact filename, signature and payload identity still have to match.
+        # APK3 MATCH_EXACT uses bare names. Fetch only the kernel; signed policy/cache fixes its version, never recursive dependencies.
         command([*source_base, 'fetch', '--output', str(shared), flavor], timeout=10, value=value)
         private_cache_permissions(shared)
         if not journal_present(archive):
@@ -1308,9 +1516,7 @@ def simulate_original(transaction, directory, value, current, reinstall=False):
     base = [*package_base(directory), '--no-scripts', '--no-commit-hooks']
     expected = transaction['plan']['candidateVersion']
     flavor = transaction['plan']['flavor']
-    # APK fix/upgrade resolve complete argv strings as package names, not version
-    # atoms. The immutable offline cache and exact Expected simulation below
-    # bind either bare-name action to its original authenticated version.
+    # APK fix/upgrade use bare names; immutable offline cache and simulation bind the original version.
     atoms = [flavor]
     args = [*base, '--no-network', '--simulate', 'fix', '--reinstall', *atoms] if reinstall else [*base, '--no-network', '--simulate', 'upgrade', *atoms]
     output = command(args, timeout=8, value=value)
@@ -1379,8 +1585,8 @@ def source_transaction(value, directory, previous=None):
                    'context': context, 'installed': before, 'expectedInstalled': {**before, flavor: expected},
                    'baseline': baseline, 'cache': cache_manifest(cache), 'payload': payload, 'reactivation': reactivation,
                    'staging': None, 'candidateArtifacts': None, 'candidateModules': None}
-    # A metadata commit may precede its payload write. Both modes retain the
-    # exact original signed archive and never choose a newer upstream plan.
+    # Replay the original signed archive after file/DB interruption; never select a newer plan.
+    expected_dtb_tree(transaction)
     simulate_original(transaction, directory, value, before, reinstall=reactivation)
     simulate_original(transaction, directory, value, before, reinstall=reactivation)
     if installed_packages(value) != before or package_context() != context or boot_baseline(flavor, running) != baseline or cache_manifest(cache) != transaction['cache']:
@@ -1436,6 +1642,7 @@ def valid_proof(proof):
 
 def signed_output_metadata(transaction):
     candidates, modules, baseline = transaction['candidateArtifacts'], transaction['candidateModules'], transaction['baseline']
+    expected_dtb_tree(transaction)
     if candidates is None or modules is None:
         return
     if candidates[baseline['config']] != baseline['artifacts'][baseline['config']]:
@@ -1443,7 +1650,9 @@ def signed_output_metadata(transaction):
     prefix = '/lib/modules/' + transaction['plan']['candidateRelease'] + '/'
     signed = {}
     for path, proof in transaction['payload'].items():
-        if path in kernel_metadata_paths(transaction['plan']['flavor'], transaction['plan']['candidateRelease']).values():
+        if path == dtb_root(transaction['plan']['flavor']) or path.startswith(dtb_root(transaction['plan']['flavor']) + '/'):
+            continue
+        elif path in kernel_metadata_paths(transaction['plan']['flavor'], transaction['plan']['candidateRelease']).values():
             validate_metadata_payload(path, proof, transaction['plan'])
         elif path.startswith('/boot/'):
             before = baseline['artifacts'].get(path)
@@ -1494,8 +1703,13 @@ def validate_journal(state):
         fail()
     baseline = transaction['baseline']
     baseline_keys = {'bootloader', 'config', 'arguments', 'artifacts', 'controls', 'tools', 'modules', 'identity', 'cmdline'}
-    if not isinstance(baseline, dict) or set(baseline) not in (baseline_keys, baseline_keys | {'packageMetadata'}):
+    if not isinstance(baseline, dict) or not baseline_keys <= set(baseline) or set(baseline) - baseline_keys - {'packageMetadata', 'deviceTree'}:
         fail()
+    if 'deviceTree' in baseline:
+        if saved['architecture'] != 'aarch64':
+            fail()
+        validate_dtb_tree(baseline['deviceTree'])
+    expected_dtb_tree(transaction)
     if 'packageMetadata' in baseline:
         metadata = baseline['packageMetadata']
         if not isinstance(metadata, dict) or set(metadata) != set(kernel_metadata_paths(plan['flavor'], plan['runningRelease']).values()):
@@ -1523,6 +1737,8 @@ def validate_journal(state):
             metadata_paths = kernel_metadata_paths(plan['flavor'], plan['candidateRelease'])
             if module_payload and path in metadata_paths.values():
                 validate_metadata_payload(path, proof, plan)
+            elif module_payload and (path == dtb_root(plan['flavor']) or path.startswith(dtb_root(plan['flavor']) + '/')):
+                continue
             elif module_payload and isinstance(proof, dict) and proof.get('symlink') is True:
                 if path != '/lib/modules/' + plan['candidateRelease'] + '/vmlinuz':
                     fail()
@@ -1595,12 +1811,7 @@ def validate_journal(state):
 
 
 def assert_kernel_idle(value):
-    """Read only under the caller's existing maintenance flock.
-
-    Another recipe may run after a completed kernel operation, a later boot or
-    a customer purchase. Check its original terminal evidence, never today's
-    empty inventory or boot files, and never archive or change that evidence.
-    """
+    """Under the original flock, check immutable terminal evidence, not today's customers/boot."""
     if not isinstance(value, dict) or not isinstance(value.get('nodeId'), str) or not UUID.fullmatch(value['nodeId']) or \
             not isinstance(value.get('identityHash'), str) or not HASH.fullmatch(value['identityHash']) or \
             not isinstance(value.get('architecture'), str) or value['architecture'] not in {'x86_64', 'aarch64'}:
@@ -1618,9 +1829,7 @@ def assert_kernel_idle(value):
         fail('HARDENING_KERNEL_OTHER_JOURNAL_UNKNOWN')
     if state['phase'] not in {'activated', 'rolled-back'}:
         fail('HARDENING_KERNEL_OTHER_MAINTENANCE')
-    # validate_journal has checked the original reboot identity/timestamp,
-    # rollback timestamp, every proof and signed_output_metadata. A nonzero
-    # prepareHash additionally binds the complete original prepared payload.
+    # Validated identity/proofs remain bound to the original complete prepareHash.
     if state['prepareHash'] != ZERO and (not state['transaction']['candidateArtifacts'] or
                                         not state['transaction']['candidateModules'] or
                                         state['transaction']['staging'] is None or
@@ -1629,8 +1838,7 @@ def assert_kernel_idle(value):
 
 
 def assert_apparmor_idle(value):
-    # The paired, authenticated transport injects the old recipe's own pure
-    # schema/hash reader. Never replace that recipe with a weak phase check.
+    # Use the authenticated original schema/hash reader, never a phase-only check.
     if callable(APPARMOR_JOURNAL_GUARD):
         APPARMOR_JOURNAL_GUARD(value)
     elif journal_present(ROOT / 'maintenance.json'):
@@ -1647,6 +1855,7 @@ def receipt(value, state=None, plan=None):
 
 def check_fixed_baseline(transaction, include_boot=False):
     baseline = transaction['baseline']
+    guard_dtb_record(transaction)
     if fixed_context(package_context()) != fixed_context(transaction['context']) or runtime_identity() != baseline['identity']:
         fail('HARDENING_IDENTITY_CHANGED')
     if {path: file_proof(Path(path), limit=1024 * 1024) for path in baseline['controls']} != baseline['controls'] or \
@@ -1656,6 +1865,8 @@ def check_fixed_baseline(transaction, include_boot=False):
         fail('HARDENING_KERNEL_CONFIGURATION_CHANGED')
     if include_boot and {path: file_proof(Path(path)) for path in baseline['artifacts']} != baseline['artifacts']:
         fail('HARDENING_KERNEL_BOOT_FILES_CHANGED')
+    if include_boot:
+        verify_dtb_tree(transaction, before=True)
 
 
 def check_original_cache(state, value):
@@ -1685,11 +1896,13 @@ def save_before(state, value):
     baseline = transaction['baseline']
     directory = run_directory(state)
     metadata_required, boot_metadata_required = package_metadata_reservation(transaction)
-    required = manifest_size(baseline['modules']) * 2 + manifest_size(transaction['cache']) + manifest_size(baseline['artifacts']) * 2 + metadata_required + 64 * 1024 * 1024
-    boot_required = manifest_size(baseline['artifacts']) * 2 + boot_metadata_required + 16 * 1024 * 1024
+    dtb_required, boot_dtb_required = dtb_reservation(transaction)
+    required = manifest_size(baseline['modules']) * 2 + manifest_size(transaction['cache']) + manifest_size(baseline['artifacts']) * 2 + metadata_required + dtb_required + 64 * 1024 * 1024
+    boot_required = manifest_size(baseline['artifacts']) * 2 + boot_metadata_required + boot_dtb_required + 16 * 1024 * 1024
     resources(required, boot_required)
     current_request(value)
     save_package_metadata_before(state, value)
+    save_dtb_before(state, value)
     backup = directory / 'before'
     backup.mkdir(mode=0o700, exist_ok=True)
     protected(backup, directory=True, private=True)
@@ -1719,6 +1932,7 @@ def save_journal(state, value):
 
 def verify_original_backups(state):
     baseline = state['transaction']['baseline']
+    verify_dtb_backups(state)
     verify_package_metadata_backups(state)
     for path, proof in baseline['artifacts'].items():
         if file_proof(before_path(state, path), private=True) != backup_proof(proof):
@@ -1729,6 +1943,7 @@ def verify_original_backups(state):
 
 def check_partial_boot(state):
     transaction, baseline = state['transaction'], state['transaction']['baseline']
+    check_partial_dtb(state)
     candidates = transaction['candidateArtifacts'] or {}
     for path, before in baseline['artifacts'].items():
         if not Path(path).exists() and not Path(path).is_symlink():
@@ -1762,13 +1977,12 @@ def install_original(state, value):
     check_original_cache(state, value)
     empty_remote(value)
     metadata_required, boot_metadata_required = package_metadata_reservation(transaction, include_before=False)
-    resources(256 * 1024 * 1024 + metadata_required, 32 * 1024 * 1024 + boot_metadata_required)
+    dtb_required, boot_dtb_required = dtb_reservation(transaction, include_before=False)
+    resources(256 * 1024 * 1024 + metadata_required + dtb_required, 32 * 1024 * 1024 + boot_metadata_required + boot_dtb_required)
     current = installed_packages(value)
     validate_partial_inventory(transaction, current)
     expected, flavor = state['plan']['candidateVersion'], state['plan']['flavor']
-    # Reinstall the original authenticated payload even if the APK database
-    # committed Expected first. The interrupted file half is not an install
-    # proof; no different package can enter this replay.
+    # Replay only the original payload even when its DB commit preceded interrupted file writes.
     reinstall = current[flavor] == expected
     simulate_original(transaction, directory, value, current, reinstall)
     simulate_original(transaction, directory, value, current, reinstall)
@@ -1789,8 +2003,8 @@ def install_original(state, value):
     for path, proof in transaction['payload'].items():
         if installed_payload_proof(path, proof, flavor, state['plan']['candidateRelease']) != proof:
             fail('HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE')
-    # The old modules are retained independently before APK removes them.
-    # The actual new tree is checked against all signed payload bytes above.
+    # Keep old modules privately; verify every installed signed payload byte.
+    verify_dtb_tree(transaction)
     state['phase'] = 'packages-installed'
     save_journal(state, value)
 
@@ -1826,6 +2040,7 @@ def stage_boot(state, value):
     check_partial_boot(state)
     check_package_metadata_partial(state)
     verify_package_metadata(transaction)
+    verify_dtb_tree(transaction)
     empty_remote(value)
     current_request(value)
     directory = staging_directory(state)
@@ -1836,12 +2051,10 @@ def stage_boot(state, value):
     if transaction['staging'] is None:
         transaction['staging'] = {'started': True}
         save_journal(state, value)
-    # This persisted staging intent permits regenerating only these exact
-    # private outputs after mkinitfs/generator interruption. Unknown entries
-    # or symlinks still refuse; no host boot file is removed to retry.
+    # This intent permits only these private outputs; unknown entries/links refuse.
     release = state['plan']['candidateRelease']
     current_request(value)
-    command([baseline['tools']['depmod']['path'], '-a', release], timeout=10, value=value)
+    command([*kernel_tool_command(baseline, 'depmod'), '-a', release], timeout=10, value=value)
     initramfs = '/boot/initramfs-' + state['plan']['flavor'][6:]
     initramfs_candidate = candidate_path(state, initramfs)
     command([baseline['tools']['mkinitfs']['path'], '-o', str(initramfs_candidate), release], timeout=25, value=value)
@@ -1857,18 +2070,14 @@ def stage_boot(state, value):
             fail('HARDENING_KERNEL_BOOT_ARGUMENTS_CHANGED')
         command([baseline['tools']['grub-script-check']['path'], str(output)], timeout=8, value=value)
     else:
-        # update-extlinux writes the live config directly. The fixed existing
-        # bytes already point at this flavor; its -h option must prove a
-        # private --conf output before it can be used as a staging generator.
+        # Require private --conf support; never let update-extlinux rewrite live config.
         help_text = command([baseline['tools']['update-extlinux']['path'], '--help'], value=value).decode()
         if '--conf' not in help_text:
             fail('HARDENING_KERNEL_BOOT_GENERATOR_UNSUPPORTED')
         command([baseline['tools']['update-extlinux']['path'], '--conf', str(candidate_path(state, configuration))], timeout=10, value=value)
         if linux_arguments(read(candidate_path(state, configuration)), 'extlinux', state['plan']['flavor']) != baseline['arguments']:
             fail('HARDENING_KERNEL_BOOT_ARGUMENTS_CHANGED')
-    # Kernel paths are unchanged. Preserve every existing boot byte (including
-    # custom storage/network/security parameters), after verifying the normal
-    # generator independently agrees on the one original flavor and arguments.
+    # Preserve all original boot parameters after the normal generator independently agrees.
     original_configuration = read(before_path(state, configuration), private=True)
     atomic(candidate_path(state, configuration), original_configuration, baseline['artifacts'][configuration]['mode'])
     os.chown(candidate_path(state, configuration), 0, baseline['artifacts'][configuration]['gid'])
@@ -1894,6 +2103,7 @@ def stage_boot(state, value):
     current_request(value)
     check_fixed_baseline(transaction)
     empty_remote(value)
+    verify_dtb_tree(transaction)
     state['phase'] = 'boot-staged'
     save_journal(state, value)
 
@@ -1911,6 +2121,7 @@ def commit_boot(state, value):
     check_original_cache(state, value)
     check_staging_paths(state)
     verify_package_metadata(transaction)
+    verify_dtb_tree(transaction)
     if installed_packages(value) != transaction['expectedInstalled'] or \
             module_manifest(Path('/lib/modules') / state['plan']['candidateRelease'], flavor=state['plan']['flavor']) != transaction['candidateModules']:
         fail('HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE')
@@ -1929,6 +2140,7 @@ def commit_boot(state, value):
     check_fixed_baseline(transaction)
     if {path: file_proof(Path(path)) for path in baseline['artifacts']} != transaction['candidateArtifacts']:
         fail('HARDENING_KERNEL_PREPARE_INCOMPLETE')
+    verify_dtb_tree(transaction)
     empty_remote(value)
     current_request(value)
     state['prepareHash'] = preparation_hash(state)
@@ -1963,8 +2175,7 @@ def incus_openrc_service():
 
 
 def verify_incus_peer(pid, daemon):
-    # SO_PEERCRED identifies the server of this specific authenticated local
-    # socket. Verify its loaded executable against the installed Incus daemon.
+    # Bind this socket's SO_PEERCRED to the loaded original Incus daemon executable.
     try:
         if pid > 1 and os.path.samestat(daemon, Path('/usr/sbin/incusd').lstat()) and \
                 os.path.samestat(daemon, os.stat('/proc/' + str(pid) + '/exe')):
@@ -2006,6 +2217,7 @@ def verify_prepared(state, value):
             module_manifest(Path('/lib/modules') / state['plan']['candidateRelease'], flavor=state['plan']['flavor']) != transaction['candidateModules']:
         fail('HARDENING_KERNEL_PREPARE_CHANGED')
     verify_package_metadata(transaction)
+    verify_dtb_tree(transaction)
     runtime_services(state, value)
 
 
@@ -2042,8 +2254,7 @@ def restore_module_tree(state):
             if target.exists() and file_proof(target) != manifest[restored]:
                 fail('HARDENING_KERNEL_MODULES_CHANGED')
             partial.append(restored)
-        # The full existing tree has passed the original manifest/prefix
-        # checks. Only its exact original 0755 or old umask077 mode is eligible.
+        # The verified original tree permits only its 0755 or known umask077 mode.
         module_destination_directory(original, 0o755, allow_masked=True)
         for path in partial:
             copy_checked(backup / path, original / path, manifest[path])
@@ -2070,6 +2281,7 @@ def restore_module_tree(state):
 def verify_rollback_files(state, strict=True, inventory=None):
     baseline = state['transaction']['baseline']
     verify_rollback_package_metadata(state, inventory)
+    verify_dtb_tree(state['transaction'], before=True)
     if strict:
         check_fixed_baseline(state['transaction'])
     elif runtime_identity() != baseline['identity'] or Path('/proc/cmdline').read_text().strip() != baseline['cmdline']:
@@ -2085,8 +2297,7 @@ def rollback(state, value):
         return
     current = boot()
     if state['reboot'] is not None:
-        # After the barrier, only an authenticated different boot actually
-        # running the original release grants a bounded file rollback.
+        # After the barrier, only an authenticated new boot of the original release permits rollback.
         if current == state['identity']['bootId'] or os.uname().release != state['plan']['runningRelease']:
             fail('HARDENING_KERNEL_ROLLBACK_BOOT_UNCONFIRMED')
     elif current != state['identity']['bootId']:
@@ -2098,6 +2309,7 @@ def rollback(state, value):
     current_inventory = installed_packages(value)
     validate_partial_inventory(state['transaction'], current_inventory)
     empty_remote(value)
+    restore_dtb(state, value)
     restore_module_tree(state)
     for path, before in state['transaction']['baseline']['artifacts'].items():
         current_request(value)
@@ -2108,8 +2320,7 @@ def rollback(state, value):
     verify_rollback_files(state, inventory=current_inventory)
     if installed_packages(value) != current_inventory:
         fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
-    # No APK downgrade and no unknown module/file removal. The signed newer
-    # package remains installed, explicitly ready for a fresh boot-only plan.
+    # Keep the newer signed package; never downgrade or remove unknown modules/files.
     state['phase'] = 'rolled-back'
     state['rolledBackAt'] = int(time.time() * 1000)
     save_journal(state, value)
@@ -2127,6 +2338,7 @@ def verify_terminal(state, value):
                 module_manifest(Path('/lib/modules') / state['plan']['candidateRelease'], flavor=state['plan']['flavor']) != transaction['candidateModules']:
             fail('HARDENING_KERNEL_ARCHIVE_CONFLICT')
         verify_package_metadata(transaction)
+        verify_dtb_tree(transaction)
         empty_remote(value)
     elif state['phase'] == 'rolled-back':
         verify_rollback_files(state, strict=False)
@@ -2297,10 +2509,13 @@ def execute(raw):
         empty_remote(value)
         current_request(value)
         identity(value)
+        reboot_command = kernel_tool_command(state['transaction']['baseline'], 'reboot')
         state['reboot'] = {'issuedAt': int(time.time() * 1000), 'originalBootId': value['bootId']}
         state['phase'] = 'reboot-intent'
         save_journal(state, value)
-        subprocess.Popen([state['transaction']['baseline']['tools']['reboot']['path']], stdin=subprocess.DEVNULL,
+        if kernel_tool_command(state['transaction']['baseline'], 'reboot') != reboot_command:
+            fail('HARDENING_KERNEL_SOURCE_CHANGED')
+        subprocess.Popen(reboot_command, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=(fd,), env={'PATH': PATH_ENV, 'LC_ALL': 'C'})
         return receipt(value, state)
     finally:
