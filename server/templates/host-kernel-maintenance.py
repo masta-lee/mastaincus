@@ -65,9 +65,8 @@ def strict_json(data):
         return value
     return json.loads(data, object_pairs_hook=unique_object, parse_constant=lambda _value: fail())
 
-
+# Python 3.14 exists() hides EACCES/EIO; lstat proves absence.
 def journal_present(path):
-    # exists() may hide EACCES/EIO on Python 3.14; only confirmed absence permits reuse.
     try:
         path.lstat()
     except FileNotFoundError:
@@ -163,7 +162,12 @@ def atomic(path, data, mode=0o600):
             os.unlink(temporary)
 
 
-def copy_checked(source, destination, wanted, mode=None, gid=None):
+def cache_stat(path, directory=False): return module_alias_identity(protected(path, directory=directory, private=True))
+CACHE_CHANGED = 'HARDENING_KERNEL_CACHE_CHANGED'
+def copy_checked(source, destination, wanted, mode=None, gid=None, *, receipts=None):
+    if receipts is not None and (type(receipts) is not dict or type(receipts.get('')) is not tuple or len(receipts['']) != 9 or destination.name in receipts or mode is not None or gid is not None or type(wanted) is not dict or wanted.get('mode') != 0o600 or wanted.get('uid') != 0 or wanted.get('gid') != 0):
+        fail(CACHE_CHANGED)
+    if receipts is not None and cache_stat(destination.parent, True)[:6] != receipts[''][:6]: fail(CACHE_CHANGED)
     if file_proof(source) != wanted:
         fail('HARDENING_KERNEL_SOURCE_CHANGED')
     protected(destination.parent, directory=True)
@@ -198,6 +202,15 @@ def copy_checked(source, destination, wanted, mode=None, gid=None):
             fail('HARDENING_KERNEL_SOURCE_CHANGED')
         os.replace(temporary, destination)
         sync_directory(destination.parent)
+        if receipts is not None:
+            fd = os.open(destination, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                identity = module_alias_identity(os.fstat(fd))
+                if file_proof(destination, private=True) != wanted or module_alias_identity(os.fstat(fd)) != identity or cache_stat(destination) != identity: fail(CACHE_CHANGED)
+                parent = cache_stat(destination.parent, True)
+                if parent[:6] != receipts[''][:6]: fail(CACHE_CHANGED)
+                receipts[destination.name], receipts[''] = (dict(wanted), identity), parent
+            finally: os.close(fd)
     finally:
         # Preserve interrupted/unknown bytes for same-source recovery.
         pass
@@ -380,7 +393,6 @@ def installed_packages(value=None):
     except ValueError as error:
         if str(error) != 'HARDENING_KERNEL_STEP_TIMEOUT':
             raise
-        # Retry only stopped read-only inventory; recheck its tool and original expiry.
         if value is not None:
             current_request(value)
         output = command([trusted_program('apk')['path'], 'info', '-v'], timeout=20, value=value, stdout_only=True).decode()
@@ -491,8 +503,6 @@ def package_metadata_reservation(transaction, include_before=True):
     records = list(expected_package_metadata(transaction).items())
     if include_before:
         records += list(before.items())
-    # Keep room for the registered payload and its atomic-copy scratch, even
-    # when no old metadata exists or an interrupted APK already wrote a file.
     required = sum(proof['size'] * 2 for _, proof in records if proof is not None)
     boot_required = sum(proof['size'] * 2 for path, proof in records if path.startswith('/boot/') and proof is not None)
     return required, boot_required
@@ -643,7 +653,6 @@ def module_alias_identity(info):
 
 
 def module_alias_proof(path, flavor):
-    # Keep the kernel alias opaque; verify its boot target independently.
     expected = module_alias_metadata(flavor)
     path = Path(path)
     if path.name != 'vmlinuz':
@@ -676,7 +685,6 @@ def copy_module_alias(source, destination, wanted, flavor):
     try:
         destination_before = destination.lstat()
     except FileNotFoundError:
-        # Create exclusively; fsync interruption preserves this exact link.
         try:
             os.symlink(wanted['target'], destination)
         except FileExistsError:
@@ -708,7 +716,6 @@ def module_manifest(path, require_modules=True, flavor=None):
             if len(result) + len(children) > MAX_TREE_FILES:
                 fail('HARDENING_KERNEL_DISK_LOW')
         for child in sorted(children, key=lambda entry: entry.name):
-            # lstat keeps dangling aliases opaque; never follow os.walk's is_dir().
             info = child.lstat()
             name = str(child.relative_to(path))
             if stat.S_ISDIR(info.st_mode):
@@ -736,7 +743,6 @@ def manifest_size(manifest):
 
 
 def module_destination_directory(path, mode, allow_masked, additional_mode=None):
-    # Restore approved private/rollback modes through the same FD despite umask.
     try:
         path.mkdir(mode=mode)
         created = True
@@ -1048,7 +1054,6 @@ def boot_baseline(flavor, running):
         fail('HARDENING_KERNEL_TOOLS_REQUIRED')
     tools = ['apk', 'depmod', 'mkinitfs', 'incus', 'rc-service', 'chronyc', 'reboot']
     tools += ['grub-mkconfig', 'grub-script-check'] if bootloader == 'grub' else ['update-extlinux']
-    # Generator scripts must remain root-owned/stable; preserve their arguments.
     result = {'bootloader': bootloader, 'config': str(config), 'arguments': arguments,
             'artifacts': {str(path): file_proof(path) for path in artifacts},
             'controls': {str(path): file_proof(path, limit=1024 * 1024) for path in controls},
@@ -1060,10 +1065,8 @@ def boot_baseline(flavor, running):
         result['deviceTree'] = dtb_tree(flavor)
     return result
 
-
+# Incus: local UNIX only; the CLI remote is mutable.
 def local_incus(path, value=None, daemon=None):
-    # Never follow the CLI's mutable default remote. Only this host's root
-    # Incus UNIX socket can prove that all its projects are empty and idle.
     socket_path = Path('/var/lib/incus/unix.socket')
     protected(socket_path.parent, directory=True)
     info = socket_path.lstat()
@@ -1246,7 +1249,6 @@ def kernel_payload(path, flavor, version):
     if not signed or metadata is None or '/boot/vmlinuz-' + flavor[6:] not in result or \
             not any(path.endswith(('.ko', '.ko.gz', '.ko.xz', '.ko.zst')) for path in result):
         fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-    # Identity fields occur exactly once; conflicting duplicates also refuse.
     for field, expected in {'pkgname': flavor, 'pkgver': version, 'arch': os.uname().machine}.items():
         if re.findall(r'^[ \t]*' + field + r'[ \t]*=[ \t]*([^\r\n]*)$', metadata, re.M) != [expected]:
             fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
@@ -1269,32 +1271,39 @@ def installed_payload_proof(path, proof, flavor, release):
     return file_proof(Path(path))
 
 
-def private_cache_permissions(path):
-    protected(path, directory=True, private=True)
-    for entry in path.iterdir():
-        proof = file_proof(entry)
+def private_cache_permissions(path, *, receipts=None):
+    parent = cache_stat(path, True)
+    entries = list(path.iterdir())
+    if receipts is not None and (type(receipts) is not dict or receipts.get('') != parent or {entry.name for entry in entries} != set(receipts) - {''}): fail(CACHE_CHANGED)
+    for entry in entries:
+        if receipts is not None:
+            record = receipts[entry.name]
+            if type(record) is not tuple or len(record) != 2 or type(record[1]) is not tuple or len(record[1]) != 9 or any(type(field) is not int for field in record[1]): fail(CACHE_CHANGED)
+            valid_proof(record[0])
+            if record[0]['mode'] != 0o600 or record[0]['uid'] != 0 or record[0]['gid'] != 0: fail(CACHE_CHANGED)
+        proof = file_proof(entry) if receipts is None else record[0]
         if not re.fullmatch(r'(?:APKINDEX\.[a-f0-9]+\.tar\.gz|(?:[a-zA-Z0-9_.-]+\.)?adb|linux-(?:virt|lts)-[0-9][a-zA-Z0-9+_.~-]*\.apk)', entry.name):
             fail('HARDENING_KERNEL_CACHE_UNKNOWN')
         fd = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW)
         try:
-            if file_proof(entry) != proof:
-                fail('HARDENING_KERNEL_CACHE_CHANGED')
-            os.fchmod(fd, 0o600)
-            os.fsync(fd)
+            if receipts is None:
+                if file_proof(entry) != proof: fail('HARDENING_KERNEL_CACHE_CHANGED')
+                os.fchmod(fd, 0o600)
+                os.fsync(fd)
+            elif cache_stat(entry) != record[1] or module_alias_identity(os.fstat(fd)) != record[1]: fail(CACHE_CHANGED)
         finally:
             os.close(fd)
-    sync_directory(path)
+    if receipts is None: sync_directory(path)
+    elif cache_stat(path, True) != parent or {entry.name for entry in path.iterdir()} != set(receipts) - {''}: fail(CACHE_CHANGED)
 
 
 def package_base(directory):
-    # APK3 script/hook controls belong only on commit applets, never read-only planning.
     return [trusted_program('apk')['path'], '--cache-dir', str(directory / 'cache'), '--repositories-file', str(directory / 'repositories'),
             '--timeout', '8']
 
 
 def kernel_cache_locator(index_paths, flavor, version, architecture):
     # apk update authenticated these immutable indexes. C is only a cache
-    # locator; the APK signature, full file SHA and payload checks remain.
     found = []
     for path in index_paths:
         before = file_proof(path, private=True, limit=16 * 1024 * 1024)
@@ -1348,8 +1357,6 @@ def kernel_cache_locator(index_paths, flavor, version, architecture):
 
 
 def kernel_cache_space(size, index_bytes, canonical_ready=False, replica_ready=False):
-    # Two transaction copies and one atomic-copy scratch. Shared-cache files
-    # already occupying disk are not charged again when independently valid.
     return 64 * 1024 * 1024 + (3 + int(not canonical_ready) + int(not replica_ready)) * size + 2 * index_bytes
 
 
@@ -1371,8 +1378,6 @@ def kernel_cache_replica(archive, native, value):
     wanted = file_proof(archive, private=True, limit=256 * 1024 * 1024)
     if journal_present(native) and file_proof(native, private=True) == wanted:
         return
-    # A killed copy must not leave a dot-file in apk's strict shared cache.
-    # Reuse only the prefix tied to this exact authenticated full source SHA.
     directory = ROOT / ('kernel-cache-copy-' + wanted['sha256'])
     directory.mkdir(mode=0o700, exist_ok=True)
     protected(directory, directory=True, private=True)
@@ -1387,7 +1392,6 @@ def kernel_cache_replica(archive, native, value):
     except ValueError as error:
         if str(error) != 'HARDENING_KERNEL_COPY_CHANGED' or not journal_present(scratch):
             raise
-        # Preserve verified cache scratch; retry its same signed source once.
         preserve_kernel_cache_file(scratch, value)
         copy_checked(archive, staged, wanted)
     if file_proof(archive, private=True) != wanted or file_proof(staged, private=True) != wanted:
@@ -1435,8 +1439,9 @@ def signed_policy_candidate(output, flavor, branch, architecture, installed):
     return candidate
 
 
-def signed_planning_cache(value, directory, branch, flavor, expected, base, *, verify_payload=True):
+def signed_planning_cache(value, directory, branch, flavor, expected, base, *, verify_payload=True, receipts=None):
     if type(verify_payload) is not bool: fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
+    if receipts is not None and (verify_payload is not False or type(receipts) is not dict or set(receipts) != {''} or receipts[''] != cache_stat(directory / 'cache', True) or any((directory / 'cache').iterdir())): fail(CACHE_CHANGED)
     shared = ROOT / ('kernel-planning-cache-' + branch + '-' + flavor + '-' + value['architecture'])
     shared.mkdir(mode=0o700, exist_ok=True)
     protected(shared, directory=True, private=True)
@@ -1483,13 +1488,11 @@ def signed_planning_cache(value, directory, branch, flavor, expected, base, *, v
             sync_directory(shared)
             sync_directory(rejected)
         else:
-            # Unsupported signed formats are capabilities, not corruption.
             # Keep their cache; never quarantine/retry them.
             if verify_payload: kernel_payload(archive, flavor, candidate)
             verified = True
     if not verified:
         resources(kernel_cache_space(package_size, index_bytes), 16 * 1024 * 1024)
-        # APK3 MATCH_EXACT takes bare names; fetch only this signed kernel version.
         command([*source_base, 'fetch', '--output', str(shared), flavor], timeout=10, value=value)
         private_cache_permissions(shared)
         if not journal_present(archive):
@@ -1505,8 +1508,8 @@ def signed_planning_cache(value, directory, branch, flavor, expected, base, *, v
     if kernel_cache_locator(index_files, flavor, candidate, value['architecture']) != (native_name, package_size):
         fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
     for source in [*index_files, archive, native]:
-        proof = file_proof(source, private=True)
-        copy_checked(source, directory / 'cache' / source.name, proof)
+        proof = canonical if source in (archive, native) else file_proof(source, private=True)
+        copy_checked(source, directory / 'cache' / source.name, proof, **({} if receipts is None else {'receipts': receipts}))
     return candidate
 
 
@@ -1518,7 +1521,6 @@ def simulate_original(transaction, directory, value, current, reinstall=False):
     base = [*package_base(directory), '--no-scripts', '--no-commit-hooks']
     expected = transaction['plan']['candidateVersion']
     flavor = transaction['plan']['flavor']
-    # APK fix/upgrade use bare names; immutable offline cache and simulation bind the original version.
     atoms = [flavor]
     args = [*base, '--no-network', '--simulate', 'fix', '--reinstall', *atoms] if reinstall else [*base, '--no-network', '--simulate', 'upgrade', *atoms]
     output = command(args, timeout=8, value=value)
@@ -1550,6 +1552,7 @@ def source_transaction(value, directory, previous=None):
     atomic(directory / 'planning.json', encoded({'version': 1, 'identity': identity_fields(value), 'phase': 'source-only'}))
     cache = directory / 'cache'
     cache.mkdir(mode=0o700)
+    receipts = {'': cache_stat(cache, True)}
     atomic(directory / 'repositories', source)
     base = package_base(directory)
     reactivation = running != version_release(before[flavor], flavor)
@@ -1570,14 +1573,14 @@ def source_transaction(value, directory, previous=None):
             copy_checked(old_directory / 'cache' / name, cache / name, proof)
         expected = before[flavor]
     else:
-        expected = signed_planning_cache(value, directory, branch, flavor, before, base, verify_payload=False)
+        expected = signed_planning_cache(value, directory, branch, flavor, before, base, verify_payload=False, receipts=receipts)
         if expected is None:
             if package_context() != context or installed_packages(value) != before:
                 fail('HARDENING_KERNEL_SOURCE_CHANGED')
             return {'status': 'up-to-date', 'branch': branch, 'flavor': flavor, 'bootloader': baseline['bootloader'],
                     'runningRelease': running, 'installedVersion': before[flavor], 'candidateVersion': None,
                     'candidateRelease': None, 'planHash': None, 'reason': None}, None
-    private_cache_permissions(cache)
+    private_cache_permissions(cache, **({} if reactivation else {'receipts': receipts}))
     archive = cache / (flavor + '-' + expected + '.apk')
     command([trusted_program('apk')['path'], '--no-network', 'verify', str(archive)], timeout=8, value=value)
     payload = kernel_payload(archive, flavor, expected)
@@ -1587,7 +1590,6 @@ def source_transaction(value, directory, previous=None):
                    'context': context, 'installed': before, 'expectedInstalled': {**before, flavor: expected},
                    'baseline': baseline, 'cache': cache_manifest(cache), 'payload': payload, 'reactivation': reactivation,
                    'staging': None, 'candidateArtifacts': None, 'candidateModules': None}
-    # Replay the original signed archive after file/DB interruption; never select a newer plan.
     expected_dtb_tree(transaction)
     simulate_original(transaction, directory, value, before, reinstall=reactivation)
     simulate_original(transaction, directory, value, before, reinstall=reactivation)
@@ -1599,8 +1601,6 @@ def source_transaction(value, directory, previous=None):
 
 
 def cleanup_inspection(directory):
-    # Delete only the exact scratch files this planner creates; unexpected
-    # entries remain evidence and cannot become a recursive removal target.
     if not directory.exists():
         return
     if directory.parent != ROOT or not re.fullmatch(r'kernel-inspect-' + UUID.pattern, directory.name):
@@ -1831,7 +1831,7 @@ def assert_kernel_idle(value):
         fail('HARDENING_KERNEL_OTHER_JOURNAL_UNKNOWN')
     if state['phase'] not in {'activated', 'rolled-back'}:
         fail('HARDENING_KERNEL_OTHER_MAINTENANCE')
-    # Validated identity/proofs remain bound to the original complete prepareHash.
+
     if state['prepareHash'] != ZERO and (not state['transaction']['candidateArtifacts'] or
                                         not state['transaction']['candidateModules'] or
                                         state['transaction']['staging'] is None or
@@ -1840,7 +1840,7 @@ def assert_kernel_idle(value):
 
 
 def assert_apparmor_idle(value):
-    # Use the authenticated original schema/hash reader, never a phase-only check.
+
     if callable(APPARMOR_JOURNAL_GUARD):
         APPARMOR_JOURNAL_GUARD(value)
     elif journal_present(ROOT / 'maintenance.json'):
@@ -1984,7 +1984,7 @@ def install_original(state, value):
     current = installed_packages(value)
     validate_partial_inventory(transaction, current)
     expected, flavor = state['plan']['candidateVersion'], state['plan']['flavor']
-    # Replay only the original payload even when its DB commit preceded interrupted file writes.
+
     reinstall = current[flavor] == expected
     simulate_original(transaction, directory, value, current, reinstall)
     simulate_original(transaction, directory, value, current, reinstall)
@@ -2053,7 +2053,7 @@ def stage_boot(state, value):
     if transaction['staging'] is None:
         transaction['staging'] = {'started': True}
         save_journal(state, value)
-    # This intent permits only these private outputs; unknown entries/links refuse.
+
     release = state['plan']['candidateRelease']
     current_request(value)
     command([*kernel_tool_command(baseline, 'depmod'), '-a', release], timeout=10, value=value)
@@ -2072,14 +2072,14 @@ def stage_boot(state, value):
             fail('HARDENING_KERNEL_BOOT_ARGUMENTS_CHANGED')
         command([baseline['tools']['grub-script-check']['path'], str(output)], timeout=8, value=value)
     else:
-        # Require private --conf support; never let update-extlinux rewrite live config.
+        # Require private --conf; never rewrite live config.
         help_text = command([baseline['tools']['update-extlinux']['path'], '--help'], value=value).decode()
         if '--conf' not in help_text:
             fail('HARDENING_KERNEL_BOOT_GENERATOR_UNSUPPORTED')
         command([baseline['tools']['update-extlinux']['path'], '--conf', str(candidate_path(state, configuration))], timeout=10, value=value)
         if linux_arguments(read(candidate_path(state, configuration)), 'extlinux', state['plan']['flavor']) != baseline['arguments']:
             fail('HARDENING_KERNEL_BOOT_ARGUMENTS_CHANGED')
-    # Preserve all original boot parameters after the normal generator independently agrees.
+
     original_configuration = read(before_path(state, configuration), private=True)
     atomic(candidate_path(state, configuration), original_configuration, baseline['artifacts'][configuration]['mode'])
     os.chown(candidate_path(state, configuration), 0, baseline['artifacts'][configuration]['gid'])
@@ -2177,7 +2177,7 @@ def incus_openrc_service():
 
 
 def verify_incus_peer(pid, daemon):
-    # Bind this socket's SO_PEERCRED to the loaded original Incus daemon executable.
+
     try:
         if pid > 1 and os.path.samestat(daemon, Path('/usr/sbin/incusd').lstat()) and \
                 os.path.samestat(daemon, os.stat('/proc/' + str(pid) + '/exe')):
@@ -2299,7 +2299,7 @@ def rollback(state, value):
         return
     current = boot()
     if state['reboot'] is not None:
-        # After the barrier, only an authenticated new boot of the original release permits rollback.
+
         if current == state['identity']['bootId'] or os.uname().release != state['plan']['runningRelease']:
             fail('HARDENING_KERNEL_ROLLBACK_BOOT_UNCONFIRMED')
     elif current != state['identity']['bootId']:
@@ -2322,7 +2322,7 @@ def rollback(state, value):
     verify_rollback_files(state, inventory=current_inventory)
     if installed_packages(value) != current_inventory:
         fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
-    # Keep the newer signed package; never downgrade or remove unknown modules/files.
+
     state['phase'] = 'rolled-back'
     state['rolledBackAt'] = int(time.time() * 1000)
     save_journal(state, value)

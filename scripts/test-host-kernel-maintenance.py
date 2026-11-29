@@ -765,7 +765,9 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
         lines = output.getvalue().splitlines(); product = json.loads(lines[0].removeprefix('E04_NATIVE_PRODUCT_FAILURE '))
         helper = json.loads(lines[1].removeprefix('E04_NATIVE_HELPER_TRACE '))
         self.assertEqual(product['function'], 'current_request'); self.assertEqual(product['callerFunction'], 'kernel_cache_replica')
-        self.assertEqual(product['callerLine'], 1397); self.assertEqual(helper['outcome'], 'raised'); self.assertEqual(helper['requestAfterRemainingMs'], -1000)
+        replica = next(node for node in ast.parse(source.read_bytes()).body if isinstance(node, ast.FunctionDef) and node.name == 'kernel_cache_replica')
+        request_call, = [node for node in ast.walk(replica) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'current_request']
+        self.assertEqual(product['callerLine'], request_call.lineno); self.assertEqual(helper['outcome'], 'raised'); self.assertEqual(helper['requestAfterRemainingMs'], -1000)
         self.assertEqual(self.lab.native_diagnostic_summary(product), product); self.assertEqual(self.lab.native_diagnostic_summary(helper), helper)
 
     def test_native_cache_helper_diagnostic_unavailable_does_not_replace_result_or_error(self):
@@ -1543,7 +1545,8 @@ class KernelPlanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='kernel-deferred-transaction-') as name, ExitStack() as stack:
             directory = Path(name)/'transaction'; archive = directory/'cache'/('linux-virt-'+candidate+'.apk')
             def planning(actual, target, branch, flavor, inventory, base, **options):
-                self.assertIs(actual, value); self.assertEqual(options, {'verify_payload': False})
+                self.assertIs(actual, value); self.assertIs(options.pop('verify_payload'), False)
+                self.assertEqual(set(options), {'receipts'}); self.assertEqual(set(options['receipts']), {''})
                 self.assertEqual((target, branch, flavor, inventory), (directory, '3.22', 'linux-virt', before))
                 archive.write_bytes(package); steps.append('planning-copied'); return candidate
             def verify(args, **options):
@@ -1563,7 +1566,8 @@ class KernelPlanTests(unittest.TestCase):
             replacements = {'read': readonly_file, 'package_context': lambda: {},
                 'installed_packages': lambda *args: dict(before), 'boot_baseline': lambda *args: {'bootloader': 'grub'},
                 'atomic': lambda *args: None, 'package_base': lambda *args: ['/sbin/apk'], 'signed_planning_cache': planning,
-                'private_cache_permissions': lambda *args: None, 'trusted_program': lambda *args: {'path': '/sbin/apk'},
+                'private_cache_permissions': lambda *args, **kwargs: None, 'trusted_program': lambda *args: {'path': '/sbin/apk'},
+                'cache_stat': lambda *args: (1, 2, stat.S_IFDIR | 0o700, 0, 0, 2, 0, 1, 1),
                 'command': verify, 'kernel_payload': parse, 'cache_manifest': lambda *args: {archive.name: payload_proof},
                 'expected_dtb_tree': lambda *args: None, 'simulate_original': lambda *args, **kwargs: steps.append('simulate'),
                 'save_journal': lambda *args: self.fail('planning cannot persist a maintenance journal')}
@@ -1709,6 +1713,292 @@ class KernelPlanTests(unittest.TestCase):
                     else:
                         with self.assertRaises(ValueError):
                             module.kernel_payload(path, 'linux-virt', '6.12.118-r0')
+
+
+class KernelFreshCacheProofTests(unittest.TestCase):
+    """Portable FD/content controls; root ownership/mode syscalls are modeled."""
+    @contextlib.contextmanager
+    def fixture(self):
+        with tempfile.TemporaryDirectory(prefix='kernel-fresh-copy-') as name, ExitStack() as stack:
+            root = Path(name).resolve(); shared = root/'shared'; cache = root/'cache'
+            shared.mkdir(); cache.mkdir(); reads = []; modes = {}; mutations = {}
+            real_fstat = os.fstat
+            def info(actual):
+                values = {field: getattr(actual, field) for field in ('st_dev', 'st_ino', 'st_mode', 'st_uid', 'st_gid',
+                    'st_nlink', 'st_size', 'st_mtime_ns', 'st_ctime_ns')}
+                values.update(st_uid=0, st_gid=0, st_mode=stat.S_IFMT(actual.st_mode) | modes.get(actual.st_ino,
+                    0o700 if stat.S_ISDIR(actual.st_mode) else 0o600),
+                    st_ctime_ns=(actual.st_mtime_ns if os.name == 'nt' else actual.st_ctime_ns) + mutations.get(actual.st_ino, 0))
+                return types.SimpleNamespace(**values)
+            def protected(path, directory=False, private=False, limit=module.MAX_TREE_BYTES):
+                path = Path(path); actual = info(path.lstat())
+                if path.is_symlink() or (directory and not stat.S_ISDIR(actual.st_mode)) or \
+                        (not directory and (not stat.S_ISREG(actual.st_mode) or actual.st_nlink != 1 or actual.st_size > limit)) or \
+                        actual.st_mode & (0o077 if private else 0o022):
+                    module.fail('HARDENING_KERNEL_UNTRUSTED_PATH')
+                return actual
+            def proof(path, private=False, limit=module.MAX_TREE_BYTES):
+                path = Path(path); actual = protected(path, private=private, limit=limit); reads.append(path)
+                body = path.read_bytes()
+                return {'sha256': module.digest(body), 'size': len(body), 'mode': stat.S_IMODE(actual.st_mode), 'uid': 0, 'gid': 0}
+            stack.enter_context(patch.object(module, 'protected', side_effect=protected))
+            stack.enter_context(patch.object(module, 'file_proof', side_effect=proof))
+            stack.enter_context(patch.object(module.os, 'fstat', side_effect=lambda fd: info(real_fstat(fd))))
+            chmod = stack.enter_context(patch.object(module.os, 'fchmod', create=True))
+            chown = stack.enter_context(patch.object(module.os, 'fchown', create=True))
+            sync = stack.enter_context(patch.object(module.os, 'fsync'))
+            directory_sync = stack.enter_context(patch.object(module, 'sync_directory'))
+            stack.enter_context(patch.object(module.os, 'O_NOFOLLOW', getattr(os, 'O_NOFOLLOW', 0), create=True))
+            copied = {'': module.cache_stat(cache, True)}
+            def put(leaf='linux-virt-6.12.118-r0.apk', body=b'bound synthetic package bytes'):
+                source = shared/leaf; source.write_bytes(body); destination = cache/leaf
+                wanted = proof(source, private=True)
+                module.copy_checked(source, destination, wanted, receipts=copied)
+                return source, destination, wanted
+            yield types.SimpleNamespace(root=root, shared=shared, cache=cache, copied=copied, reads=reads,
+                modes=modes, mutations=mutations, put=put, proof=proof, chmod=chmod, chown=chown, sync=sync,
+                directory_sync=directory_sync)
+
+    def test_fresh_final_file_is_fully_bound_before_permission_receipt_avoids_repeat_hash_or_chmod(self):
+        with self.fixture() as f:
+            for leaf in ('APKINDEX.abc.tar.gz', 'linux-virt-6.12.118-r0.apk', 'linux-virt-6.12.118-r0.d09fb3a0.apk'):
+                source, destination, wanted = f.put(leaf)
+                self.assertEqual(f.reads.count(source), 3, 'caller proof plus original checked-copy before/after source')
+                self.assertIn(destination, f.reads, 'fresh receipt binds a complete final destination readback')
+                self.assertEqual(f.copied[leaf][0], wanted)
+                self.assertEqual(f.copied[leaf][1], module.cache_stat(destination))
+            before = (len(f.reads), f.chmod.call_count, f.sync.call_count, f.directory_sync.call_count)
+            module.private_cache_permissions(f.cache, receipts=f.copied)
+            self.assertEqual(before, (len(f.reads), f.chmod.call_count, f.sync.call_count, f.directory_sync.call_count))
+
+    def test_default_permission_normalization_keeps_both_complete_proofs_and_chmod_fsync(self):
+        with self.fixture() as f:
+            _, destination, _ = f.put(); before = f.reads.count(destination)
+            chmod, sync, directory_sync = f.chmod.call_count, f.sync.call_count, f.directory_sync.call_count
+            module.private_cache_permissions(f.cache)
+            self.assertEqual(f.reads.count(destination) - before, 2)
+            self.assertEqual((f.chmod.call_count-chmod, f.sync.call_count-sync, f.directory_sync.call_count-directory_sync), (1, 1, 1))
+
+    def test_default_copy_returns_none_and_preserves_verified_prefix_and_unknown_prefix_contracts(self):
+        for prefix in (None, b'original ', b'unknown'):
+            with self.subTest(prefix=prefix), self.fixture() as f:
+                source = f.shared/'linux-virt-6.12.118-r0.apk'; source.write_bytes(b'original signed source bytes')
+                destination = f.cache/source.name; scratch = f.cache/('.kernel-copy-'+source.name)
+                if prefix is not None: scratch.write_bytes(prefix)
+                wanted = f.proof(source, private=True)
+                if prefix == b'unknown':
+                    with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_COPY_CHANGED$'):
+                        module.copy_checked(source, destination, wanted)
+                    self.assertEqual(scratch.read_bytes(), prefix); self.assertFalse(destination.exists())
+                else:
+                    self.assertIsNone(module.copy_checked(source, destination, wanted))
+                    self.assertEqual(destination.read_bytes(), source.read_bytes()); self.assertFalse(scratch.exists())
+                    self.assertNotIn(destination, f.reads, 'default copy does not enter the new receipt readback branch')
+
+    def test_reactivation_preserves_default_copy_and_full_permission_normalization(self):
+        with self.fixture() as f, ExitStack() as stack:
+            for leaf in ('APKINDEX.abc.tar.gz', 'linux-virt-6.12.118-r0.apk', 'linux-virt-6.12.118-r0.d09fb3a0.apk'): f.put(leaf)
+            value = base_request(); before = {'linux-virt': '6.12.118-r0'}; running = '6.12.100-0-virt'
+            cached = module.cache_manifest(f.cache); directory = f.root/'transaction'; calls = []
+            previous = {'phase': 'rolled-back', 'identity': {key: value[key] for key in ('nodeId', 'identityHash', 'architecture')},
+                'plan': {'flavor': 'linux-virt', 'candidateVersion': before['linux-virt'], 'runningRelease': running},
+                'transaction': {'expectedInstalled': before, 'cache': cached}}
+            original_copy, original_permissions = module.copy_checked, module.private_cache_permissions
+            def copy(source, destination, wanted, **options):
+                self.assertEqual(options, {}); calls.append('default-copy'); return original_copy(source, destination, wanted)
+            def permissions(path, **options):
+                self.assertEqual(options, {}); calls.append('default-permissions'); return original_permissions(path)
+            def read(path, **options):
+                if Path(path).as_posix() == '/etc/alpine-release': return b'3.22.0\n'
+                if Path(path) == f.root/'repositories': return b'https://dl-cdn.alpinelinux.org/alpine/v3.22/main\n'
+                self.fail('unexpected reactivation read')
+            replacements = {'read': read, 'package_context': lambda: {}, 'installed_packages': lambda *args: dict(before),
+                'boot_baseline': lambda *args: {'bootloader': 'grub'}, 'official_repositories': lambda *args: read(f.root/'repositories'),
+                'atomic': lambda *args: None, 'trusted_program': lambda *args: {'path': '/sbin/apk'},
+                'verify_rollback_files': lambda *args, **kwargs: None, 'run_directory': lambda *args: f.root,
+                'copy_checked': copy, 'private_cache_permissions': permissions,
+                'signed_planning_cache': lambda *args, **kwargs: self.fail('reactivation cannot use fresh planning'),
+                'command': lambda *args, **kwargs: calls.append('native-verify') or b'',
+                'kernel_payload': lambda *args: calls.append('payload') or {}, 'expected_dtb_tree': lambda *args: None,
+                'simulate_original': lambda *args, **kwargs: calls.append('simulate')}
+            for key, replacement in replacements.items(): stack.enter_context(patch.object(module, key, replacement))
+            stack.enter_context(patch.object(module.os, 'uname', return_value=types.SimpleNamespace(release=running, machine='x86_64'), create=True))
+            plan, transaction = module.source_transaction(value, directory, previous)
+            self.assertTrue(transaction['reactivation']); self.assertEqual(transaction['cache'], cached)
+            self.assertEqual(calls, ['default-copy']*3 + ['default-permissions', 'native-verify', 'payload', 'simulate', 'simulate'])
+
+    def test_source_changed_after_authenticated_canonical_refuses_before_copy(self):
+        with self.fixture() as f:
+            source = f.shared/'linux-virt-6.12.118-r0.apk'; source.write_bytes(b'original')
+            wanted = f.proof(source, private=True); source.write_bytes(b'replaced')
+            destination = f.cache/source.name
+            with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_SOURCE_CHANGED$'):
+                module.copy_checked(source, destination, wanted, receipts=f.copied)
+            self.assertFalse(destination.exists()); self.assertEqual(set(f.copied), {''})
+
+    def test_same_inode_content_change_with_restored_mtime_refuses_changed_ctime(self):
+        with self.fixture() as f:
+            _, destination, _ = f.put(); before = destination.stat(); body = destination.read_bytes()
+            destination.write_bytes(b'X'+body[1:]); os.utime(destination, ns=(before.st_atime_ns, before.st_mtime_ns))
+            # Windows ctime is creation time. Model POSIX's mandatory changed ctime;
+            # the separate Linux/root test below runs the actual syscall property.
+            f.mutations[before.st_ino] = 1
+            with self.assertRaises(ValueError): module.private_cache_permissions(f.cache, receipts=f.copied)
+
+    def test_same_content_new_inode_never_reuses_an_original_copy_receipt(self):
+        with self.fixture() as f:
+            _, destination, _ = f.put(); replacement = f.root/'replacement'; replacement.write_bytes(destination.read_bytes())
+            self.assertNotEqual(replacement.stat().st_ino, destination.stat().st_ino)
+            os.replace(replacement, destination)
+            with self.assertRaises(ValueError): module.private_cache_permissions(f.cache, receipts=f.copied)
+
+    def test_permissions_or_uid_gid_nlink_changes_refuse(self):
+        for field, changed in [('st_mode', stat.S_IFREG|0o640), ('st_uid', 7), ('st_gid', 7), ('st_nlink', 2)]:
+            with self.subTest(field=field), self.fixture() as f:
+                _, destination, _ = f.put(); original = module.cache_stat; inode = destination.stat().st_ino
+                def changed_stat(path, directory=False):
+                    result = original(path, directory)
+                    if result[1] == inode:
+                        values = list(result); values[{'st_mode': 2, 'st_uid': 3, 'st_gid': 4, 'st_nlink': 5}[field]] = changed
+                        return tuple(values)
+                    return result
+                with patch.object(module, 'cache_stat', side_effect=changed_stat), self.assertRaises(ValueError):
+                    module.private_cache_permissions(f.cache, receipts=f.copied)
+
+    def test_extra_known_unknown_or_scratch_files_refuse_without_an_unregistered_hash(self):
+        for leaf in ('APKINDEX.def.tar.gz', 'unknown', '.kernel-copy-linux-virt-6.12.118-r0.apk'):
+            with self.subTest(leaf=leaf), self.fixture() as f:
+                f.put(); (f.cache/leaf).write_bytes(b'unregistered'); before = len(f.reads)
+                with self.assertRaises(ValueError): module.private_cache_permissions(f.cache, receipts=f.copied)
+                self.assertEqual(len(f.reads), before)
+
+    def test_unknown_copy_prefix_still_refuses_and_preserves_original_bytes(self):
+        with self.fixture() as f:
+            source = f.shared/'linux-virt-6.12.118-r0.apk'; source.write_bytes(b'original-long-source')
+            destination = f.cache/source.name; scratch = f.cache/('.kernel-copy-'+source.name); scratch.write_bytes(b'unknown')
+            with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_COPY_CHANGED$'):
+                module.copy_checked(source, destination, f.proof(source), receipts=f.copied)
+            self.assertEqual(scratch.read_bytes(), b'unknown'); self.assertFalse(destination.exists())
+
+    def test_default_permissions_refuses_content_changed_between_its_original_two_proofs(self):
+        with self.fixture() as f:
+            _, destination, _ = f.put(); original = module.file_proof; calls = []
+            def change(path, *args, **kwargs):
+                result = original(path, *args, **kwargs); calls.append(path)
+                if len(calls) == 1: destination.write_bytes(b'unknown replacement')
+                return result
+            with patch.object(module, 'file_proof', side_effect=change), self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_CACHE_CHANGED$'):
+                module.private_cache_permissions(f.cache)
+
+    def test_wrong_directory_or_malformed_receipt_refuses(self):
+        for mutation in ('directory', 'missing', 'record', 'identity', 'proof', 'mode'):
+            with self.subTest(mutation=mutation), self.fixture() as f:
+                _, destination, _ = f.put(); copied = dict(f.copied); proof, identity = copied[destination.name]
+                if mutation == 'directory': copied[''] = tuple([999, *copied[''][1:]])
+                if mutation == 'missing': del copied[destination.name]
+                if mutation == 'record': copied[destination.name] = False
+                if mutation == 'identity': copied[destination.name] = (proof, tuple([True, *identity[1:]]))
+                if mutation == 'proof': copied[destination.name] = ({**proof, 'extra': 1}, identity)
+                if mutation == 'mode': copied[destination.name] = ({**proof, 'mode': 0o640}, identity)
+                with self.assertRaises(ValueError): module.private_cache_permissions(f.cache, receipts=copied)
+
+    def test_path_replacement_after_open_cannot_be_authorized_by_the_original_fd(self):
+        with self.fixture() as f:
+            _, destination, _ = f.put(); replacement = f.root/'replacement'; replacement.write_bytes(destination.read_bytes())
+            original = os.open; original_stat = module.cache_stat; changed = []
+            def replace_after_open(path, *args, **kwargs):
+                fd = original(path, *args, **kwargs)
+                try:
+                    if Path(path) == destination and not changed:
+                        if os.name != 'nt': os.replace(replacement, destination)
+                        changed.append(True)
+                except BaseException: os.close(fd); raise
+                return fd
+            def replaced_path_stat(path, directory=False):
+                result = original_stat(path, directory)
+                if os.name == 'nt' and Path(path) == destination and changed:
+                    result = tuple([result[0], replacement.stat().st_ino, *result[2:]])
+                return result
+            with patch.object(module.os, 'open', side_effect=replace_after_open), \
+                    patch.object(module, 'cache_stat', side_effect=replaced_path_stat), self.assertRaises(ValueError):
+                module.private_cache_permissions(f.cache, receipts=f.copied)
+
+    def test_directory_change_after_last_fd_check_refuses(self):
+        with self.fixture() as f:
+            f.put(); original = os.close; changed = []
+            def inject_after_close(fd):
+                original(fd)
+                if not changed: (f.cache/'unknown').write_bytes(b'unregistered'); changed.append(True)
+            with patch.object(module.os, 'close', side_effect=inject_after_close), self.assertRaises(ValueError):
+                module.private_cache_permissions(f.cache, receipts=f.copied)
+
+    def test_fresh_planning_requires_empty_bound_transaction_and_fixed_deferred_policy_before_effects(self):
+        for mutation in ('default-policy', 'foreign-directory', 'nonempty', 'invalid-map'):
+            with self.subTest(mutation=mutation), self.fixture() as f:
+                directory = f.root/'transaction'; directory.mkdir(); cache = directory/'cache'; cache.mkdir()
+                copied = {'': module.cache_stat(cache, True)}; policy = False
+                if mutation == 'default-policy': policy = True
+                if mutation == 'foreign-directory': copied[''] = f.copied['']
+                if mutation == 'nonempty': (cache/'unknown').write_bytes(b'unregistered')
+                if mutation == 'invalid-map': copied = False
+                with patch.object(module, 'command', side_effect=AssertionError('invalid fresh policy cannot execute')) as command, \
+                        self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_CACHE_CHANGED$'):
+                    module.signed_planning_cache(base_request(), directory, '3.22', 'linux-virt', {}, [],
+                        verify_payload=policy, receipts=copied)
+                command.assert_not_called()
+
+    def test_real_signed_planning_and_checked_copy_flow_deliver_only_bound_private_receipts(self):
+        with self.fixture() as f, ExitStack() as stack:
+            before, candidate, flavor = '6.12.100-r0', '6.12.118-r0', 'linux-virt'
+            directory = f.root/'transaction'; directory.mkdir(); cache = directory/'cache'; cache.mkdir()
+            receipts = {'': module.cache_stat(cache, True)}; package = b'synthetic package; native signatures are not claimed'
+            shared = f.root/'kernel-planning-cache-3.22-linux-virt-x86_64'; calls = []
+            def command(args, **options):
+                calls.append(args)
+                if args[-1] == 'update':
+                    (shared/'APKINDEX.abc.tar.gz').write_bytes(mock_apkindex(mock_apkindex_record(size=len(package))))
+                    return b''
+                if 'policy' in args:
+                    return (flavor+' policy:\n  '+before+':\n    /lib/apk/db/installed\n  '+candidate+
+                            ':\n    https://dl-cdn.alpinelinux.org/alpine/v3.22/main\n').encode()
+                if '--simulate' in args: return ('Upgrading '+flavor+' ('+before+' -> '+candidate+')\n').encode()
+                if 'fetch' in args: (shared/(flavor+'-'+candidate+'.apk')).write_bytes(package); return b''
+                if 'verify' in args: return b''
+                self.fail('no installation or other command belongs to signed planning')
+            for key, replacement in [('ROOT', f.root), ('command', command), ('resources', lambda *args: None),
+                    ('trusted_program', lambda *args: {'path': '/sbin/apk'}),
+                    ('kernel_payload', lambda *args: self.fail('fresh planning must defer the discarded payload parse'))]:
+                stack.enter_context(patch.object(module, key, replacement))
+            self.assertEqual(module.signed_planning_cache(base_request(), directory, '3.22', flavor,
+                {flavor: before}, module.package_base(directory), verify_payload=False, receipts=receipts), candidate)
+            self.assertEqual(set(receipts) - {''}, {entry.name for entry in cache.iterdir()})
+            self.assertEqual(len(receipts), 4)
+            reads = len(f.reads); module.private_cache_permissions(cache, receipts=receipts)
+            self.assertEqual(len(f.reads), reads)
+            self.assertEqual(len([args for args in calls if 'verify' in args]), 1)
+            for entry in cache.iterdir(): self.assertEqual(module.file_proof(entry, private=True), receipts[entry.name][0])
+
+    @unittest.skipUnless(os.name == 'posix' and hasattr(os, 'getuid') and os.getuid() == 0,
+                         'requires isolated Linux root filesystem fixtures')
+    def test_native_fresh_copy_ctime_inode_mode_and_extra_file_refusals(self):
+        for mutation in ('content-restored-mtime', 'inode', 'mode', 'extra'):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory(prefix='kernel-fresh-native-', dir='/var/lib') as name:
+                root = Path(name); root.chmod(0o700); source = root/'linux-virt-6.12.118-r0.apk'
+                source.write_bytes(b'native file proof fixture; no APK signature claim'); source.chmod(0o600)
+                cache = root/'cache'; cache.mkdir(mode=0o700); destination = cache/source.name
+                copied = {'': module.cache_stat(cache, True)}
+                module.copy_checked(source, destination, module.file_proof(source, private=True), receipts=copied)
+                module.private_cache_permissions(cache, receipts=copied)
+                if mutation == 'content-restored-mtime':
+                    before = destination.stat(); body = destination.read_bytes(); destination.write_bytes(b'X'+body[1:])
+                    os.utime(destination, ns=(before.st_atime_ns, before.st_mtime_ns))
+                    self.assertNotEqual(before.st_ctime_ns, destination.stat().st_ctime_ns)
+                elif mutation == 'inode':
+                    replacement = root/'replacement'; replacement.write_bytes(destination.read_bytes()); replacement.chmod(0o600)
+                    os.replace(replacement, destination)
+                elif mutation == 'mode': destination.chmod(0o640)
+                else: (cache/'unknown').write_bytes(b'unregistered')
+                with self.assertRaises(ValueError): module.private_cache_permissions(cache, receipts=copied)
 
 
 class KernelAliasPlanTests(unittest.TestCase):

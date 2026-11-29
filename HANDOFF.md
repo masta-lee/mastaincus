@@ -2,7 +2,7 @@
 
 本文件保留当前可用结论、未完成项及下一步。原完整版本证据已逐字节保存至 [历史台账](docs/archive/handoffs/HANDOFF-through-2a0309c0.md)，不是删除历史或改写旧发行包。
 
-2026-11-29 21:35 接手核对：已读取原对话今天下午至中断的消息及三项子任务最后结果。原对话因传输错误中断，末条“继续”未产生后续执行。实际工作目录为 `C:/payincus`；E03 产品／测试仍为原冻结 `9e17814c…`／`18b13832…`。本次只读核对和更新交接，未启动新的恢复、内核或生产操作。接续入口见下表；已有通过结果及失败证据保留。
+本次接续已核原对话、owner要求及当前工作区，实际目录为 `C:/payincus`，HEAD为 `f84b6a70ac8e56607f483efe761a2b70d0b98acf`。该提交源码CI已30／30成功，完整预览17项必需任务成功、Release预期跳过；AMD64内核实启与两类回滚成功，ARM64请求过期仍待精修。B1原停止盘诊断已实际只读提取，完整两组件验证自然0但25.147590367秒未达到原25秒余量，3116尚未读取。E03完整Debian事务、整平台恢复、最终主控交付和正式发行继续未完成；已有通过结果及失败证据保留。
 
 ## 仓库与版本
 
@@ -11,9 +11,9 @@
 | 唯一维护仓库 | [masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，公开；main 与工作分支分批同步 |
 | 原正式版 | [v1.8.14](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.14)；原 tar、签名、校验及 tag 保持 |
 | 原配套 Agent | [v1.0.16](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.16) |
-| 最近已核源码 CI | d78f7e9b85d1a670fa25cf51f969ceac88036008 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46272731749) 已终态30／30成功；7fbb728c原30／30结果保留 |
-| 最近完整成功预览 | ac82a858 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46232006646) 17项必需任务通过，含双首装及原worker升级／回滚；Release预期跳过 |
-| 最近独立核过的测试包 | v1.8.14-test.ac82a85。各321源码、8个ELF、原签名及反控、权限／全部链接／完整归档通过；AMD64 SHA2e34b6f8…、ARM64 SHA5773822f…。completion SHA9d3e5c9e…，此前双包证据保留 |
+| 最近已核源码 CI | f84b6a70ac8e56607f483efe761a2b70d0b98acf 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46286810615) 已终态30／30成功；此前结果保留 |
+| 最近完整成功预览 | f84b6a70 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46286811745) 17项必需任务通过，含双首装及原worker升级／回滚；Release预期跳过，实际双包独立核验正在接续 |
+| 最近独立核过的测试包 | v1.8.14-test.f84b6a7。各321源码、8个ELF、原签名及反控、权限／全部链接／完整归档通过；AMD64 221419043B／SHA2156da9c…、ARM64 220471293B／SHAae1465ac…。completion SHAdfc9c6dc…，两次证据复核通过，原双包证据保留 |
 | 最新已保存产品修复 | 9ada5ecbbc7e4914abc8ed541f2beb31411d6c4b已推送E03客户端自动恢复；原27方法／完整B保护通过，预览46275802209必需17／17成功，源码CI46275731474因一处旧原生夹具缺包而28成功／1失败／Build跳过，正在修夹具，尚未放行完整Debian。d78诊断CI30／30、内核双失败；最近已独审双包仍为ac82，未新发行／部署 |
 | 已保存 CI 修复 | 47accbab：原 v1.8.14 两个固定资产下载最多 3 次、每次独立临时目录；原 SHA 保持。真实 Bash 故障控制、同提交 CI／完整预览通过；线上该轮首次下载成功，不冒称发生过真实重试 |
 | 当前安装精修 | 31b10f94已推送main和工作分支。installer 3cc6304b…、guard 221a4506…；完整包认证后续接、原配置／证书保持、真实身份残留写前拒绝及失败传播。Windows完整守卫自然0（877.934秒），同提交Linux双架构各69续接／25文件操作／7升级控制通过且无跳过；未正式发布或生产部署 |
@@ -40,6 +40,20 @@
 资金链前一批的源码、真实 PG 篡改/回调/余额/购买/续费和加密备份往返证据见[资金报告](docs/financial-audit-2026-11-22.md)。未备份的较新交易不能凭空还原，主机/应用密钥整体失陷的信任边界见[安全事件](docs/security-incident-2026-11-24.md)。
 
 ## 本轮实机进展
+
+E04新建缓存副本精修已冻结：模板131065B／SHAd01d0a67d0532119a60431f3f5576c81637456c9095eeaceb34e712bb6363899，测试325013B／SHA9c38aec13eeb4f7bbe1278788dc3937889ab1fde58d4d5faf8ccaf84368f0318。仅copy_checked／private_cache_permissions／signed_planning_cache／source_transaction四函数和cache_stat辅助；115其他产品函数及原常量AST保持，默认copy移除新增receipts支路后的AST与f84完全相同，原两处copied局部proof与新参数分离。fresh副本完整最终proof、NOFOLLOW FD的九项身份、当前目录身份和精确文件集均须一致；默认复制／权限收紧／已验证prefix续接／reactivation仍完整校验，不复用旧缓存。196方法自然0：100执行通过／96Linux专用跳过，17个新增方法中的16便携通过；1672／2104和128KiB保持，三条易再犯安全原因注释保留。Root server type-check、安全修复、平台备份及中断守卫均自然0；新Linux/root fresh和ARM59秒实启／回滚仍待同提交CI，尚未生产部署或正式发行。
+
+f84完整双包独审已自然0：AMD64 221419043B／SHA2156da9c462cd5aefe51e9038a46275da2c339ca9af85ac0349e89b68ea0b604，ARM64 220471293B／SHAae1465aca97bd75cf60a0051682ec13e04b231cb917027566d944f3a7c0cefda；各321份固定Git源码、8个ELF、原签名和反控、root权限／全部链接／ZIP CRC／完整gzip及tar尾块通过。每架构仅一次RAM下载、自然0／stderr0，缓冲区关闭，归档落盘0。completion SHA dfc9c6dcc467831ec1821ad68c2bee9e45d020e4c8a5c556a3dd8e3fc73380b6，index SHA7743f7c484a789c72d29edb9cbb3a0eef8bf3e0f166c01fef5af77dd40e563d6，两次证据独立复核自然0。已唯一显式启动[完整Debian事务46295517865](https://github.com/masta-lee/mastaincus/actions/runs/46295517865)，candidate_run46286811745／commitf84，不采用旧默认值；八阶段和实际关机仍待终态。
+
+B1 R23 scope4d2ecc07883d4e879e3acdefecb926ca已由Root独审精确diff和26份实际来源SHA；原生stop guard自然0／5.659699秒，453小回执与210来源保持，仅metadata、无原盘重复hash或3116读取。唯一root-loader实际在prefix失败：原existing-operator-probe先要求输出位于本scope的atomic目录，本次合并前缀却使用prefix输出目录，故B1_EXISTING_OPERATOR_OUTPUT_INVALID在身份／密码读取前拒绝；不是原身份或密码已坏的证据。stderr1102B／SHA89a8f4f85b29bcea77c6d05f4988204e3fe2d0b7c59c9ccd6a7ab6aaf7aa0efa，原失败保留。actor自然0、无forced、正常guest关机／logDrain空均确认；未到verifier、隔离或3116。继续只读提取已完成runtime前缀和准确命令回执、修正原输出合同后续接，不放宽25／30／180或重放成功变更。
+
+完整Debian46295517865实际失败，job141448492645完整日志51585B／SHA7ad9ecc383d499878ef32db606a186be5b4f28d6da0d57cebbb26a80b23b4e65已一次私有保存，stderr0。install／candidate／installed／reboot四阶段通过；database原PG已由ACTIVATING到ACTIVE，原journal／dump／资金／配置／native／client-baseline／kill／client-rename均有前后回执，recover在prepare_runtime_boot_recovery:2535由runtime_boot_drain_confirmed拒绝，调用源4313。实际MainPID／ActiveState／Result及stop_issued等字段未输出，不能猜非成功Result或放宽drain；继续原准确失败帧的有界诊断。client／recovery／complete未到，失败host finally的terminate不能当guest正常poweroff。原未确认stop必须拒绝且零PG／backend launch守卫保持。
+
+本次接续已核f84源码CI46286810615的完整SHA及30个job全部成功，完整预览46286811745的17项必需job成功、Release预期跳过。Lint job141421202093完整日志185498B／SHAeae32a9da7de3d2f61caba57aa32691b1ad17c13b9c17cb3e63d0a5575c6e97a已单次私有保存：root完整inventory278方法13.333秒、OK／零skip；非root同278方法5.963秒、63个明确skip。原CI四故障方法随同提交Linux/root完整执行通过，产品9e／测试c5e保持；不再单独重跑该已过方法。完整Debian事务仍待实际候选包独审及显式同来源接续。
+
+f84内核实机46286815739：AMD job141421221238完整成功，日志68835B／SHA44f836cfe4e87fc1a11e851f581666fff5c681efe9445d81aa607e86c24e4d17；ARM job141421221136失败，日志61060B／SHA43d31f0e79cbc0c41f8e5cc25959ddc789f0c7346210cdb67e63175608a4ff4a。原helper已returned但后续副本核验前请求过期，正在精修新建副本的重复权限校验耗时；原59秒、8／10秒、128KiB、完整验签及1672／2104诊断锚保持，AMD成功不代替ARM或生产许可。
+
+B1 scope e6c407055b014e9694d65b550b6befb6停止盘只读提取自然0，reader74757ec6…／51项纯控制；原正常停止盘身份及前后facts保持，物理读取7473032B，未开VM／重hash原盘／读取3116。原两组件完整验证自然0、elapsed25.147590367秒，未达到25秒余量，30／180秒原限不变。child user17.096520／system5.550052秒、caller user0.834247／system0.542352秒，inblock580040；summary SHA c057faee1883100f34a12eac0060efa4dc7d5c1fe7bb1fa30d5e0cbeb8e24e1d私有保存。R21与R22 observer相同，不能把本次回归认定为新增线程；继续准备仅取消高频proc采样的单因素隔离续接，保留原命令与before／after资源证据、R22受审tracking hook和全部恢复保护，不以该诊断称完整恢复已完成。
 
 2026-11-30本批最终源码已冻结：E04仅三个函数最小变化，a5a模板131022B／041a测试；原116其它产品函数AST、1672／2104字面诊断锚、原8／10／59秒及128KiB保持。仅depmod子进程umask022修0644生成；独立planning默认仍完整解析，事务调用固定False且严格bool，只去掉最终副本再次完整验证前被丢弃的第一次payload解析，不复用未知staged。68专项自然0／零skip；Root完整179计划84通过／95Linux专用跳过，type-check和安全守卫自然0。Linux真实depmod权限及两架构59秒实启／回滚仍需新同来源CI和实机。
 
