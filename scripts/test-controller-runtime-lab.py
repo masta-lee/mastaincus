@@ -1092,5 +1092,22 @@ class NativeQueryDiagnosticsTests(unittest.TestCase):
         self.assertGreater(diagnostic['stdoutBytes'] + diagnostic['stderrBytes'], 2 * 1024 * 1024)
 
 
+
+# Reuse the registered lab suite for the source-bound automatic entry controls.
+automatic_controls_spec = importlib.util.spec_from_file_location(
+    'e03_automatic_controls', Path(__file__).with_name('test-automatic-worker-controls.py'))
+automatic_controls = importlib.util.module_from_spec(automatic_controls_spec)
+automatic_controls_spec.loader.exec_module(automatic_controls)
+SourceBindingTests = automatic_controls.SourceBindingTests
+ScopeControls = automatic_controls.ScopeControls
+EntryAndObservationControls = automatic_controls.EntryAndObservationControls
+
+
+cleanup_controls_spec = importlib.util.spec_from_file_location(
+    'e03_cleanup_controls', Path(__file__).with_name('test-cleanup-controls.py'))
+cleanup_controls = importlib.util.module_from_spec(cleanup_controls_spec)
+cleanup_controls_spec.loader.exec_module(cleanup_controls)
+CleanupTests = cleanup_controls.CleanupTests
+
 if __name__ == '__main__':
     unittest.main()

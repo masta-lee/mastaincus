@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import signal
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -1721,6 +1722,211 @@ class KernelPlanTests(unittest.TestCase):
                             module.kernel_payload(path, 'linux-virt', '6.12.118-r0')
 
 
+class KernelApkProofTraceTests(unittest.TestCase):
+    def namespace(self, original=None):
+        text=Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
+        body=text.split("<<'PY'\n",1)[1].rsplit('\nPY',1)[0]; tree=ast.parse(body)
+        names={'diagnose_apk_file_proof','emit_apk_proof_trace'}
+        constants={'APK_PROOF_CALLERS','APK_PROOF_METRICS','APK_PROOF_UNAVAILABLE','APK_PROOF_DROPPED'}
+        selected=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name in names or
+                  isinstance(node,ast.Assign) and any(isinstance(target,ast.Name) and target.id in constants for target in node.targets)]
+        ticks={'wall':0,'cpu':0}
+        def wall(): ticks['wall']+=9000000; return ticks['wall']
+        def cpu(): ticks['cpu']+=4000000; return ticks['cpu']
+        ns={'module':module,'Path':Path,'sys':sys,'re':re,'json':json,
+            'time':types.SimpleNamespace(monotonic_ns=wall,process_time_ns=cpu),
+            'original_file_proof':original or (lambda *args,**kwargs:{'size':42,'secret':'DO_NOT_EMIT'})}
+        exec(compile(ast.Module(body=selected,type_ignores=[]),'apk-proof-diagnostics','exec'),ns)
+        return ns
+
+    def caller(self,ns,name='copy_checked',line=1,path=None):
+        context={'file_proof':ns['diagnose_apk_file_proof'],'path':path or module.ROOT/'kernel-planning-cache-3.24-linux-virt-x86_64'/'linux-virt-6.18.65-r0.apk'}
+        exec(compile('\n'*(line-1)+'def '+name+'():\n    return file_proof(path,private=True)\n',module.__file__,'exec'),context)
+        return context[name]
+
+    def emitted(self,ns):
+        stream=io.StringIO()
+        with contextlib.redirect_stderr(stream): ns['emit_apk_proof_trace']()
+        raw=stream.getvalue(); self.assertLessEqual(len(raw.encode()),8192)
+        self.assertTrue(raw.startswith('E04_NATIVE_APK_PROOF_TRACE '))
+        self.assertNotIn('DO_NOT_EMIT',raw); self.assertNotIn(str(module.ROOT),raw)
+        return json.loads(raw.split(' ',1)[1])
+
+    def test_same_caller_aggregates_only_sizes_and_clocks_without_changing_return_object(self):
+        result={'size':42,'secret':'DO_NOT_EMIT'}; forwarded=[]
+        def original(*args,**kwargs): forwarded.append((args,kwargs)); return result
+        ns=self.namespace(original); call=self.caller(ns)
+        self.assertIs(call(),result); self.assertIs(call(),result)
+        row,=self.emitted(ns)['apkProofs']
+        self.assertEqual(row,{'callerFunction':'copy_checked','callerLine':2,'successCalls':2,'errorCalls':0,
+                              'returnedBytes':84,'elapsedMs':18,'selfCpuMs':8})
+        self.assertEqual(len(forwarded),2); self.assertEqual(forwarded[0][1],{'private':True})
+
+    def test_original_exception_identity_is_preserved_and_partial_size_is_not_invented(self):
+        error=ValueError('DO_NOT_EMIT')
+        def original(*args,**kwargs): raise error
+        ns=self.namespace(original)
+        with self.assertRaises(ValueError) as caught: self.caller(ns)()
+        self.assertIs(caught.exception,error); row,=self.emitted(ns)['apkProofs']
+        self.assertEqual((row['successCalls'],row['errorCalls'],row['returnedBytes']),(0,1,0))
+
+    def test_unknown_caller_outside_root_or_traversal_is_not_recorded(self):
+        for name,path in [('unknown',None),('copy_checked',Path('/outside/linux-virt-6.18.65-r0.apk')),
+                          ('copy_checked',module.ROOT/'..'/'linux-virt-6.18.65-r0.apk'),('copy_checked',module.ROOT/'plain-file')]:
+            with self.subTest(name=name,path=path):
+                ns=self.namespace(); self.assertEqual(self.caller(ns,name,path=path)()['size'],42)
+                self.assertEqual(self.emitted(ns)['apkProofs'],[])
+
+    def test_sampler_or_output_failure_does_not_replace_original_return_or_exception(self):
+        for failure in (OSError('DO_NOT_EMIT'),SystemExit(91)):
+            for original_error in (None,ValueError('DO_NOT_EMIT')):
+                with self.subTest(failure=type(failure).__name__,error=bool(original_error)):
+                    result={'size':42}
+                    def original(*args,**kwargs):
+                        if original_error: raise original_error
+                        return result
+                    ns=self.namespace(original)
+                    def clock(): raise failure
+                    ns['time'].monotonic_ns=clock
+                    if original_error:
+                        with self.assertRaises(ValueError) as caught: self.caller(ns)()
+                        self.assertIs(caught.exception,original_error)
+                    else: self.assertIs(self.caller(ns)(),result)
+                    self.assertTrue(self.emitted(ns)['metricsUnavailable'])
+                    ns['json']=types.SimpleNamespace(dumps=lambda *args,**kwargs:clock())
+                    ns['emit_apk_proof_trace']()
+
+    def test_diagnostic_group_cap_preserves_calls_and_marks_missing_groups(self):
+        ns=self.namespace()
+        for line in range(1,41): self.assertEqual(self.caller(ns,line=line)()['size'],42)
+        record=self.emitted(ns); self.assertEqual(len(record['apkProofs']),32); self.assertTrue(record['metricsDropped'])
+
+    def test_public_proof_summary_rejects_paths_bad_types_unknown_callers_duplicates_and_excess(self):
+        path=Path(__file__).with_name('host-kernel-lab.py'); spec=importlib.util.spec_from_file_location('apk_proof_summary_lab',path)
+        lab=importlib.util.module_from_spec(spec);spec.loader.exec_module(lab)
+        ns=self.namespace(); self.caller(ns)(); good=self.emitted(ns)
+        self.assertEqual(lab.native_diagnostic_summary(good),good)
+        row=good['apkProofs'][0]
+        cases=[{**good,'path':'DO_NOT_EMIT'},{**good,'metricsUnavailable':1},{**good,'apkProofs':[row,row]},
+               {**good,'apkProofs':[row]*33}]
+        for changed in ({'path':'DO_NOT_EMIT'},{'callerFunction':'unknown'},{'callerFunction':[]},{'callerLine':True},
+                        {'successCalls':8193},{'returnedBytes':2**43+1},{'elapsedMs':900001},{'errorCalls':-1},
+                        {'successCalls':0,'errorCalls':1,'returnedBytes':42}):
+            cases.append({**good,'apkProofs':[{**row,**changed}]})
+        for record in cases:
+            with self.subTest(keys=set(record)): self.assertIsNone(lab.native_diagnostic_summary(record))
+
+    def test_proof_trace_is_emitted_from_original_finally_and_uses_existing_summary_cap(self):
+        text=Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
+        self.assertRegex(text,r'finally:\n    emit_apk_proof_trace\(\)\n    os.close\(fd\)')
+        path=Path(__file__).with_name('host-kernel-lab.py'); spec=importlib.util.spec_from_file_location('apk_proof_cap_lab',path)
+        lab=importlib.util.module_from_spec(spec);spec.loader.exec_module(lab)
+        ns=self.namespace(); self.caller(ns)(); record=self.emitted(ns)
+        with tempfile.TemporaryDirectory(prefix='apk-proof-traces-') as name:
+            output=Path(name)/'private.log'; output.write_text(('E04_NATIVE_APK_PROOF_TRACE '+json.dumps(record)+'\n')*13)
+            self.assertEqual(len(lab.native_diagnostic_summaries(output)),12)
+
+    def test_raw_proof_trace_boundary_rejects_oversized_padding_and_keeps_later_valid_record(self):
+        path=Path(__file__).with_name('host-kernel-lab.py'); spec=importlib.util.spec_from_file_location('apk_proof_raw_limit_lab',path)
+        lab=importlib.util.module_from_spec(spec);spec.loader.exec_module(lab)
+        ns=self.namespace(); self.caller(ns)(); record=self.emitted(ns)
+        raw=('E04_NATIVE_APK_PROOF_TRACE '+json.dumps(record,separators=(',',':'))).encode()
+        with tempfile.TemporaryDirectory(prefix='apk-proof-raw-limit-') as name:
+            output=Path(name)/'private.log'
+            output.write_bytes(raw+b' '*(8192-len(raw)-1)+b'\n')
+            self.assertEqual(lab.native_diagnostic_summaries(output),[record])
+            output.write_bytes(raw+b' '*(8193-len(raw)-1)+b'\n'+raw+b'\n')
+            self.assertEqual(lab.native_diagnostic_summaries(output),[record])
+
+
+class KernelLabPortProbeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path=Path(__file__).with_name('host-kernel-lab.py')
+        spec=importlib.util.spec_from_file_location('kernel_port_probe_lab',path)
+        cls.lab=importlib.util.module_from_spec(spec);spec.loader.exec_module(cls.lab)
+        tree=ast.parse(path.read_bytes()); lab_class=next(node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='Lab')
+        function=copy.deepcopy(next(node for node in lab_class.body if isinstance(node,ast.FunctionDef) and node.name=='start'))
+        index=next(i for i,node in enumerate(function.body) if isinstance(node,ast.AugAssign)
+                   and isinstance(node.target,ast.Attribute) and node.target.attr=='boots')
+        function.body=function.body[:index]
+        # Execute the exact driver's qualification/probe prefix, ending before
+        # the original boot increment. VM/KVM/SSH code is never included.
+        if len(function.body)!=2 or not isinstance(function.body[1],ast.With): raise AssertionError('unexpected port probe prefix')
+        namespace={'require':cls.lab.require,'socket':socket}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[function],type_ignores=[])),str(path),'exec'),namespace)
+        cls.probe=staticmethod(namespace['start'])
+
+    def test_probe_uses_qemu_reuseaddr_and_same_fixed_loopback_port_before_boot_increment(self):
+        calls=[]
+        class FakeSocket:
+            def __enter__(self): return self
+            def __exit__(self,*args): calls.append('closed')
+            def setsockopt(self,*args): calls.append(('option',args))
+            def bind(self,address): calls.append(('bind',address))
+        state=types.SimpleNamespace(proc=None,port=54321,boots=17)
+        with patch.object(socket,'socket',return_value=FakeSocket()): self.assertIsNone(self.probe(state))
+        self.assertEqual(calls,[('option',(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)),('bind',('127.0.0.1',54321)),'closed'])
+        self.assertEqual(state.boots,17)
+
+    def test_previous_owned_process_still_refuses_before_any_probe(self):
+        state=types.SimpleNamespace(proc=object(),port=54321,boots=17)
+        with patch.object(socket,'socket',side_effect=AssertionError('active owned VM cannot probe')) as factory, \
+                self.assertRaisesRegex(ValueError,'^Previous VM still owned$'):
+            self.probe(state)
+        factory.assert_not_called(); self.assertEqual(state.boots,17)
+
+    def test_unknown_os_error_propagates_original_object_and_does_not_advance_boot(self):
+        error=OSError(errno.EACCES,'synthetic error; do not replace')
+        class FakeSocket:
+            def __enter__(self): return self
+            def __exit__(self,*args): pass
+            def setsockopt(self,*args): pass
+            def bind(self,address): raise error
+        state=types.SimpleNamespace(proc=None,port=54321,boots=17)
+        with patch.object(socket,'socket',return_value=FakeSocket()), self.assertRaises(OSError) as caught:
+            self.probe(state)
+        self.assertIs(caught.exception,error); self.assertEqual(state.boots,17)
+
+    @unittest.skipUnless(sys.platform=='linux','requires actual Linux TIME_WAIT semantics, no root/VM')
+    def test_actual_linux_owned_timewait_refuses_original_probe_then_accepts_qemu_reuseaddr(self):
+        with ExitStack() as stack:
+            listener=socket.socket(); stack.callback(listener.close)
+            listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); listener.bind(('127.0.0.1',0)); listener.listen(1); listener.settimeout(2)
+            address=listener.getsockname(); client=socket.socket(); stack.callback(client.close); client.settimeout(2); client.connect(address)
+            accepted,_=listener.accept(); stack.callback(accepted.close); accepted.settimeout(2)
+            accepted.shutdown(socket.SHUT_WR); self.assertEqual(client.recv(1),b'')
+            client.close(); self.assertEqual(accepted.recv(1),b''); accepted.close(); listener.close()
+            needle='0100007F:'+format(address[1],'04X'); deadline=time.monotonic()+2; observed=False
+            while time.monotonic()<deadline:
+                rows=Path('/proc/net/tcp').read_text().splitlines()[1:]
+                if any(len(row.split())>3 and row.split()[1]==needle and row.split()[3]=='06' for row in rows):
+                    observed=True; break
+                time.sleep(.005)
+            self.assertTrue(observed,'owned loopback TIME_WAIT must be actually observed')
+            with socket.socket() as original, self.assertRaises(OSError) as caught: original.bind(address)
+            self.assertEqual(caught.exception.errno,errno.EADDRINUSE)
+            state=types.SimpleNamespace(proc=None,port=address[1],boots=17)
+            self.assertIsNone(self.probe(state)); self.assertEqual(state.boots,17)
+
+    @unittest.skipUnless(sys.platform=='linux','requires actual Linux LISTEN refusal, no root/VM')
+    def test_actual_linux_live_listener_refuses_with_or_without_reuseaddr(self):
+        for reuse in (0,1):
+            with self.subTest(reuse=reuse), socket.socket() as listener:
+                listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,reuse)
+                listener.bind(('127.0.0.1',0)); listener.listen(1)
+                state=types.SimpleNamespace(proc=None,port=listener.getsockname()[1],boots=17)
+                with self.assertRaises(OSError) as caught: self.probe(state)
+                self.assertEqual(caught.exception.errno,errno.EADDRINUSE); self.assertEqual(state.boots,17)
+
+    @unittest.skipUnless(sys.platform=='linux','requires actual Linux ordinary bound conflict, no root/VM')
+    def test_actual_linux_plain_active_bound_socket_still_refuses(self):
+        with socket.socket() as bound:
+            bound.bind(('127.0.0.1',0)); state=types.SimpleNamespace(proc=None,port=bound.getsockname()[1],boots=17)
+            with self.assertRaises(OSError) as caught: self.probe(state)
+            self.assertEqual(caught.exception.errno,errno.EADDRINUSE); self.assertEqual(state.boots,17)
+
+
 class KernelStreamAndClockTests(unittest.TestCase):
     """Actual gzip/tar parsing and pure clock controls; no native signature claim."""
     STREAM_BUFFER_BYTES=10*1024
@@ -1886,6 +2092,27 @@ class KernelFreshCacheProofTests(unittest.TestCase):
             root = Path(name).resolve(); shared = root/'shared'; cache = root/'cache'
             shared.mkdir(); cache.mkdir(); reads = []; modes = {}; mutations = {}
             real_fstat = os.fstat
+            if os.name == 'nt':
+                import ctypes
+                from ctypes import wintypes
+                import msvcrt
+                real_open = os.open
+                win = ctypes.WinDLL('kernel32', use_last_error=True)
+                win.CreateFileW.argtypes = [wintypes.LPCWSTR,wintypes.DWORD,wintypes.DWORD,wintypes.LPVOID,
+                                           wintypes.DWORD,wintypes.DWORD,wintypes.HANDLE]
+                win.CreateFileW.restype = wintypes.HANDLE
+                win.CloseHandle.argtypes = [wintypes.HANDLE]
+                win.CloseHandle.restype = wintypes.BOOL
+                def open_posix_rename_model(path, flags, *args, **kwargs):
+                    if Path(path).name.startswith('.kernel-copy-') and flags == (os.O_RDONLY | getattr(os,'O_NOFOLLOW',0)):
+                        # Windows normally forbids rename of an open CRT fd.
+                        # Share-delete models the POSIX held-fd operation here.
+                        handle = win.CreateFileW(str(path),0x80000000,0x7,None,3,0x00200000,None)
+                        if handle == ctypes.c_void_p(-1).value: raise ctypes.WinError(ctypes.get_last_error())
+                        try: return msvcrt.open_osfhandle(handle,os.O_RDONLY)
+                        except BaseException: win.CloseHandle(handle); raise
+                    return real_open(path,flags,*args,**kwargs)
+                stack.enter_context(patch.object(module.os,'open',side_effect=open_posix_rename_model))
             def info(actual):
                 values = {field: getattr(actual, field) for field in ('st_dev', 'st_ino', 'st_mode', 'st_uid', 'st_gid',
                     'st_nlink', 'st_size', 'st_mtime_ns', 'st_ctime_ns')}
@@ -1927,7 +2154,8 @@ class KernelFreshCacheProofTests(unittest.TestCase):
             for leaf in ('APKINDEX.abc.tar.gz', 'linux-virt-6.12.118-r0.apk', 'linux-virt-6.12.118-r0.d09fb3a0.apk'):
                 source, destination, wanted = f.put(leaf)
                 self.assertEqual(f.reads.count(source), 3, 'caller proof plus original checked-copy before/after source')
-                self.assertIn(destination, f.reads, 'fresh receipt binds a complete final destination readback')
+                self.assertNotIn(destination, f.reads, 'fresh receipt reuses the fully read temporary inode')
+                self.assertIn(destination.parent/('.kernel-copy-'+leaf), f.reads)
                 self.assertEqual(f.copied[leaf][0], wanted)
                 self.assertEqual(f.copied[leaf][1], module.cache_stat(destination))
             before = (len(f.reads), f.chmod.call_count, f.sync.call_count, f.directory_sync.call_count)
@@ -1941,6 +2169,84 @@ class KernelFreshCacheProofTests(unittest.TestCase):
             module.private_cache_permissions(f.cache)
             self.assertEqual(f.reads.count(destination) - before, 2)
             self.assertEqual((f.chmod.call_count-chmod, f.sync.call_count-sync, f.directory_sync.call_count-directory_sync), (1, 1, 1))
+
+    def test_fresh_full_temporary_read_has_an_already_held_matching_fd(self):
+        with self.fixture() as f:
+            original=module.file_proof; observed=[]
+            def proof(path,*args,**kwargs):
+                if Path(path).name.startswith('.kernel-copy-'):
+                    frame=sys._getframe(1)
+                    while frame and frame.f_code.co_name!='copy_checked': frame=frame.f_back
+                    self.assertIsNotNone(frame); fd=frame.f_locals['receipt_fd']
+                    self.assertIsInstance(fd,int)
+                    self.assertEqual(module.module_alias_identity(os.fstat(fd)),module.cache_stat(path))
+                    observed.append(True)
+                return original(path,*args,**kwargs)
+            with patch.object(module,'file_proof',side_effect=proof): f.put()
+            self.assertEqual(observed,[True])
+
+    def test_fresh_temporary_path_substitution_refuses_before_rename(self):
+        with self.fixture() as f:
+            original=module.cache_stat; renames=[]
+            def replaced(path,directory=False):
+                result=original(path,directory)
+                if Path(path).name.startswith('.kernel-copy-'): return tuple([result[0],result[1]+1,*result[2:]])
+                return result
+            with patch.object(module,'cache_stat',side_effect=replaced), patch.object(module.os,'replace',side_effect=lambda *args:renames.append(args)), \
+                    self.assertRaisesRegex(ValueError,'^HARDENING_KERNEL_CACHE_CHANGED$'):
+                f.put()
+            self.assertEqual(renames,[])
+
+    def test_fresh_fd_close_failure_keeps_original_exception_and_closes_once(self):
+        with self.fixture() as f:
+            original=ValueError('HARDENING_KERNEL_SOURCE_CHANGED'); close_error=OSError(errno.EIO,'close fixture')
+            real_proof=module.file_proof; real_close=os.close; closed=[]
+            def proof(path,*args,**kwargs):
+                if Path(path).name.startswith('.kernel-copy-'): raise original
+                return real_proof(path,*args,**kwargs)
+            def close(fd): real_close(fd); closed.append(fd); raise close_error
+            with patch.object(module,'file_proof',side_effect=proof), patch.object(module.os,'close',side_effect=close), \
+                    self.assertRaises(ValueError) as caught: f.put()
+            self.assertIs(caught.exception,original); self.assertEqual(len(closed),1)
+            with self.assertRaises(OSError) as invalid: os.fstat(closed[0])
+            self.assertEqual(invalid.exception.errno,errno.EBADF)
+
+    def test_successful_fresh_copy_does_not_hide_its_fd_close_error(self):
+        with self.fixture() as f:
+            error=OSError(errno.EIO,'close fixture'); real_close=os.close; closed=[]
+            def close(fd): real_close(fd); closed.append(fd); raise error
+            with patch.object(module.os,'close',side_effect=close), self.assertRaises(OSError) as caught: f.put()
+            self.assertIs(caught.exception,error); self.assertEqual(len(closed),1)
+            with self.assertRaises(OSError): os.fstat(closed[0])
+
+    def test_owned_rename_ctime_change_is_allowed_but_other_eight_identity_changes_refuse(self):
+        for changed in range(9):
+            with self.subTest(field=changed), self.fixture() as f:
+                original_replace=os.replace; original_identity=module.module_alias_identity; moved=[]
+                def replace(source,destination):
+                    original_replace(source,destination); moved.append(Path(destination).stat().st_ino)
+                def identity(info):
+                    result=original_identity(info)
+                    if moved and info.st_ino==moved[0]:
+                        values=list(result); values[changed]+=1; return tuple(values)
+                    return result
+                with patch.object(module.os,'replace',side_effect=replace), patch.object(module,'module_alias_identity',side_effect=identity):
+                    if changed==8: f.put(); module.private_cache_permissions(f.cache,receipts=f.copied)
+                    else:
+                        with self.assertRaisesRegex(ValueError,'^HARDENING_KERNEL_CACHE_CHANGED$'): f.put()
+
+    def test_rename_gap_content_fault_is_not_frozen_by_fd_and_final_full_manifest_detects_it(self):
+        with self.fixture() as f:
+            f.put('APKINDEX.abc.tar.gz'); original_replace=os.replace
+            def corrupt_before_rename(source,destination):
+                if Path(destination).name=='linux-virt-6.12.118-r0.apk':
+                    info=Path(source).stat(); body=Path(source).read_bytes(); Path(source).write_bytes(b'X'+body[1:])
+                    os.utime(source,ns=(info.st_atime_ns,info.st_mtime_ns))
+                original_replace(source,destination)
+            with patch.object(module.os,'replace',side_effect=corrupt_before_rename): f.put()
+            module.private_cache_permissions(f.cache,receipts=f.copied)
+            expected={name:row[0] for name,row in f.copied.items() if name}
+            self.assertNotEqual(module.cache_manifest(f.cache),expected)
 
     def test_default_copy_returns_none_and_preserves_verified_prefix_and_unknown_prefix_contracts(self):
         for prefix in (None, b'original ', b'unknown'):

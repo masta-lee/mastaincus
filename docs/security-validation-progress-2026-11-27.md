@@ -1,5 +1,9 @@
 # 2026-11-27 安全验收当前进度
 
+新冻结批次：E04模板739498eb…／131067B，完整228守卫128执行通过／100Linux专用skip，最终全SHA／FD反控／两simulate／128KiB与诊断锚保持。E03原native fixture6函数与lab9类69方法AST保持，17新增纯控制已过，集成lab86自然0／5平台skip；生产Gate仍False，后续完整预览实际首装中核原service／自然timer。Root类型、安全／备份／中断守卫及235项清单通过。此批源码保存与新实机终态分开记录；原失败保留。
+
+当前已保存HEAD为f9a9ea0d5a9e0d1e3a95f5898cebea538a207f21，同提交CI46310575442已30／30、预览46310675669已17必需成功／Release预期跳过。内核46310621412中AMD候选启动成功，后续回滚前port.bind errno98；ARM副本verify成功后首次simulate前原59秒请求过期，当前四源最小精修仍在验证。Debian46307797935完整八阶段成功保持，下一格为原service／自然timer自动激活及ARM系统事务。B1 R24停锚保持，真实ACK／DROP对照准备中，3116未读取。整体S11／E03／E04、最终主控交付与正式发行继续未完成；下方为此前检查点。
+
 最新：45a源码CI46304599500已30／30成功，显式f84候选Debian46307797935八阶段及正常QEMU退出全部成功，root lab69零skip，原单PG恢复与资金／配置／身份合同保持；只证明一次性Debian13事务，timer放行、原3116／OSS／生产仍待。B1 R24 prefix和原完整verifier实测23.320432491秒通过25秒余量，isolate原tcpi_unacked判据拒绝，不能单凭0推断远端收到数据；隔离未通过、3116未读，正常actor／guest收口。E04本批1cf模板／96c测试／b9cf guest，208方法111通过／97平台skip及Root类型／安全／备份守卫通过；保原10KiB、最终完整SHA和两simulate，先严格时钟等待再verify。新双架构59秒实启及恢复继续接续，整体三项未闭环统计保持。
 
 245e源码CI46300226560已30／30成功，具名预览46300416069必需17成功，kernel46300333623双失败：fresh副本及native verify真实通过后，AMD候选boot时钟就绪拒绝、ARM完整解析后首次simulate请求过期。按精确后续首因修测试等待顺序和流解析效率，不放宽原59秒或完整校验。E03新增只读原失败帧诊断13方法零skip、完整69方法64通过／5平台skip，Root SHA／原测试AST复核通过；产品9e、原停止门禁和零launch保护保持，实际Debian状态仍待同来源接续。B1原prefix输出合同已确认，部分捕获证明runtime前缀已完成；读不存在的失败命令process回执导致读取器拒绝，旧失败保持，R24只修canonical atomic artifact输出并继承原成功，完整恢复继续未完成。

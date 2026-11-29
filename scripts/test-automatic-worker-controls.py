@@ -1,0 +1,217 @@
+"""Portable controls for the test-only native entry; no services or DB access."""
+import ast
+import builtins
+import copy
+import dis
+import importlib.util
+import json
+from pathlib import Path
+from types import SimpleNamespace, CodeType
+import sys
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location('e03_worker_controls_subject',
+    Path(__file__).with_name('test-runtime-automatic-worker.py'))
+worker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(worker)
+
+
+class SourceBindingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = Path(__file__).with_name('system-security-inventory.py')
+        if not cls.source.is_file():
+            cls.source = Path(__file__).resolve().parents[2] / 'scripts/system-security-inventory.py'
+        cls.actual_raw = cls.source.read_bytes()
+        _, gate = worker.source_tree(cls.actual_raw)
+        cls.raw = (cls.actual_raw.replace((worker.FLAG + '=True').encode(), (worker.FLAG + '=False').encode(), 1)
+                   if gate else cls.actual_raw)
+
+    def test_closed_source_only_changes_the_compiled_boolean_and_preserves_all_functions(self):
+        code, gate, _ = worker.derive_code(self.raw)
+        self.assertIs(gate, False)
+        instructions = list(dis.get_instructions(code))
+        stores = [i for i, instruction in enumerate(instructions)
+                  if instruction.opname == 'STORE_NAME' and instruction.argval == worker.FLAG]
+        self.assertEqual(len(stores), 1)
+        self.assertIs(instructions[stores[0] - 1].argval, True)
+        before = compile(self.raw, str(worker.SOURCE), 'exec')
+        functions = lambda c: {value.co_name: value for value in c.co_consts if type(value) is CodeType}
+        self.assertEqual(functions(before), functions(code))
+        self.assertEqual(self.source.read_bytes(), self.actual_raw)
+
+    def test_final_enabled_source_is_accepted_without_a_test_boolean_override(self):
+        true_raw = self.raw.replace((worker.FLAG + '=False').encode(), (worker.FLAG + '=True').encode(), 1)
+        code, gate, _ = worker.derive_code(true_raw)
+        self.assertIs(gate, True)
+        self.assertEqual(code, compile(true_raw, str(worker.SOURCE), 'exec'))
+
+    def test_any_nonconstant_source_change_or_nonboolean_constant_is_refused(self):
+        variants = [self.raw + b'\n', self.raw[:-1], bytes([self.raw[0] ^ 1]) + self.raw[1:],
+            self.raw.replace((worker.FLAG + '=False').encode(), (worker.FLAG + '=1').encode(), 1),
+            self.raw.replace((worker.FLAG + '=False').encode(), (worker.FLAG + '=None').encode(), 1),
+            self.raw + (worker.FLAG + '=False\n').encode(), 'PRIVATE_SOURCE', None]
+        for i, value in enumerate(variants):
+            with self.subTest(case=i), self.assertRaisesRegex(ValueError, '^E03_AUTOMATIC_SOURCE_UNREVIEWED$'):
+                worker.derive_code(value)
+
+
+class ScopeControls(unittest.TestCase):
+    def scope(self):
+        return {'version': 1, 'fixtureRoot': '/tmp/incudal-runtime-library-native-abcdefgh',
+            'bootId': '22222222-2222-4222-8222-222222222222', 'machineSha256': 'b' * 64,
+            'sourceSha256': worker.BASE_SHA256, 'sourceGate': False, 'workerSha256': 'c' * 64,
+            'unitSha256': 'd' * 64, 'overrideSha256': 'e' * 64, 'expiresAt': 2000}
+
+    def validate(self, scope, path=None):
+        return worker.validate_scope(scope,
+            path or Path('/tmp/incudal-runtime-library-native-abcdefgh/maintain-scope.json'),
+            1000, '22222222-2222-4222-8222-222222222222', 'b' * 64)
+
+    def test_valid_scope_and_override_keep_the_exact_original_maintain_entry(self):
+        scope = self.scope()
+        self.assertEqual(self.validate(scope), Path(scope['fixtureRoot']))
+        body = worker.override_bytes(scope).decode()
+        self.assertIn('/usr/bin/python3 -I -B ' + scope['fixtureRoot'] + '/worker.py --scope ', body)
+        self.assertNotIn(worker.FLAG, body)
+        self.assertNotIn('TimeoutStartSec', body)
+        self.assertNotIn('OnBootSec', body)
+        self.assertNotIn('GITHUB_TOKEN', body)
+
+    def test_extra_secret_fields_and_unknown_types_never_authorize_a_scope(self):
+        cases = [{'password': 'PRIVATE_VALUE'}, {'version': True}, {'version': 2},
+                 {'expiresAt': True}, {'expiresAt': 1000}, {'expiresAt': 3701},
+                 {'sourceGate': 1}, {'sourceGate': 'true'}, {'sourceGate': None},
+                 {'sourceSha256': 'PRIVATE_SHA'}, {'bootId': None}, {'bootId': 'PRIVATE_BOOT'},
+                 {'machineSha256': 'PRIVATE_MACHINE'},
+                 {'fixtureRoot': '/tmp/incudal-runtime-library-native-abcdefgh/../private'},
+                 {'fixtureRoot': '/opt/incudal'}, {'fixtureRoot': '/tmp/PRIVATE_ARGUMENT\n'}]
+        for i, change in enumerate(cases):
+            scope = self.scope(); scope.update(change)
+            with self.subTest(case=i), self.assertRaises(ValueError) as caught:
+                self.validate(scope)
+            self.assertNotIn('PRIVATE', str(caught.exception))
+
+    def test_foreign_or_alias_scope_path_is_refused(self):
+        for path in [Path('/private/maintain-scope.json'),
+                     Path('/tmp/incudal-runtime-library-native-abcdefgh/other.json'),
+                     Path('/tmp/incudal-runtime-library-native-abcdefgh/../abcdefgh/maintain-scope.json')]:
+            with self.subTest(path=str(path)), self.assertRaisesRegex(ValueError, '^E03_AUTOMATIC_SCOPE_INVALID$'):
+                self.validate(self.scope(), path)
+
+    def test_untrusted_directory_or_file_is_rejected_before_open(self):
+        for info in [SimpleNamespace(st_mode=0o120777, st_uid=0, st_nlink=1, st_size=5),
+                     SimpleNamespace(st_mode=0o100666, st_uid=0, st_nlink=1, st_size=5),
+                     SimpleNamespace(st_mode=0o100600, st_uid=1000, st_nlink=1, st_size=5),
+                     SimpleNamespace(st_mode=0o100600, st_uid=0, st_nlink=2, st_size=5)]:
+            with patch.object(Path, 'lstat', return_value=info), \
+                 patch.object(worker.os, 'open', side_effect=AssertionError('Must refuse before opening')), \
+                 self.assertRaises(ValueError):
+                worker.read_root_file(Path('/private/untrusted'), 10, private=True)
+
+
+class EntryAndObservationControls(unittest.TestCase):
+    SOURCE = '''
+import sys, builtins
+def recover_runtime_maintenance(): return None
+def install_runtime_patches(): return None
+def activate_runtime_libraries(): return None
+def apply_patches(automatic=False):
+    recover_runtime_maintenance()
+    activate_runtime_libraries()
+    return None
+def maintain_system_packages(): return apply_patches(automatic=True)
+if __name__ == '__main__':
+    builtins._e03_test_argv = tuple(sys.argv)
+    maintain_system_packages()
+    if builtins._e03_test_error is not None: raise builtins._e03_test_error
+    raise SystemExit(builtins._e03_test_exit)
+'''
+
+    def prepared(self):
+        return compile(self.SOURCE, str(worker.SOURCE), 'exec'), False, ast.parse(self.SOURCE)
+
+    def test_entry_uses_real_main_and_maintain_argv_and_restores_process_state(self):
+        original_argv = sys.argv
+        with patch.object(worker, 'derive_code', return_value=self.prepared()), \
+             patch.object(builtins, '_e03_test_argv', None, create=True), \
+             patch.object(builtins, '_e03_test_error', None, create=True), \
+             patch.object(builtins, '_e03_test_exit', 0, create=True):
+            report = worker.execute_maintain(b'test-only')
+            self.assertEqual(builtins._e03_test_argv, (str(worker.SOURCE), '--maintain'))
+        self.assertEqual(report['productExit'], 0)
+        self.assertEqual(report['observation']['applyAutomatic'], [True])
+        self.assertEqual(report['observation']['calls']['activate_runtime_libraries'], 1)
+        self.assertEqual(report['observation']['calls']['install_runtime_patches'], 0)
+        self.assertIs(report['derivedOnlyConstant'], True)
+        self.assertIs(sys.argv, original_argv)
+        self.assertIsNone(sys.getprofile())
+
+    def test_expected_product_failure_is_not_relabelled_as_success(self):
+        with patch.object(worker, 'derive_code', return_value=self.prepared()), \
+             patch.object(builtins, '_e03_test_argv', None, create=True), \
+             patch.object(builtins, '_e03_test_error', None, create=True), \
+             patch.object(builtins, '_e03_test_exit', 1, create=True):
+            self.assertEqual(worker.execute_maintain(b'test-only')['productExit'], 1)
+
+    def test_original_exception_and_trace_survive_without_argv_or_profile_leaks(self):
+        error = ValueError('PRIVATE_ORIGINAL_ERROR')
+        original_argv = sys.argv
+        with patch.object(worker, 'derive_code', return_value=self.prepared()), \
+             patch.object(builtins, '_e03_test_argv', None, create=True), \
+             patch.object(builtins, '_e03_test_error', error, create=True), \
+             patch.object(builtins, '_e03_test_exit', 0, create=True), self.assertRaises(ValueError) as caught:
+            worker.execute_maintain(b'test-only')
+        self.assertIs(caught.exception, error)
+        self.assertIs(sys.argv, original_argv)
+        self.assertIsNone(sys.getprofile())
+
+    def test_same_filename_and_equal_code_value_are_not_the_registered_code_identity(self):
+        code, _, tree = self.prepared()
+        profile, report = worker.observe_calls(code, tree)
+        other, _, _ = self.prepared()
+        foreign = next(value for value in other.co_consts if type(value) is CodeType and value.co_name == 'apply_patches')
+        original = next(value for value in code.co_consts if type(value) is CodeType and value.co_name == 'apply_patches')
+        self.assertEqual(foreign, original)
+        self.assertIsNot(foreign, original)
+        profile(SimpleNamespace(f_code=foreign, f_locals={'automatic': True}), 'call', None)
+        self.assertEqual(report['calls']['apply_patches'], 0)
+
+    def test_nonboolean_local_is_omitted_and_never_coerced_to_true(self):
+        code, _, tree = self.prepared()
+        profile, report = worker.observe_calls(code, tree)
+        target = next(value for value in code.co_consts if type(value) is CodeType and value.co_name == 'apply_patches')
+        profile(SimpleNamespace(f_code=target, f_locals={'automatic': 'PRIVATE_TRUE'}), 'call', None)
+        self.assertFalse(report['complete'])
+        self.assertEqual(report['applyAutomatic'], [])
+
+    def test_observation_failure_is_bounded_and_does_not_throw_into_the_product(self):
+        code, _, tree = self.prepared()
+        profile, report = worker.observe_calls(code, tree)
+        class Broken(dict):
+            def __getitem__(self, key): raise OSError('PRIVATE_OBSERVER_ERROR')
+        report['calls'] = Broken()
+        target = next(value for value in code.co_consts if type(value) is CodeType and value.co_name == 'apply_patches')
+        profile(SimpleNamespace(f_code=target, f_locals={'automatic': True}), 'call', None)
+        self.assertFalse(report['complete'])
+
+    def test_excess_events_are_reported_as_incomplete_without_unbounded_lists(self):
+        code, _, tree = self.prepared()
+        profile, report = worker.observe_calls(code, tree)
+        target = next(value for value in code.co_consts if type(value) is CodeType and value.co_name == 'apply_patches')
+        frame = SimpleNamespace(f_code=target, f_locals={'automatic': True})
+        for _ in range(1000): profile(frame, 'call', None)
+        self.assertFalse(report['complete'])
+        self.assertLessEqual(len(report['applyAutomatic']), 64)
+
+    def test_existing_profiler_is_preserved_and_refused_before_execution(self):
+        original = lambda *_: None
+        with patch.object(worker, 'derive_code', return_value=self.prepared()), \
+             patch.object(worker.sys, 'getprofile', return_value=original), \
+             self.assertRaisesRegex(ValueError, '^E03_AUTOMATIC_PROFILE_ALREADY_ACTIVE$'):
+            worker.execute_maintain(b'test-only')
+
+
+if __name__ == '__main__':
+    unittest.main()

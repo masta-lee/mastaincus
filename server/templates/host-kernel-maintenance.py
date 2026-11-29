@@ -160,11 +160,10 @@ def atomic(path, data, mode=0o600):
         if os.path.exists(temporary):
             os.unlink(temporary)
 
-
 def cache_stat(path, directory=False): return module_alias_identity(protected(path, directory=directory, private=True))
 CACHE_CHANGED = 'HARDENING_KERNEL_CACHE_CHANGED'
 def copy_checked(source, destination, wanted, mode=None, gid=None, *, receipts=None):
-    if receipts is not None and (type(receipts) is not dict or type(receipts.get('')) is not tuple or len(receipts['']) != 9 or destination.name in receipts or mode is not None or gid is not None or type(wanted) is not dict or wanted.get('mode') != 0o600 or wanted.get('uid') != 0 or wanted.get('gid') != 0):
+    if receipts is not None and (type(receipts) is not dict or type(receipts.get('')) is not tuple or len(receipts['']) != 9 or destination.name in receipts or mode is not None or gid is not None or type(wanted) is not dict or tuple(map(wanted.get, ('mode', 'uid', 'gid'))) != (0o600, 0, 0)):
         fail(CACHE_CHANGED)
     if receipts is not None and cache_stat(destination.parent, True)[:6] != receipts[''][:6]: fail(CACHE_CHANGED)
     if file_proof(source) != wanted:
@@ -173,8 +172,7 @@ def copy_checked(source, destination, wanted, mode=None, gid=None, *, receipts=N
     if destination.exists() or destination.is_symlink():
         protected(destination)
     temporary = destination.parent / ('.kernel-copy-' + destination.name)
-    wanted_mode = wanted['mode'] if mode is None else mode
-    wanted_gid = wanted['gid'] if gid is None else gid
+    wanted_mode = wanted['mode'] if mode is None else mode; wanted_gid = wanted['gid'] if gid is None else gid
     if temporary.exists() or temporary.is_symlink():
         copied = file_proof(temporary)
         if copied['size'] > wanted['size'] or copied['mode'] != wanted_mode or copied['gid'] != wanted_gid:
@@ -187,30 +185,32 @@ def copy_checked(source, destination, wanted, mode=None, gid=None, *, receipts=N
                     break
                 if original.read(len(chunk)) != chunk:
                     fail('HARDENING_KERNEL_COPY_CHANGED')
-    input_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
-    output_fd = os.open(temporary, os.O_CREAT | os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    input_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW); output_fd = os.open(temporary, os.O_CREAT | os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, 0o600); receipt_fd = None; held = lambda: module_alias_identity(os.fstat(receipt_fd))
     try:
         with os.fdopen(input_fd, 'rb') as src, os.fdopen(output_fd, 'wb') as dst:
-            os.fchmod(dst.fileno(), wanted_mode)
-            os.fchown(dst.fileno(), 0, wanted_gid)
+            os.fchmod(dst.fileno(), wanted_mode); os.fchown(dst.fileno(), 0, wanted_gid)
             shutil.copyfileobj(src, dst, 1024 * 1024)
-            dst.flush()
-            os.fsync(dst.fileno())
+            dst.flush(); os.fsync(dst.fileno())
+        if receipts is not None:
+            receipt_fd = os.open(temporary, os.O_RDONLY | os.O_NOFOLLOW); identity = held()
+            if cache_stat(temporary) != identity: fail(CACHE_CHANGED)
         copied = file_proof(Path(temporary))
         if copied['sha256'] != wanted['sha256'] or copied['size'] != wanted['size'] or file_proof(source) != wanted:
             fail('HARDENING_KERNEL_SOURCE_CHANGED')
-        os.replace(temporary, destination)
-        sync_directory(destination.parent)
+        if receipts is not None and (copied != wanted or held() != identity or cache_stat(temporary) != identity): fail(CACHE_CHANGED)
+        os.replace(temporary, destination); sync_directory(destination.parent)
         if receipts is not None:
-            fd = os.open(destination, os.O_RDONLY | os.O_NOFOLLOW)
-            try:
-                identity = module_alias_identity(os.fstat(fd))
-                if file_proof(destination, private=True) != wanted or module_alias_identity(os.fstat(fd)) != identity or cache_stat(destination) != identity: fail(CACHE_CHANGED)
-                parent = cache_stat(destination.parent, True)
-                if parent[:6] != receipts[''][:6]: fail(CACHE_CHANGED)
-                receipts[destination.name], receipts[''] = (dict(wanted), identity), parent
-            finally: os.close(fd)
+            final = held()
+            if final[:8] != identity[:8] or cache_stat(destination) != final: fail(CACHE_CHANGED)
+            parent = cache_stat(destination.parent, True)
+            if parent[:6] != receipts[''][:6]: fail(CACHE_CHANGED)
+            receipts[destination.name], receipts[''] = (dict(copied), final), parent
     finally:
+        if receipt_fd is not None:
+            error = sys.exception()
+            try: os.close(receipt_fd)
+            except OSError:
+                if error is None: raise
         # Retain interrupted-copy evidence.
         pass
 
@@ -2005,7 +2005,7 @@ def install_original(state, value):
     for path, proof in transaction['payload'].items():
         if installed_payload_proof(path, proof, flavor, state['plan']['candidateRelease']) != proof:
             fail('HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE')
-    # Keep old modules privately; verify every installed signed payload byte.
+    # Keep old modules private; verify all signed bytes.
     verify_dtb_tree(transaction)
     state['phase'] = 'packages-installed'
     save_journal(state, value)
@@ -2256,7 +2256,7 @@ def restore_module_tree(state):
             if target.exists() and file_proof(target) != manifest[restored]:
                 fail('HARDENING_KERNEL_MODULES_CHANGED')
             partial.append(restored)
-        # The verified original tree permits only its 0755 or known umask077 mode.
+        # Original-tree proof permits only 0755/known umask077.
         module_destination_directory(original, 0o755, allow_masked=True)
         for path in partial:
             copy_checked(backup / path, original / path, manifest[path])
@@ -2358,7 +2358,7 @@ def archive_terminal(state, value):
             fail('HARDENING_KERNEL_ARCHIVE_CONFLICT')
     else:
         atomic(archive, read(old_path, private=True, limit=MAX_JOURNAL_BYTES))
-    # This archive is fsynced before publishing any subsequent request.
+    # Fsync archive before publishing requests.
     sync_directory(ROOT)
 
 
@@ -2378,8 +2378,8 @@ def archive_source_only(directory, value):
     target = ROOT / ('kernel-source-only-' + value['requestId'] + '-' + str(int(time.time() * 1000)))
     if target.exists() or target.is_symlink():
         fail('HARDENING_KERNEL_ARCHIVE_CONFLICT')
-    # There was no package or boot write before preparation.json. Preserve the
-    # bounded signed-fetch residue, then replan this same expected hash.
+    # Before preparation.json no package/boot write; preserve residue and the same signed plan.
+
     os.rename(directory, target)
     sync_directory(ROOT)
 
@@ -2408,7 +2408,7 @@ def execute(raw):
         if value['action'] == 'inspect':
             if state and state['phase'] not in {'activated', 'rolled-back'}:
                 fail('HARDENING_KERNEL_OTHER_MAINTENANCE')
-            # Use a UUID scratch name so cleanup cannot name unrelated paths.
+            # UUID names prevent unrelated cleanup.
             import uuid
             scratch = ROOT / ('kernel-inspect-' + str(uuid.uuid4()))
             try:
@@ -2464,8 +2464,8 @@ def execute(raw):
                 archive_terminal(state, value)
             current_request(value)
             empty_remote(value)
-            # Publish the persistent complete plan and before images before
-            # APK can change either its registered version or boot payload.
+            # Persist complete plan/before images before APK changes registered version or boot payload.
+
             save_journal(new_state, value)
             return receipt(value, new_state)
         if state is None or not matching or value['prepareHash'] not in {ZERO, state['prepareHash']}:
@@ -2501,8 +2501,8 @@ def execute(raw):
             state['phase'] = 'activated'
             save_journal(state, value)
             return receipt(value, state)
-        # Reading the original barrier is safe even after transport loss. No
-        # caller, expiry or same request can create a second normal reboot.
+        # Original barrier survives transport loss; no caller/expiry/request can cause a second reboot.
+
         if state['phase'] in {'reboot-intent', 'activated'}:
             return receipt(value, state)
         if state['phase'] != 'prepared' or boot() != value['bootId']:

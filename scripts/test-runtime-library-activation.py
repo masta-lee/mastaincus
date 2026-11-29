@@ -1,5 +1,5 @@
 """Opt-in native service activation on a disposable GitHub runner."""
-import fcntl,hashlib,importlib.util,json,os,pathlib,pwd,re,shutil,stat,subprocess,tempfile,time,traceback
+import fcntl,hashlib,importlib.util,json,os,pathlib,pwd,re,shutil,stat,subprocess,tempfile,time,traceback,sys
 
 if os.environ.get('GITHUB_ACTIONS')!='true'or os.environ.get('RUNNER_ENVIRONMENT')!='github-hosted'or os.geteuid()!=0:
     raise SystemExit('DISPOSABLE_GITHUB_ROOT_RUNTIME_REQUIRED')
@@ -13,6 +13,32 @@ root=pathlib.Path(tempfile.mkdtemp(prefix='incudal-runtime-library-native-'));ro
 shared_database='incudal_runtime_library_native_test'
 lock=None;shared_created=False;restore_timer=False
 result={'success':False,'sameLibraryBytes':True,'actualManagedServices':True}
+
+adapter_spec=importlib.util.spec_from_file_location('e03_automatic_adapter',
+    pathlib.Path(__file__).with_name('test-runtime-automatic-adapter.py'))
+adapter_module=importlib.util.module_from_spec(adapter_spec);adapter_spec.loader.exec_module(adapter_module)
+automatic=None
+
+def automatic_round(phase,natural=False,due=False,expected_exit=0):
+    global lock
+    assert automatic is not None and lock is not None
+    if due:automatic.set_due()
+    os.close(lock);lock=None
+    try:return automatic.run(phase,natural=natural,expected_exit=expected_exit)
+    finally:
+        lock=module.open_platform_operation_lock();fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+
+def rewrite_own_receipt(path,raw):
+    assert path.parent.parent==pathlib.Path('/var/lib/incudal-system-security')
+    assert re.fullmatch('runtime-backup-[a-f0-9]{32}',path.parent.name)and path.name=='completed.json'
+    before=path.lstat();assert stat.S_ISREG(before.st_mode)and before.st_uid==0 and before.st_nlink==1 and not before.st_mode&0o077
+    fd=os.open(path,os.O_WRONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        opened=os.fstat(fd);assert os.path.samestat(before,opened)
+        with os.fdopen(fd,'wb',closefd=False)as output:
+            output.write(raw);output.flush();os.ftruncate(fd,len(raw));os.fsync(fd)
+        assert os.path.samestat(before,os.fstat(fd))and os.path.samestat(before,path.lstat())
+    finally:os.close(fd)
 
 def pg(sql,database='incudal'):
     return module.command(['runuser','-u','postgres','--','psql','-X','-At','-v','ON_ERROR_STOP=1','-d',database,'-c',sql],30)
@@ -61,6 +87,18 @@ def replace_identical_library(path):
         if os.path.exists(name):os.unlink(name)
     assert path.read_bytes()==data and path.stat().st_ino!=old.st_ino
 
+def cleanup_step(name,action,failures):
+    try:action();return True
+    except BaseException:
+        failures.append(name)
+        try:
+            data=traceback.format_exc().encode()
+            if len(data)<=1024*1024:
+                adapter_module.create_file(root/('cleanup-'+name+'.private.log'),data,0o600)
+            else:failures.append(name+'-diagnostic-limit')
+        except BaseException:failures.append(name+'-diagnostic-write')
+        return False
+
 try:
     assert pg('SELECT count(*)FROM hosts')=='0'and pg('SELECT count(*)FROM instances')=='0'
     assert not pathlib.Path('/var/lib/incudal-backup/recovery-hold.json').exists()
@@ -71,17 +109,50 @@ try:
     module.verify_runtime_health();module.verify_runtime_integrity()
     backend=module.backend_runtime_proof();database=module.database_runtime_proof();packages=module.debian_installed_packages()
     module.verify_runtime_financial_integrity(backend['app']);protected=protected_configuration()
+    automatic=adapter_module.AutomaticNativeFixture(module,root,packages);automatic.setup()
     library=library_for(backend,database);replace_identical_library(library)
     assert module.runtime_process_has_replaced_libraries(backend['pid'])and module.runtime_process_has_replaced_libraries(database['pid'])
-    value={};module.activate_runtime_libraries(backend,database,value)
+    value=automatic_round('local',natural=True,due=True)
     current=module.backend_runtime_proof();current_db=module.database_runtime_proof()
     assert current['pid']!=backend['pid']and current_db['pid']!=database['pid']
     same_backend(backend,current);module.verify_database_activation(current_db,database)
     assert not module.runtime_process_has_replaced_libraries(current['pid'])and not module.runtime_process_has_replaced_libraries(current_db['pid'])
     receipt=verify_receipt(value,packages)
     assert receipt['activatedBackendPID']==current['pid']and receipt['activatedDatabasePID']==current_db['pid']
-    repeat={};module.activate_runtime_libraries(current,current_db,repeat)
-    assert repeat=={}and module.backend_runtime_proof()['pid']==current['pid']and module.database_runtime_proof()['pid']==current_db['pid']
+    repeat=automatic_round('idempotent',natural=True)
+    assert module.backend_runtime_proof()['pid']==current['pid']and module.database_runtime_proof()['pid']==current_db['pid']
+
+    # The completed receipt is produced by this test's own real transaction.
+    # Preserve both original and bad bytes; corrupt only its phase value.
+    receipt_path=pathlib.Path('/var/lib/incudal-system-security')/value['backendActivation']['backup']/'completed.json'
+    original_receipt=adapter_module.worker.read_root_file(receipt_path,1024*1024,private=True)
+    broken=json.loads(original_receipt);assert broken['phase']=='activated'and broken['activationOnly']is True
+    broken['phase']='aborted';broken_bytes=(json.dumps(broken,sort_keys=True)+'\n').encode()
+    adapter_module.create_file(root/'original-completed.private.json',original_receipt,0o600)
+    adapter_module.create_file(root/'broken-completed.private.json',broken_bytes,0o600)
+    journal_path=pathlib.Path('/var/lib/incudal-system-security/runtime-maintenance.json')
+    journal_before=journal_path.read_bytes();bad_backend=module.backend_runtime_proof();bad_pg=module.database_runtime_proof()
+    protected_before=protected_configuration()
+    rewrite_own_receipt(receipt_path,broken_bytes)
+    try:
+        automatic_round('bad-receipt',due=True,expected_exit=1)
+        assert module.backend_runtime_proof()['pid']==bad_backend['pid']and module.database_runtime_proof()['pid']==bad_pg['pid']
+        assert journal_path.read_bytes()==journal_before and receipt_path.read_bytes()==broken_bytes
+        assert protected_configuration()==protected_before
+    finally:rewrite_own_receipt(receipt_path,original_receipt)
+    assert receipt_path.read_bytes()==original_receipt
+
+    hold=pathlib.Path('/var/lib/incudal-backup/recovery-hold.json')
+    assert not hold.exists()and not hold.is_symlink()
+    hold_bytes=b'{"version":1,"reason":"E03_NATIVE_HOLD_TEST"}\n'
+    held_backend=module.backend_runtime_proof();held_pg=module.database_runtime_proof()
+    adapter_module.create_file(hold,hold_bytes,0o600)
+    try:
+        automatic_round('hold')
+        assert module.backend_runtime_proof()['pid']==held_backend['pid']and module.database_runtime_proof()['pid']==held_pg['pid']
+        assert journal_path.read_bytes()==journal_before and protected_configuration()==protected_before
+    finally:
+        assert adapter_module.worker.read_root_file(hold,8192,private=True)==hold_bytes;hold.unlink()
     assert pg("SELECT count(*)FROM pg_database WHERE datname='"+shared_database+"'")=='0'
     module.command(['runuser','-u','postgres','--','createdb',shared_database],30);shared_created=True
     pg("CREATE TABLE proof(value text PRIMARY KEY);INSERT INTO proof VALUES('shared-process-and-data-preserved')",shared_database)
@@ -90,30 +161,40 @@ try:
     shared=module.database_runtime_proof(shared_read_only=True);current=module.backend_runtime_proof()
     replace_identical_library(library)
     assert module.runtime_process_has_replaced_libraries(current['pid'])and module.runtime_process_has_replaced_libraries(shared['pid'])
-    value={};module.activate_runtime_libraries(current,shared,value)
+    value=automatic_round('shared',due=True)
     after=module.backend_runtime_proof();after_db=module.database_runtime_proof(shared_read_only=True)
     assert after['pid']!=current['pid']and after_db['pid']==shared['pid']and after_db['start']==shared['start']
     assert not module.runtime_process_has_replaced_libraries(after['pid'])and module.runtime_process_has_replaced_libraries(after_db['pid'])
     same_backend(current,after);assert 'databaseActivation'not in value and verify_receipt(value,packages)['database']is None
     assert pg('SELECT value FROM proof',shared_database)=='shared-process-and-data-preserved'
     module.command(['runuser','-u','postgres','--','dropdb',shared_database],30);shared_created=False
-    value={};module.activate_runtime_libraries(module.backend_runtime_proof(),module.database_runtime_proof(),value)
+    value=automatic_round('final',due=True)
     final=module.backend_runtime_proof();final_db=module.database_runtime_proof()
     same_backend(backend,final);module.verify_database_activation(final_db,database)
     assert not module.runtime_process_has_replaced_libraries(final['pid'])and not module.runtime_process_has_replaced_libraries(final_db['pid'])
     module.verify_runtime_health();module.verify_runtime_integrity();module.verify_runtime_financial_integrity(final['app'])
     assert module.debian_installed_packages()==packages and protected_configuration()==protected
     assert not list(library.parent.glob('.incudal-runtime-library-native-*'))
-    result.update(success=True,fullActivation=True,idempotent=True,sharedDatabaseRestarts=0,twoVerifiedDumps=True,configurationIdentityFinancePreserved=True)
+    result.update(success=True,fullActivation=True,idempotent=True,sharedDatabaseRestarts=0,twoVerifiedDumps=True,configurationIdentityFinancePreserved=True,automaticMaintain=True,naturalTimer=True,naturalRepeat=True,recoveryHeldNoLaunch=True,invalidCompletionNoLaunch=True,sourceGate=automatic.gate,onlyTestCompiledConstant=not automatic.gate,nativePackageUpdates=False)
 except BaseException:
     (root/'error.private.log').write_text(traceback.format_exc())
     raise SystemExit('NATIVE_RUNTIME_LIBRARY_ACTIVATION_FAILED; private diagnostic: '+str(root/'error.private.log'))
 finally:
-    if shared_created:
-        module.command(['runuser','-u','postgres','--','dropdb',shared_database],30)
+    primary=sys.exc_info()[1];cleanup_failures=[]
+    automatic_ok=automatic is None or cleanup_step('automatic',automatic.close,cleanup_failures)
+    # A live/unreviewed automatic worker prevents dependent service/data
+    # cleanup. Preserve its evidence; never mask the original exception.
+    if automatic_ok and shared_created:
+        cleanup_step('shared',lambda:module.command(['runuser','-u','postgres','--','dropdb',shared_database],30),cleanup_failures)
     if lock is not None:
-        try:module.recover_runtime_maintenance();module.verify_runtime_health()
-        finally:os.close(lock)
-    if restore_timer:module.command(['systemctl','start','incudal-system-security.timer'],30)
-    (root/'summary.json').write_text(json.dumps(result,sort_keys=True))
+        if automatic_ok:
+            cleanup_step('recovery',lambda:(module.recover_runtime_maintenance(),module.verify_runtime_health()),cleanup_failures)
+        cleanup_step('lock',lambda:os.close(lock),cleanup_failures)
+    if automatic_ok and restore_timer:
+        cleanup_step('timer',lambda:module.command(['systemctl','start','incudal-system-security.timer'],30),cleanup_failures)
+    if cleanup_failures:
+        result['success']=False;result['cleanupFailures']=cleanup_failures
+    cleanup_step('summary',lambda:(root/'summary.json').write_text(json.dumps(result,sort_keys=True)),cleanup_failures)
+    if cleanup_failures and primary is None:
+        raise SystemExit('NATIVE_AUTOMATIC_CLEANUP_FAILED; original cleanup evidence is root private')
 print('PASS actual managed runtime library activation: '+json.dumps(result,sort_keys=True))

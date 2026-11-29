@@ -162,7 +162,33 @@ def native_helper_summary(record):
         return None
     return dict(record)
 
+def native_apk_proof_summary(record):
+    callers = {'copy_checked', 'kernel_payload', 'cache_manifest', 'private_cache_permissions',
+               'kernel_cache_replica', 'signed_planning_cache', 'preserve_kernel_cache_file'}
+    if type(record) is not dict or set(record) != {'apkProofs', 'metricsUnavailable', 'metricsDropped'} or \
+            type(record['apkProofs']) is not list or len(record['apkProofs']) > 32 or \
+            any(type(record[key]) is not bool for key in ('metricsUnavailable', 'metricsDropped')):
+        return None
+    keys = {'callerFunction', 'callerLine', 'successCalls', 'errorCalls', 'returnedBytes', 'elapsedMs', 'selfCpuMs'}
+    seen = set()
+    for row in record['apkProofs']:
+        if type(row) is not dict or set(row) != keys or type(row['callerFunction']) is not str or row['callerFunction'] not in callers or \
+                any(type(row[key]) is not int for key in keys - {'callerFunction'}) or \
+                not 0 < row['callerLine'] < 100000 or not 0 < row['successCalls'] + row['errorCalls'] <= 8192 or \
+                min(row['successCalls'], row['errorCalls'], row['returnedBytes'], row['elapsedMs'], row['selfCpuMs']) < 0 or \
+                row['returnedBytes'] > 2**43 or max(row['elapsedMs'], row['selfCpuMs']) > 900000:
+            return None
+        if not row['successCalls'] and row['returnedBytes']: return None
+        key = row['callerFunction'], row['callerLine']
+        if key in seen: return None
+        seen.add(key)
+    if len(json.dumps(record, separators=(',', ':')).encode()) + len('E04_NATIVE_APK_PROOF_SUMMARY \n') > 8192: return None
+    return record
+
+
 def native_diagnostic_summary(diagnostic):
+    if isinstance(diagnostic, dict) and 'apkProofs' in diagnostic:
+        return native_apk_proof_summary(diagnostic)
     if isinstance(diagnostic, dict) and 'helper' in diagnostic:
         return native_helper_summary(diagnostic)
     if not isinstance(diagnostic, dict):
@@ -294,9 +320,11 @@ def native_diagnostic_summaries(path, first=False):
                 break
             if len(line) > 8 * 1024**2:
                 return []
-            prefixes = (b'E04_NATIVE_COMMAND_FAILURE ', b'E04_NATIVE_COMMAND_TRACE ', b'E04_NATIVE_PRODUCT_FAILURE ', b'E04_NATIVE_HELPER_TRACE ')
+            prefixes = (b'E04_NATIVE_COMMAND_FAILURE ', b'E04_NATIVE_COMMAND_TRACE ', b'E04_NATIVE_PRODUCT_FAILURE ', b'E04_NATIVE_HELPER_TRACE ', b'E04_NATIVE_APK_PROOF_TRACE ')
             prefix = next((item for item in prefixes if line.startswith(item)), None)
             if prefix is None:
+                continue
+            if prefix == b'E04_NATIVE_APK_PROOF_TRACE ' and len(line) > 8192:
                 continue
             try:
                 summary = native_diagnostic_summary(json.loads(line[len(prefix):]))
@@ -386,6 +414,7 @@ class Lab:
     def start(self, fallback=False):
         require(self.proc is None, 'Previous VM still owned')
         with socket.socket() as port:
+            port.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             port.bind(('127.0.0.1', self.port))
         self.boots += 1
         variables = self.dir / ('fallback-vars.fd' if fallback else 'vars.fd')
@@ -496,7 +525,7 @@ class Lab:
                 tail = log.read(65536)
             # Publish fixed facts only; complete APK streams stay private.
             for summary in native_diagnostic_summaries(self.dir / 'private.log'):
-                kind = 'HELPER' if 'helper' in summary else 'PRODUCT' if 'function' in summary else 'COMMAND'
+                kind = 'APK_PROOF' if 'apkProofs' in summary else 'HELPER' if 'helper' in summary else 'PRODUCT' if 'function' in summary else 'COMMAND'
                 print('E04_NATIVE_' + kind + '_SUMMARY ' + json.dumps(summary, separators=(',', ':')), flush=True)
             codes = re.findall(rb'\b(?:HARDENING_[A-Z_]{1,90}|E04_GUEST_FAILURE phase=[a-z-]{1,30} line=[0-9]{1,5})\b', tail)
             # The guest's ERR trap runs after the Python driver and can emit
@@ -509,7 +538,7 @@ class Lab:
                 # Keep the first cold source/download timings as well as the
                 # existing final failure diagnostics; both use the same cap.
                 for summary in native_diagnostic_summaries(self.dir / 'private.log', first=True):
-                    kind = 'HELPER' if 'helper' in summary else 'PRODUCT' if 'function' in summary else 'COMMAND'
+                    kind = 'APK_PROOF' if 'apkProofs' in summary else 'HELPER' if 'helper' in summary else 'PRODUCT' if 'function' in summary else 'COMMAND'
                     print('E04_NATIVE_' + kind + '_SUMMARY ' + json.dumps(summary, separators=(',', ':')), flush=True)
             print(name + ' passed', flush=True)
 
@@ -526,7 +555,7 @@ class Lab:
             try:
                 self.log.flush()
                 for summary in native_diagnostic_summaries(self.dir / 'private.log'):
-                    kind = 'HELPER' if 'helper' in summary else 'PRODUCT' if 'function' in summary else 'COMMAND'
+                    kind = 'APK_PROOF' if 'apkProofs' in summary else 'HELPER' if 'helper' in summary else 'PRODUCT' if 'function' in summary else 'COMMAND'
                     print('E04_NATIVE_' + kind + '_SUMMARY ' + json.dumps(summary, separators=(',', ':')), flush=True)
             except Exception:
                 pass
@@ -631,6 +660,8 @@ def main():
     repo = Path(__file__).resolve().parents[1]
     require(subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip() ==
             os.environ['GITHUB_SHA'], 'Checkout commit mismatch')
+    require(sys.platform == 'linux', 'Linux port semantics required')
+    run([sys.executable, '-B', str(repo / 'scripts/test-host-kernel-maintenance.py'), 'KernelLabPortProbeTests'], 30)
     directory = Path(os.environ['RUNNER_TEMP']) / 'incudal-host-kernel-lab'
     directory.mkdir(mode=0o700)
     for rel in PRODUCTS:

@@ -266,6 +266,55 @@ def diagnose_signed_output_metadata(transaction):
         raise
 module.signed_output_metadata = diagnose_signed_output_metadata
 
+original_file_proof = module.file_proof
+APK_PROOF_CALLERS = {'copy_checked', 'kernel_payload', 'cache_manifest', 'private_cache_permissions',
+                     'kernel_cache_replica', 'signed_planning_cache', 'preserve_kernel_cache_file'}
+APK_PROOF_METRICS = {}
+APK_PROOF_UNAVAILABLE = False
+APK_PROOF_DROPPED = False
+def diagnose_apk_file_proof(path, *args, **kwargs):
+    global APK_PROOF_UNAVAILABLE, APK_PROOF_DROPPED
+    key = before = None
+    try:
+        frame = sys._getframe(1); owner = frame
+        if frame.f_code.co_name in {'<dictcomp>', '<genexpr>'}: owner = frame.f_back
+        if owner is not None and frame.f_code.co_filename == module.__file__ and owner.f_code.co_filename == module.__file__ and owner.f_code.co_name in APK_PROOF_CALLERS:
+            item = Path(path)
+            if item.is_relative_to(module.ROOT) and '..' not in item.parts and re.fullmatch(r'(?:\.kernel-copy-)?linux-(?:virt|lts)-[0-9][A-Za-z0-9+_.~-]{1,100}\.apk', item.name):
+                key = owner.f_code.co_name, frame.f_lineno
+                before = time.monotonic_ns(), time.process_time_ns()
+    except BaseException:
+        APK_PROOF_UNAVAILABLE = True
+    result = None; success = False
+    try:
+        result = original_file_proof(path, *args, **kwargs); success = True
+        return result
+    finally:
+        if before is not None:
+            try:
+                elapsed = max(0, (time.monotonic_ns() - before[0]) // 1000000)
+                cpu = max(0, (time.process_time_ns() - before[1]) // 1000000)
+                if key not in APK_PROOF_METRICS and len(APK_PROOF_METRICS) >= 32: APK_PROOF_DROPPED = True
+                else:
+                    row = APK_PROOF_METRICS.setdefault(key, {'callerFunction': key[0], 'callerLine': key[1],
+                        'successCalls': 0, 'errorCalls': 0, 'returnedBytes': 0, 'elapsedMs': 0, 'selfCpuMs': 0})
+                    row['successCalls' if success else 'errorCalls'] += 1
+                    row['elapsedMs'] += elapsed; row['selfCpuMs'] += cpu
+                    if success and type(result) is dict and type(result.get('size')) is int and 0 <= result['size'] <= 512*1024*1024:
+                        row['returnedBytes'] += result['size']
+                    elif success: APK_PROOF_UNAVAILABLE = True
+            except BaseException:
+                APK_PROOF_UNAVAILABLE = True
+def emit_apk_proof_trace():
+    try:
+        record = {'apkProofs': [APK_PROOF_METRICS[key] for key in sorted(APK_PROOF_METRICS)],
+                  'metricsUnavailable': APK_PROOF_UNAVAILABLE, 'metricsDropped': APK_PROOF_DROPPED}
+        raw = 'E04_NATIVE_APK_PROOF_TRACE ' + json.dumps(record, separators=(',', ':'))
+        if len((raw + '\n').encode()) <= 8192: print(raw, file=sys.stderr, flush=True)
+    except BaseException:
+        pass
+module.file_proof = diagnose_apk_file_proof
+
 original_kernel_cache_replica = module.kernel_cache_replica
 def diagnose_kernel_cache_replica(archive, native, value):
     before = None
@@ -474,5 +523,6 @@ try:
                       'candidateVersion': state['receipt']['plan']['candidateVersion'],
                       'nativeVm': True}, separators=(',', ':')))
 finally:
+    emit_apk_proof_trace()
     os.close(fd)
 PY
