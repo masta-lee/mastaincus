@@ -2,7 +2,38 @@
 """Bounded package/runtime security receipt. Never changes a major or reboots."""
 import json,os,pathlib,subprocess,sys,time,tempfile,re,fcntl,signal,uuid,stat
 import hashlib
-import calendar,math
+import calendar,math,contextlib,errno
+
+_RUNTIME_CLIENT_REPAIR_LOCK_FD=None
+
+def verify_runtime_client_repair_lock(fd):
+    if sys.platform!='linux'or os.geteuid()!=0 or type(fd)is not int or fd<0:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_LOCK_REQUIRED')
+    path='/var/lib/incudal-platform-operation.lock';before=os.fstat(fd);current=os.lstat(path)
+    if not stat.S_ISREG(before.st_mode)or before.st_uid!=0 or before.st_nlink!=1 or before.st_mode&0o077 or not os.path.samestat(before,current):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_LOCK_REQUIRED')
+    probe=os.open(path,os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        if not os.path.samestat(before,os.fstat(probe)):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_LOCK_REQUIRED')
+        try:fcntl.flock(probe,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:pass
+        else:
+            fcntl.flock(probe,fcntl.LOCK_UN);raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_LOCK_REQUIRED')
+        # flock on the already-owned open description succeeds; a different
+        # description, including one in this same PID, remains blocked.
+        try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_LOCK_REQUIRED')
+        after=os.fstat(fd)
+        if not os.path.samestat(before,after)or not os.path.samestat(before,os.lstat(path)):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_LOCK_REQUIRED')
+    finally:os.close(probe)
+    return (before.st_dev,before.st_ino)
+
+@contextlib.contextmanager
+def runtime_client_repair_lock(fd):
+    global _RUNTIME_CLIENT_REPAIR_LOCK_FD
+    verify_runtime_client_repair_lock(fd);previous=_RUNTIME_CLIENT_REPAIR_LOCK_FD
+    if previous is not None and previous!=fd:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_LOCK_REQUIRED')
+    _RUNTIME_CLIENT_REPAIR_LOCK_FD=fd
+    try:yield
+    finally:_RUNTIME_CLIENT_REPAIR_LOCK_FD=previous
 
 def open_platform_operation_lock(create=True,path='/var/lib/incudal-platform-operation.lock'):
     # Earlier root launchers created this empty lock as root:incudal 0640.
@@ -2047,7 +2078,7 @@ def runtime_boot_database_launch_for_current(journal,recovery,current):
     if 'native'in launch and runtime_boot_database_native(journal['database'],launch['execution'])!=launch['native']:raise ValueError('SYSTEM_SECURITY_DATABASE_PROCESS_CHANGED')
     return launch
 
-def restore_runtime_boot_owned_database(journal,recovery,path,failure=None):
+def restore_runtime_boot_owned_database(journal,recovery,path,failure=None,_psql_repair=None):
     database=journal.get('database')
     if database is None:return
     if database.get('sharedReadOnly')or journal.get('sharedDatabase')is not None:raise ValueError('SYSTEM_SECURITY_RUNTIME_JOURNAL_INVALID')
@@ -2098,6 +2129,8 @@ def restore_runtime_boot_owned_database(journal,recovery,path,failure=None):
         runtime_boot_database_start_records(journal,recovery);write_runtime_maintenance(journal,path.parent)
         if native is None:raise ValueError('SYSTEM_SECURITY_DATABASE_ACTIVATION_PENDING')
     context,_,_=runtime_boot_database_start_records(journal,recovery)
+    if _psql_repair is not None:
+        restore_runtime_missing_psql(journal,recovery,path,failure,_psql_repair)
     current=database_runtime_proof(journal=journal);identity=runtime_boot_database_identity(journal,recovery,current);verify_database_activation(current,database)
     if not runtime_boot_database_launch_matches(launch,identity)or runtime_boot_database_execution(database)!=launch['execution']:raise ValueError('SYSTEM_SECURITY_DATABASE_PROCESS_CHANGED')
     if 'native'in launch and runtime_boot_database_native(database,launch['execution'])!=launch['native']:raise ValueError('SYSTEM_SECURITY_DATABASE_PROCESS_CHANGED')
@@ -2438,6 +2471,19 @@ def prepare_runtime_boot_recovery(journal):
     elif not isinstance(recovery,dict)or recovery.get('version')!=1 or recovery.get('bootId')!=boot or recovery.get('token')!=policy['token']:raise ValueError('SYSTEM_SECURITY_SYSTEMD_POLICY_UNREVIEWED')
     attempts=runtime_boot_dump_materials(journal,recovery);receipt=runtime_boot_service_recovery(journal,recovery)
     pg_launches=recovery.get('databaseServiceRecoveryLaunches',[])
+    repaired_confirmation=runtime_psql_boot_confirmation(journal,recovery)
+    repaired_pending=recovery.get('psqlBootRecovery') is not None
+    # A failed dump may have used the old protected backend recovery. Only
+    # that already-recorded backend may be drained again for the same bounded
+    # dump attempt. Its PG stays on the original native recovery launch.
+    needs_repair_redrain=repaired_pending and repaired_confirmation is None and recovery.get('dumpPending')is True and current is not None and receipt is not None and receipt['backend']==current
+    if repaired_pending and not needs_repair_redrain:
+        if repaired_confirmation is not None and current is not None and receipt is not None and receipt['backend']==current and runtime_boot_launch_for_backend(journal,recovery,current)is not None:
+            return {'bootId':boot,'confirmation':repaired_confirmation}
+        if not pg_launches:raise ValueError('SYSTEM_SECURITY_DATABASE_PROCESS_CHANGED')
+        # Resume the same persisted client-failure launch/backup before any
+        # backend redrain. This request carries its original refusal prefix.
+        raise runtime_boot_database_resume_request(journal,recovery,pg_launches[-1])
     if journal.get('database')is not None and pg_launches and 'native'in pg_launches[-1]and recovery.get('databaseServiceRecovery')is None:
         runtime_boot_database_start_records(journal,recovery)
         raise runtime_boot_database_resume_request(journal,recovery,pg_launches[-1])
@@ -2520,6 +2566,10 @@ def prepare_runtime_boot_recovery(journal):
                 if any(key in recovery for key in ['databaseServiceRecoveryStart','databaseServiceRecoveryLaunches','databaseServiceRecovery'])and runtime_boot_database_launch_for_current(journal,recovery,fresh)is None:raise ValueError('SYSTEM_SECURITY_DATABASE_PROCESS_CHANGED')
                 recovery['database']=fresh
             write_runtime_maintenance(journal);runtime_new_boot_dump(journal,recovery)
+            if recovery.get('psqlBootRecovery')is not None:
+                launches=recovery.get('databaseServiceRecoveryLaunches',[])
+                if not launches:raise ValueError('SYSTEM_SECURITY_DATABASE_PROCESS_CHANGED')
+                raise runtime_boot_database_resume_request(journal,recovery,launches[-1])
             recovery['phase']='stopping-database';write_runtime_maintenance(journal)
             record_runtime_boot_database_drain(journal,recovery,fresh)
             command(['systemctl','stop',database['unit']],180)
@@ -3173,6 +3223,7 @@ def prepare_service_policy(policy=POLICY,receipt=POLICY_RECEIPT):
     with os.fdopen(fd,'w')as out:out.write('#!/bin/sh\n# PayIncus security maintenance '+token+'\nexit 101\n');out.flush();os.fsync(out.fileno())
 
 def apply_patches(automatic=False):
+    global _RUNTIME_CLIENT_REPAIR_LOCK_FD
     # Automatic mode is limited to reviewed tools and shared libraries; the
     # explicit root action retains the full inventory policy. dpkg suppresses
     # service restarts during installation; actual activation stays visible as
@@ -3194,6 +3245,7 @@ def apply_patches(automatic=False):
     lock=pathlib.Path('/var/lib/incudal-system-security');lock.mkdir(mode=0o700,exist_ok=True)
     if lock.is_symlink() or lock.stat().st_uid!=0 or lock.stat().st_mode&0o077:raise ValueError('SYSTEM_SECURITY_UNTRUSTED_PATH')
     fd=open_platform_operation_lock()
+    prior_repair_lock=_RUNTIME_CLIENT_REPAIR_LOCK_FD
     info=os.fstat(fd)
     if not stat.S_ISREG(info.st_mode)or info.st_uid!=0 or info.st_nlink!=1 or info.st_mode&0o077:os.close(fd);raise ValueError('SYSTEM_SECURITY_UNTRUSTED_PATH')
     try:
@@ -3201,6 +3253,7 @@ def apply_patches(automatic=False):
         except BlockingIOError:
             if automatic:return None
             raise
+        _RUNTIME_CLIENT_REPAIR_LOCK_FD=fd
         if pathlib.Path('/var/lib/incudal-backup/recovery-hold.json').exists():raise ValueError('SYSTEM_SECURITY_RECOVERY_HELD')
         # Routine checks must catch code tampering before any repository or
         # service mutation. Never reseal or stop customer instances here.
@@ -3336,7 +3389,9 @@ def apply_patches(automatic=False):
         if automatic:defer_security_check(value)
         persist(value)
         raise
-    finally:os.close(fd)
+    finally:
+        _RUNTIME_CLIENT_REPAIR_LOCK_FD=prior_repair_lock
+        os.close(fd)
 
 def maintain_system_packages():
     if os.geteuid()!=0:raise ValueError('SYSTEM_SECURITY_ROOT_REQUIRED')
@@ -3604,6 +3659,280 @@ def verify_runtime_database_psql(journal,major):
     validate_runtime_database_client_proof(expected,client_major)
     return psql,current
 
+def runtime_psql_authority_binding(journal,proof):
+    validate_runtime_database_client_proof(proof,proof.get('major'))
+    fields=['version','bootId','backend','database','backupDatabase','sharedDatabase','backup','packages','baselinePackages','expectedPackages']
+    value={field:journal.get(field)for field in fields}
+    value['systemdOriginHash']=runtime_systemd_origin_hash(journal.get('systemdPolicy'))
+    value['clientToolsHash']=runtime_boot_record_hash(proof)
+    return runtime_boot_record_hash(value)
+
+def runtime_psql_package(journal,major):
+    baseline,expected,_,_=validated_runtime_package_plan(journal)
+    keys=[key for key in baseline if key.split(':')[0]=='postgresql-client-'+str(major)]
+    if len(keys)!=1 or keys[0].split(':')[1]not in ['amd64','arm64']:raise ValueError('SYSTEM_SECURITY_DATABASE_BACKUP_PROOF_MISSING')
+    key=keys[0]
+    if not re.match(r'^(?:[0-9]+:)?'+str(major)+r'\.',baseline[key]):raise ValueError('SYSTEM_SECURITY_DATABASE_BACKUP_PROOF_MISSING')
+    return key,baseline[key],expected[key]
+
+def runtime_psql_vendor_bytes(record,raw,controls,proof):
+    paths=validate_runtime_database_client_proof(proof,proof.get('major'))
+    if not isinstance(record,dict)or record.get('package')!='postgresql-client-'+str(proof['major'])or record.get('architecture')not in ['amd64','arm64']or type(record.get('size'))is not int or record['size']!=len(raw)or record.get('sha256')!=hashlib.sha256(raw).hexdigest():raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    actual_controls=debian_archive_members(raw)
+    if actual_controls!=controls:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    fields={}
+    for line in actual_controls.get('control',b'').decode('utf-8').splitlines():
+        if line[:1].isspace()or ': 'not in line:continue
+        key,value=line.split(': ',1)
+        if key in fields:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        fields[key]=value
+    if any(fields.get(key)!=record.get(field)for key,field in [('Package','package'),('Version','version'),('Architecture','architecture')]):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    payload=runtime_archive_payload(raw,runtime_payload_layout())
+    if {path:payload.get(path)for path in paths.values()}!=proof['files']:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    selected=paths['psql'];member=selected.removeprefix('/')
+    content=debian_archive_members(raw,'data',wanted={member})[member]
+    if len(content)!=proof['files'][selected]['size']or hashlib.sha256(content).hexdigest()!=proof['files'][selected]['sha256']:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    return content
+
+def prepare_runtime_psql_authority(journal,backup):
+    # Independent Before authority, deliberately outside payload.archives.
+    # Only the owned systemd recovery lane can later use it to publish a file.
+    database=journal.get('database')
+    if not isinstance(database,dict)or database.get('sharedReadOnly')or journal.get('sharedDatabase')is not None or not journal.get('systemdPolicy'):return None
+    original=journal.get('backupDatabase')or database
+    _,major,proof,_=runtime_database_client_authority(original,journal)
+    key,version,_=runtime_psql_package(journal,major);name,architecture=key.split(':')
+    record,raw,controls=acquire_runtime_debian_archive(name,version,architecture,role='before')
+    if record.get('version')!=version or record.get('architecture')!=architecture:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    runtime_psql_vendor_bytes(record,raw,controls,proof)
+    if runtime_database_client_files(major)!=proof:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_CHANGED')
+    root=backup/'client-authority';root.mkdir(mode=0o700)
+    info=root.lstat()
+    if not stat.S_ISDIR(info.st_mode)or info.st_uid!=0 or info.st_mode&0o077 or root.resolve()!=root:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    file='before-postgresql-client-'+str(major)+'-'+architecture+'.deb'
+    write_runtime_evidence_file(root/file,raw);sync_runtime_evidence_directory(root)
+    value={'version':1,'binding':runtime_psql_authority_binding(journal,proof),'clientMajor':major,'package':key,
+        'clientToolsHash':runtime_boot_record_hash(proof),'consumer':{'record':record,'file':file,
+        'controls':{part:hashlib.sha256(data).hexdigest()for part,data in controls.items()}}}
+    data=json.dumps(value,sort_keys=True,separators=(',',':')).encode()
+    write_runtime_evidence_file(backup/'psql-authority.json',data);sync_runtime_evidence_directory(backup)
+    return {'version':1,'file':'psql-authority.json','size':len(data),'sha256':hashlib.sha256(data).hexdigest(),'binding':value['binding']}
+
+def runtime_psql_before_authority(journal,proof,local_legacy=False):
+    major=proof['major'];key,version,_=runtime_psql_package(journal,major);name,architecture=key.split(':')
+    descriptor=journal.get('psqlAuthority')
+    if descriptor is None:
+        if not local_legacy:return None
+        # No download, snapshot refresh, Latest selection or re-signing here.
+        try:record,raw,controls=authenticated_debian_archive(name,version,architecture,before=True)
+        except ValueError as error:
+            if str(error)in ['SYSTEM_SECURITY_ARCHIVE_NOT_CACHED','SYSTEM_SECURITY_BEFORE_INDEX_UNAVAILABLE']:return None
+            raise
+        value=None
+    else:
+        binding=runtime_psql_authority_binding(journal,proof)
+        if not isinstance(descriptor,dict)or set(descriptor)!={'version','file','size','sha256','binding'}or type(descriptor.get('version'))is not int or descriptor['version']!=1 or descriptor['file']!='psql-authority.json'or descriptor['binding']!=binding or type(descriptor.get('size'))is not int or not 0<descriptor['size']<=1024*1024 or not re.fullmatch(r'[a-f0-9]{64}',descriptor.get('sha256','')):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        backup=runtime_dump_directory(journal)
+        metadata=runtime_payload_regular(backup/descriptor['file'],1024*1024,private=True,content=True)
+        if metadata['mode']!=0o600 or metadata['size']!=descriptor['size']or metadata['sha256']!=descriptor['sha256']:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        value=json.loads(metadata['content'])
+        if not isinstance(value,dict)or set(value)!={'version','binding','clientMajor','package','clientToolsHash','consumer'}or type(value.get('version'))is not int or value['version']!=1 or value['binding']!=binding or type(value.get('clientMajor'))is not int or value['clientMajor']!=major or value['package']!=key or value['clientToolsHash']!=runtime_boot_record_hash(proof):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        consumer=value['consumer'];file='before-postgresql-client-'+str(major)+'-'+architecture+'.deb'
+        if not isinstance(consumer,dict)or set(consumer)!={'record','file','controls'}or consumer['file']!=file:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        root=backup/'client-authority';info=root.lstat()
+        if not stat.S_ISDIR(info.st_mode)or info.st_uid!=0 or info.st_mode&0o077 or root.resolve()!=root or {path.name for path in root.iterdir()}!={file}:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        archive=runtime_payload_regular(root/file,256*1024*1024,private=True,content=True);record=consumer['record'];raw=archive['content'];controls=debian_archive_members(raw)
+        if archive['mode']!=0o600 or not isinstance(record,dict)or archive['size']!=record.get('size')or archive['sha256']!=record.get('sha256')or consumer['controls']!={part:hashlib.sha256(data).hexdigest()for part,data in controls.items()}:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    if record.get('version')!=version or record.get('architecture')!=architecture:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    content=runtime_psql_vendor_bytes(record,raw,controls,proof)
+    return {'record':record,'content':content,'descriptor':descriptor,'sidecar':value}
+
+class _RuntimePsqlRepairScope:
+    def __init__(self,journal,path,proof,authority,lock_fd):
+        self.binding=runtime_psql_authority_binding(journal,proof);self.proof=proof;self.authority=authority
+        self.path=path;self.lock_fd=lock_fd;self.lock_identity=verify_runtime_client_repair_lock(lock_fd)
+        self.boot=pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip();self.repaired=False
+
+def qualify_runtime_psql_repair(journal,path):
+    fd=_RUNTIME_CLIENT_REPAIR_LOCK_FD
+    if fd is None or not runtime_boot_owned_client_recovery(journal):return None
+    verify_runtime_client_repair_lock(fd)
+    if path!=pathlib.Path('/var/lib/incudal-system-security/runtime-maintenance.json'):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    database=runtime_boot_backup_database(journal,_check_clients=False)
+    paths,major,proof,_=runtime_database_client_authority(database,journal)
+    key,before,expected=runtime_psql_package(journal,major)
+    # An unknown client upgrade is not authority to install old executables.
+    if before!=expected:return None
+    boot=pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    repairs=journal.get('psqlRepairs',{})
+    if not isinstance(repairs,dict)or len(repairs)>3:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    pending=repairs.get(boot)
+    if pending is not None and not isinstance(pending,dict):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    try:os.lstat(paths['psql'])
+    except FileNotFoundError as error:
+        if error.errno!=errno.ENOENT:raise
+    else:
+        if pending is None or pending.get('state')=='published':return None
+    try:current=runtime_database_client_files(major);observed=current['files']
+    except _RuntimeDatabaseClientObservationUnavailable as error:observed=error.observed
+    if not isinstance(observed,dict)or set(observed)!=set(paths.values())or any(observed[path]!=record for path,record in proof['files'].items()if path!=paths['psql'])or observed[paths['psql']]not in [None,proof['files'][paths['psql']]]:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    states=debian_package_states();baseline,candidates,_,planned=validated_runtime_package_plan(journal)
+    if states.keys()!=baseline.keys()or any(record.get('version')not in [baseline[name],candidates[name]]for name,record in states.items())or any(record.get('status')!='installed'and name.split(':')[0]not in planned and not(name.split(':')[0]=='systemd'and record.get('status')in ['triggers-awaited','triggers-pending'])for name,record in states.items())or states[key]!={'version':before,'status':'installed'}:raise ValueError('SYSTEM_SECURITY_RUNTIME_PACKAGE_BASELINE_CHANGED')
+    authority=runtime_psql_before_authority(journal,proof,local_legacy=True)
+    if authority is None:return None
+    verify_runtime_original_dumps(journal)
+    return _RuntimePsqlRepairScope(journal,path,proof,authority,fd)
+
+def runtime_psql_directory_identity(info):
+    return {'device':info.st_dev,'inode':info.st_ino,'mode':stat.S_IMODE(info.st_mode),'uid':info.st_uid,'gid':info.st_gid}
+
+def runtime_psql_no_acl(fd):
+    if any(name in ['system.posix_acl_access','system.posix_acl_default','security.capability']for name in os.listxattr(fd)):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+
+def runtime_psql_published_identity(path,expected):
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+    try:
+        info=os.fstat(fd);runtime_psql_no_acl(fd)
+        if not stat.S_ISREG(info.st_mode)or info.st_uid!=0 or info.st_nlink!=1 or info.st_mode&0o022 or {'device':info.st_dev,'inode':info.st_ino}!=expected or not os.path.samestat(info,os.lstat(path)):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    finally:os.close(fd)
+
+def runtime_psql_rename_noreplace(parent,source,target):
+    import ctypes
+    if sys.platform!='linux'or '/'in source or '/'in target or source==target:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    library=ctypes.CDLL(None,use_errno=True);rename=getattr(library,'renameat2',None)
+    if rename is None:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_NOREPLACE_UNAVAILABLE')
+    rename.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint];rename.restype=ctypes.c_int
+    if rename(parent,os.fsencode(source),parent,os.fsencode(target),1)!=0:
+        code=ctypes.get_errno()
+        if code==errno.EEXIST:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_TARGET_APPEARED')
+        raise OSError(code,'PostgreSQL client no-clobber publication failed')
+
+def restore_runtime_missing_psql(journal,recovery,path,failure,scope):
+    if scope is None:return False
+    if type(scope)is not _RuntimePsqlRepairScope or _RUNTIME_CLIENT_REPAIR_LOCK_FD!=scope.lock_fd or verify_runtime_client_repair_lock(scope.lock_fd)!=scope.lock_identity or not isinstance(failure,RuntimeBootClientValidationFailed)or scope.path!=path or scope.binding!=runtime_psql_authority_binding(journal,scope.proof)or not runtime_boot_owned_client_recovery(journal):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    boot=pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip();lineage=runtime_systemd_policy_lineage(journal)
+    if boot!=scope.boot or recovery.get('bootId')!=boot or recovery.get('drainConfirmed')is not True or failure.boot_id!=boot or failure.token!=recovery.get('token')or failure.origin_hash!=runtime_systemd_origin_hash(journal['systemdPolicy'])or not any(policy['bootId']==boot and policy['token']==failure.token for policy in lineage[1:]):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    _,_,launches=runtime_boot_database_start_records(journal,recovery)
+    if not launches or launches[-1].get('state')!='started'or not isinstance(launches[-1].get('native'),dict):raise ValueError('SYSTEM_SECURITY_DATABASE_PROCESS_CHANGED')
+    native=runtime_boot_database_native(journal['database'],runtime_boot_database_execution(journal['database']))
+    if native!=launches[-1]['native']:raise ValueError('SYSTEM_SECURITY_DATABASE_PROCESS_CHANGED')
+    verify_runtime_original_dumps(journal);verify_runtime_systemd_package_authority(journal,archives=True)
+    verify_runtime_payload(journal,archives=True);verify_runtime_node_authority(journal,require='mixed')
+    verify_runtime_integrity();verify_runtime_financial_integrity(journal['backend']['app'])
+    fresh=qualify_runtime_psql_repair(journal,path)
+    if fresh is None or fresh.binding!=scope.binding or fresh.authority['record']!=scope.authority['record']:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    deadline=time.monotonic()+30;psql=runtime_database_client_paths(scope.proof['major'])['psql'];target=pathlib.Path(psql);program=scope.proof['files'][psql];data=scope.authority['content']
+    parents=runtime_payload_parents(psql)
+    if len(parents)!=len(target.parents):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    parent=os.open(target.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        parent_identity=runtime_psql_directory_identity(os.fstat(parent));runtime_psql_no_acl(parent)
+        def checked():
+            if time.monotonic()>=deadline or _RUNTIME_CLIENT_REPAIR_LOCK_FD!=scope.lock_fd or verify_runtime_client_repair_lock(scope.lock_fd)!=scope.lock_identity:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_DEADLINE_OR_LOCK_LOST')
+            if runtime_psql_directory_identity(os.fstat(parent))!=parent_identity or runtime_psql_directory_identity(target.parent.lstat())!=parent_identity:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_PARENT_CHANGED')
+            for ancestor,before in parents:
+                after=ancestor.lstat()
+                if not os.path.samestat(before,after)or any(getattr(before,field)!=getattr(after,field)for field in ['st_mode','st_uid','st_gid']):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_PARENT_CHANGED')
+            runtime_psql_no_acl(parent)
+            if runtime_boot_database_native(journal['database'],runtime_boot_database_execution(journal['database']))!=native:raise ValueError('SYSTEM_SECURITY_DATABASE_PROCESS_CHANGED')
+        checked();repairs=journal.setdefault('psqlRepairs',{});intent=repairs.get(boot)
+        binding=runtime_boot_record_hash({'origin':scope.binding,'bootId':boot,'token':failure.token,'backup':journal['backup'],'clientTools':scope.proof,'authority':scope.authority['record'],'dumpEvidence':journal['dumpEvidence'],'path':psql})
+        if intent is None:
+            try:os.stat(target.name,dir_fd=parent,follow_symlinks=False)
+            except FileNotFoundError as error:
+                if error.errno!=errno.ENOENT:raise
+            else:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_TARGET_APPEARED')
+            intent={'version':1,'bootId':boot,'token':failure.token,'binding':binding,'path':psql,'parent':parent_identity,
+                'temporary':target.name+'.incudal-repair-'+uuid.uuid4().hex,'state':'intent','fileIdentity':None}
+            repairs[boot]=intent;write_runtime_maintenance(journal,path.parent)
+        fields={'version','bootId','token','binding','path','parent','temporary','state','fileIdentity'}
+        if not isinstance(intent,dict)or set(intent)!=fields or type(intent.get('version'))is not int or intent['version']!=1 or intent['bootId']!=boot or intent['token']!=failure.token or intent['binding']!=binding or intent['path']!=psql or intent['parent']!=parent_identity or not re.fullmatch(re.escape(target.name)+r'\.incudal-repair-[a-f0-9]{32}',intent.get('temporary',''))or intent['state']not in ['intent','writing','ready','published']:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        if not isinstance(intent['parent'],dict)or set(intent['parent'])!={'device','inode','mode','uid','gid'}or any(type(value)is not int for value in intent['parent'].values()):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        temporary=intent['temporary'];file_identity=intent['fileIdentity']
+        if file_identity is not None and (not isinstance(file_identity,dict)or set(file_identity)!={'device','inode'}or any(type(value)is not int or value<0 for value in file_identity.values())):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        def file_pair(info):return {'device':info.st_dev,'inode':info.st_ino}
+        try:published=os.stat(target.name,dir_fd=parent,follow_symlinks=False)
+        except FileNotFoundError as error:
+            if error.errno!=errno.ENOENT:raise
+            published=None
+        if published is not None:
+            if intent['state']not in ['ready','published']or file_identity is None or file_pair(published)!=file_identity or runtime_payload_regular(target,16*1024*1024)!=program:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_TARGET_APPEARED')
+            if runtime_path_present(target.parent/temporary):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        else:
+            if intent['state']=='published':raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+            checked()
+            created=False
+            try:
+                fd=os.open(temporary,os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,0o600,dir_fd=parent)
+                created=True
+            except FileExistsError:
+                fd=os.open(temporary,os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=parent)
+            try:
+                if created:os.fchown(fd,program['uid'],program['gid']);os.fchmod(fd,0o600)
+                info=os.fstat(fd);runtime_psql_no_acl(fd)
+                if not stat.S_ISREG(info.st_mode)or info.st_uid!=0 or info.st_gid!=program['gid']or info.st_nlink!=1 or stat.S_IMODE(info.st_mode)not in [0o600,program['mode']]or file_identity is not None and file_pair(info)!=file_identity:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+                if file_identity is None:
+                    if not created or intent['state']!='intent'or info.st_size!=0 or stat.S_IMODE(info.st_mode)!=0o600:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_UNREGISTERED_TEMPORARY')
+                    intent['fileIdentity']=file_pair(info);file_identity=intent['fileIdentity'];intent['state']='writing'
+                    os.fsync(fd);os.fsync(parent);write_runtime_maintenance(journal,path.parent)
+                if info.st_size>len(data):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+                prefix=bytearray()
+                while len(prefix)<info.st_size:
+                    checked();block=os.read(fd,min(262144,info.st_size-len(prefix)))
+                    if not block:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+                    prefix.extend(block)
+                if bytes(prefix)!=data[:len(prefix)]:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+                view=memoryview(data)[len(prefix):]
+                while view:
+                    checked();written=os.write(fd,view[:262144])
+                    if written<=0:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+                    view=view[written:]
+                os.fchown(fd,program['uid'],program['gid']);os.fchmod(fd,program['mode']);os.fsync(fd);runtime_psql_no_acl(fd)
+                checked()
+                if file_pair(os.fstat(fd))!=file_identity or runtime_payload_regular(target.parent/temporary,16*1024*1024)!=program:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+                intent['state']='ready';os.fsync(parent);write_runtime_maintenance(journal,path.parent)
+                checked();runtime_psql_rename_noreplace(parent,temporary,target.name);os.fsync(parent)
+            finally:os.close(fd)
+            published=os.stat(target.name,dir_fd=parent,follow_symlinks=False)
+            if file_pair(published)!=file_identity or runtime_payload_regular(target,16*1024*1024)!=program:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        checked();runtime_psql_published_identity(target,file_identity);verify_runtime_database_clients(journal.get('backupDatabase')or journal['database'],journal)
+        intent['state']='published';write_runtime_maintenance(journal,path.parent);scope.repaired=True
+        return True
+    finally:os.close(parent)
+
+def runtime_psql_boot_confirmation(journal,recovery):
+    bridge=recovery.get('psqlBootRecovery')
+    if bridge is None:return None
+    fields={'version','bootId','token','originHash','repairBinding','dumpHash','confirmation','state'}
+    if not isinstance(bridge,dict)or set(bridge)!=fields or type(bridge.get('version'))is not int or bridge['version']!=1 or bridge['bootId']!=recovery.get('bootId')or bridge['token']!=recovery.get('token')or bridge['originHash']!=runtime_systemd_origin_hash(journal['systemdPolicy'])or recovery.get('drainConfirmed')is not True or bridge['state']not in ['dumping','confirming','confirmed']:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    original=runtime_boot_backup_database(journal);_,_,proof,_=runtime_database_client_authority(original,journal)
+    source=runtime_psql_before_authority(journal,proof,local_legacy=True)
+    if source is None:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    psql=runtime_database_client_paths(proof['major'])['psql'];repair=journal.get('psqlRepairs',{}).get(recovery['bootId'])
+    binding=runtime_boot_record_hash({'origin':runtime_psql_authority_binding(journal,proof),'bootId':recovery['bootId'],'token':recovery['token'],'backup':journal['backup'],'clientTools':proof,'authority':source['record'],'dumpEvidence':journal['dumpEvidence'],'path':psql})
+    repair_fields={'version','bootId','token','binding','path','parent','temporary','state','fileIdentity'}
+    if not isinstance(repair,dict)or set(repair)!=repair_fields or type(repair.get('version'))is not int or repair['version']!=1 or repair['bootId']!=recovery['bootId']or repair['token']!=recovery['token']or repair['state']!='published'or repair['binding']!=binding or bridge['repairBinding']!=binding or repair['path']!=psql or not isinstance(repair.get('fileIdentity'),dict)or set(repair['fileIdentity'])!={'device','inode'}or any(type(value)is not int or value<0 for value in repair['fileIdentity'].values())or not isinstance(repair.get('temporary'),str)or not re.fullmatch(r'psql\.incudal-repair-[a-f0-9]{32}',repair['temporary'])or not isinstance(repair.get('parent'),dict)or set(repair['parent'])!={'device','inode','mode','uid','gid'}or any(type(value)is not int for value in repair['parent'].values()):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    parents=runtime_payload_parents(psql)
+    if len(parents)!=len(pathlib.Path(psql).parents)or runtime_psql_directory_identity(parents[-1][1])!=repair['parent']:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_PARENT_CHANGED')
+    info=os.lstat(psql)
+    if {'device':info.st_dev,'inode':info.st_ino}!=repair['fileIdentity']or runtime_path_present(pathlib.Path(psql).parent/repair['temporary']):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    runtime_psql_published_identity(psql,repair['fileIdentity'])
+    _,_,launches=runtime_boot_database_start_records(journal,recovery)
+    if not launches or runtime_boot_database_native(journal['database'],runtime_boot_database_execution(journal['database']))!=launches[-1].get('native'):raise ValueError('SYSTEM_SECURITY_DATABASE_PROCESS_CHANGED')
+    current=database_runtime_proof(journal=journal)
+    if not runtime_boot_database_launch_matches(launches[-1],current):raise ValueError('SYSTEM_SECURITY_DATABASE_PROCESS_CHANGED')
+    if bridge['state']=='dumping':
+        if bridge['dumpHash']is not None or bridge['confirmation']is not None:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        return None
+    if recovery.get('dumpPending')is not False or bridge['dumpHash']!=runtime_boot_record_hash(recovery.get('dump')):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    runtime_new_boot_dump(journal,recovery);confirm_runtime_boot_dump(journal,runtime_active_systemd_policy(journal))
+    if bridge['state']=='confirming':
+        if bridge['confirmation']is not None:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        return None
+    confirmation=runtime_systemd_boot_confirmation(journal)
+    if not isinstance(confirmation,dict)or confirmation!=bridge['confirmation']:raise ValueError('SYSTEM_SECURITY_SYSTEMD_BOOT_RECOVERY_PENDING')
+    return confirmation
+
 def database_runtime_proof(shared_read_only=False,journal=None):
     clusters=json.loads(command(['pg_lsclusters','--json'],20))
     if not isinstance(clusters,list)or any(not isinstance(row,dict)or type(row.get('running'))is not int or row['running']not in [0,1]for row in clusters):raise ValueError('SYSTEM_SECURITY_DATABASE_CLUSTER_UNREVIEWED')
@@ -3728,6 +4057,8 @@ def install_runtime_patches(changes,backend,database,value,expected):
     if database.get('sharedReadOnly'):journal['sharedDatabase']=database
     if systemd_policy:journal['systemdPolicy']=systemd_policy
     if payload:journal['payloadEvidence']=payload
+    psql_authority=prepare_runtime_psql_authority(journal,backup)
+    if psql_authority is not None:journal['psqlAuthority']=psql_authority
     verify_runtime_node_authority(journal,current=backend,require='before')
     clients,_=verify_runtime_database_clients(backup_database)
     size=int(command(['runuser','-u','postgres','--',clients['psql'],'-X','-At','-d','incudal','-c',"SELECT pg_database_size('incudal')"],20))
@@ -3800,7 +4131,7 @@ def write_runtime_maintenance(value,root=pathlib.Path('/var/lib/incudal-system-s
     finally:
         if os.path.exists(name):os.unlink(name)
 
-def restore_runtime_backup_failure(journal,path,error,boot_dump=None):
+def restore_runtime_backup_failure(journal,path,error,boot_dump=None,_psql_repair=None):
     # A missing/changed dump client may block further maintenance, but does
     # not authorize another install or leaving proven services stopped. Keep
     # every original dump/policy and validate current code before any start.
@@ -3818,7 +4149,7 @@ def restore_runtime_backup_failure(journal,path,error,boot_dump=None):
     elif current!=baseline or any(record['status']!='installed'for record in states.values()):raise ValueError('SYSTEM_SECURITY_RUNTIME_PACKAGE_BASELINE_CHANGED')
     if not journal.get('activationOnly')and any(record['status']!='installed'and key.split(':')[0]not in planned and not(key.split(':')[0]=='systemd'and journal.get('systemdPolicy')and record['status']in ['triggers-awaited','triggers-pending'])for key,record in states.items()):raise ValueError('SYSTEM_SECURITY_RUNTIME_PACKAGE_BASELINE_CHANGED')
     backend=journal['backend'];database=journal.get('database');shared=journal.get('sharedDatabase')
-    boot_recovery=None;boot_context=None;pre_backend=None;boot_launch=None
+    boot_recovery=None;boot_context=None;pre_backend=None;boot_launch=None;psql_confirmation=None;psql_error=None
     if boot_dump is not None:
         if not isinstance(boot_dump,(RuntimeBootDumpExecutionFailed,RuntimeBootClientValidationFailed)):raise ValueError('SYSTEM_SECURITY_RUNTIME_JOURNAL_INVALID')
         client_failure=isinstance(boot_dump,RuntimeBootClientValidationFailed)
@@ -3843,9 +4174,36 @@ def restore_runtime_backup_failure(journal,path,error,boot_dump=None):
         else:
             state=dict(line.split('=',1)for line in command(['systemctl','show','incudal-backend.service','--property=MainPID,ActiveState,Result'],20).splitlines()if '='in line)
             if not runtime_boot_drain_confirmed(journal,boot_recovery,state):raise ValueError('SYSTEM_SECURITY_BACKEND_DRAIN_UNCONFIRMED')
-        if database is not None:restore_runtime_boot_owned_database(journal,boot_recovery,path,failure=boot_dump)
+        if database is not None:
+            if _psql_repair is None:restore_runtime_boot_owned_database(journal,boot_recovery,path,failure=boot_dump)
+            else:restore_runtime_boot_owned_database(journal,boot_recovery,path,failure=boot_dump,_psql_repair=_psql_repair)
         verify_runtime_boot_dump_database(journal,boot_recovery)
         verify_runtime_financial_integrity(backend['app'])
+        psql_confirmation=runtime_psql_boot_confirmation(journal,boot_recovery)
+        if psql_confirmation is None and (boot_recovery.get('psqlBootRecovery')is not None or _psql_repair is not None and _psql_repair.repaired):
+            stage='new-boot-dump'
+            try:
+                if pre_backend is not None and boot_recovery.get('dumpPending')is not False:raise ValueError('SYSTEM_SECURITY_BACKEND_DRAIN_UNCONFIRMED')
+                bridge=boot_recovery.get('psqlBootRecovery')
+                if bridge is None:
+                    bridge={'version':1,'bootId':boot,'token':boot_dump.token,'originHash':boot_dump.origin_hash,
+                        'repairBinding':journal['psqlRepairs'][boot]['binding'],'state':'dumping','dumpHash':None,'confirmation':None}
+                    boot_recovery['psqlBootRecovery']=bridge;write_runtime_maintenance(journal,path.parent)
+                runtime_new_boot_dump(journal,boot_recovery)
+                bridge.update(state='confirming',dumpHash=runtime_boot_record_hash(boot_recovery['dump']));write_runtime_maintenance(journal,path.parent)
+                ensure_runtime_systemctl_policy(journal)
+                stage='new-boot-confirmation';confirmation=runtime_systemd_boot_confirmation(journal)
+                if not isinstance(confirmation,dict)or confirmation.get('bootId')!=boot:raise ValueError('SYSTEM_SECURITY_SYSTEMD_BOOT_RECOVERY_PENDING')
+                bridge.update(state='confirmed',confirmation=confirmation);write_runtime_maintenance(journal,path.parent)
+                psql_confirmation=runtime_psql_boot_confirmation(journal,boot_recovery)
+            except (ValueError,OSError)as secondary:
+                psql_error=secondary
+                failures=boot_recovery.setdefault('psqlBootRecoveryFailures',[])
+                if not isinstance(failures,list)or len(failures)>=3:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')from secondary
+                code=str(secondary)if isinstance(secondary,ValueError)and re.fullmatch(r'SYSTEM_SECURITY_[A-Z0-9_]{1,200}',str(secondary))else'SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_BOOT_FAILED'
+                failures.append({'stage':stage,'error':code,'errno':getattr(secondary,'errno',None),
+                    'originalError':error,'repairBinding':journal['psqlRepairs'][boot]['binding']})
+                write_runtime_maintenance(journal,path.parent)
         boot_context={'version':1,'bootId':boot,'token':boot_dump.token,'originHash':boot_dump.origin_hash,'attemptCount':len(prefix),'attemptsHash':runtime_boot_record_hash(prefix)}
         if client_failure:boot_context['clientFailure']=boot_dump.client_failure
         if boot_launch is not None:
@@ -3900,6 +4258,10 @@ def restore_runtime_backup_failure(journal,path,error,boot_dump=None):
         boot_recovery['serviceRecovery']={**boot_context,'backend':current_backend,'launchHash':runtime_boot_record_hash(boot_launch)}
     journal['backupRecovery']={'error':error,'backendPID':current_backend['pid'],'checkedAt':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())}
     write_runtime_maintenance(journal,path.parent)
+    if psql_error is not None:raise psql_error from boot_dump
+    if psql_confirmation is not None:
+        confirmation=runtime_psql_boot_confirmation(journal,boot_recovery)
+        return {'bootId':boot_recovery['bootId'],'confirmation':confirmation}
     raise ValueError(error)
 
 def recover_runtime_maintenance(path=pathlib.Path('/var/lib/incudal-system-security/runtime-maintenance.json')):
@@ -3947,14 +4309,19 @@ def recover_runtime_maintenance(path=pathlib.Path('/var/lib/incudal-system-secur
     clean_service_policy()
     installation_started=journal['phase']in ['installing','installed']
     if database is not None:verify_runtime_database_files(database)
+    psql_repair=qualify_runtime_psql_repair(journal,path)
     try:boot_recovery=prepare_runtime_boot_recovery(journal)if journal.get('systemdPolicy')else None
     except(RuntimeBootDumpExecutionFailed,RuntimeBootClientValidationFailed)as error:
-        restore_runtime_backup_failure(journal,path,str(error),boot_dump=error)
+        if psql_repair is None:boot_recovery=restore_runtime_backup_failure(journal,path,str(error),boot_dump=error)
+        else:boot_recovery=restore_runtime_backup_failure(journal,path,str(error),boot_dump=error,_psql_repair=psql_repair)
+        if not isinstance(boot_recovery,dict)or not isinstance(boot_recovery.get('confirmation'),dict):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
     except ValueError as error:
         if str(error)not in BOOT_CLIENT_FAILURE_CODES:raise
         request=runtime_boot_client_recovery_request(journal,str(error))
         if request is None and runtime_boot_owned_client_recovery(journal):raise
-        restore_runtime_backup_failure(journal,path,str(error),boot_dump=request)
+        if psql_repair is None:boot_recovery=restore_runtime_backup_failure(journal,path,str(error),boot_dump=request)
+        else:boot_recovery=restore_runtime_backup_failure(journal,path,str(error),boot_dump=request,_psql_repair=psql_repair)
+        if not isinstance(boot_recovery,dict)or not isinstance(boot_recovery.get('confirmation'),dict):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
     boot_confirmation=boot_recovery.get('confirmation')if boot_recovery else None
     if boot_recovery is None and not journal.get('drainConfirmed')and command(['systemctl','show','incudal-backend.service','--property=Result','--value'],20)!='success':raise ValueError('SYSTEM_SECURITY_BACKEND_DRAIN_UNCONFIRMED')
     if boot_recovery and boot_recovery.get('unstarted'):installation_started=False
@@ -4145,9 +4512,22 @@ def runtime_backup_evidence(backup,journal):
                 if value['mode']!=0o600 or value['sha256']!=record.get('sha256')or value['size']!=record.get('size'):raise ValueError('SYSTEM_SECURITY_RUNTIME_ARCHIVE_CHANGED')
                 files.append(directory/file)
             directories.append(directory)
+    if journal.get('psqlAuthority')is not None:
+        original=journal.get('backupDatabase')or journal.get('database')
+        _,_,clients,_=runtime_database_client_authority(original,journal)
+        authority=runtime_psql_before_authority(journal,clients)
+        if authority is None or authority['sidecar']is None:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        directory=backup/'client-authority';archive=directory/authority['sidecar']['consumer']['file']
+        if runtime_path_present(directory)and directory.resolve()!=directory:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        files.append(archive);directories.append(directory);allowed|={'psql-authority.json','client-authority'}
+    repairs=journal.get('psqlRepairs',{})
+    if not isinstance(repairs,dict)or len(repairs)>3:raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+    for boot,repair in repairs.items():
+        if not isinstance(repair,dict)or set(repair)!={'version','bootId','token','binding','path','parent','temporary','state','fileIdentity'}or type(repair.get('version'))is not int or repair['version']!=1 or repair.get('bootId')!=boot or repair.get('state')!='published'or not re.fullmatch(r'/usr/lib/postgresql/(?:14|15|16|17|18)/bin/psql',repair.get('path',''))or not re.fullmatch(r'psql\.incudal-repair-[a-f0-9]{32}',repair.get('temporary',''))or not re.fullmatch(r'[a-f0-9]{64}',repair.get('binding',''))or not any(policy['bootId']==boot and policy['token']==repair.get('token')for policy in runtime_systemd_policy_lineage(journal)[1:]):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
+        if runtime_path_present(pathlib.Path(repair['path']).parent/repair['temporary']):raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_REPAIR_AUTHORITY_INVALID')
     for file in backup.iterdir():
         if file.name not in allowed:raise ValueError('SYSTEM_SECURITY_UNTRUSTED_PATH')
-        if file.name in ['archives','conffiles','conffile-failures','policy-failures']:continue
+        if file.name in ['archives','conffiles','conffile-failures','policy-failures','client-authority']:continue
         metadata=file.lstat()
         if not stat.S_ISREG(metadata.st_mode)or metadata.st_uid!=0 or metadata.st_nlink!=1 or metadata.st_mode&0o077:raise ValueError('SYSTEM_SECURITY_UNTRUSTED_PATH')
         files.append(file)

@@ -33,7 +33,8 @@ def lane(module):
         check(stat.S_ISREG(s.st_mode) and s.st_uid == 0 and s.st_nlink == 1 and not s.st_mode & 0o077,
               'INVALID_MAINTENANCE_LOCK')
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        with module.runtime_client_repair_lock(fd):
+            yield
     finally:
         os.close(fd)
 
@@ -202,51 +203,46 @@ def fault(module, before, cut, identity, saved, report=None):
         module.database_runtime_proof = observe_before_sql
         try:
             progress('recover', 'before')
-            try:
-                module.recover_runtime_maintenance(JOURNAL)
-            except ValueError as exc:
-                check(str(exc) in CLIENT_ERRORS, 'UNEXPECTED_PG_CLIENT_ERROR')
-            else:
-                raise ValueError('MISSING_PG_CLIENT_ACCEPTED')
+            module.recover_runtime_maintenance(JOURNAL)
+            check(client.exists() and module.runtime_payload_regular(client, 16 * 1024**2) == original_client,
+                  'PRODUCT_PG_CLIENT_REPAIR_MISSING')
             progress('recover', 'after')
         finally:
             module.database_runtime_proof = sql_probe
         progress('recovery-receipt', 'before')
         recovery = read(JOURNAL)['bootRecoveries'][identity['boot']]
         launches = recovery['databaseServiceRecoveryLaunches']
+        repair = read(JOURNAL).get('psqlRepairs', {}).get(identity['boot'])
         check(len(launches) == 1 and launches[0]['state'] == 'started' and launches[0]['database'] is None and
-              observed and launches[0]['native'] == observed[-1] and 'databaseServiceRecovery' not in recovery,
-              'MISSING_NATIVE_LAUNCH_BEFORE_SQL')
+              observed and launches[0]['native'] == observed[0] and 'databaseServiceRecovery' in recovery and
+              isinstance(repair, dict) and repair.get('state') == 'published' and
+              isinstance(recovery.get('psqlBootRecovery'), dict) and recovery.get('dumpPending') is False,
+              'PRODUCT_PG_CLIENT_REPAIR_OR_NATIVE_LAUNCH_UNCONFIRMED')
         saved(ROOT / 'injected-client.json', {'client': original_client, 'nativeLaunch': launches[0],
-                                              'path': str(retained)})
+                                              'path': str(retained), 'automaticPsqlRepair': True,
+                                              'repairBinding': repair['binding']})
         progress('recovery-receipt', 'after')
     return client, retained
 
 
 def restore_client(module, before, client, retained):
+    """Read-only evidence of the product's repair; never restore from the fixture."""
     record = read(ROOT / 'injected-client.json')
     proof = module.runtime_payload_regular(retained, 128 * 1024**2)
-    check(not client.exists() and record['path'] == str(retained) and proof['sha256'] ==
+    check(client.exists() and record.get('automaticPsqlRepair') is True and record['path'] == str(retained) and proof['sha256'] ==
           record['client']['sha256'] == before['vendors']['postgresql-client-16'], 'RETAINED_CLIENT_CHANGED')
     for field in ('mode', 'uid', 'gid', 'size'):
         check(proof[field] == record['client'][field], 'RETAINED_CLIENT_METADATA_CHANGED')
-    retained.rename(client)
-    check(module.runtime_payload_regular(client, 128 * 1024**2)['sha256'] == proof['sha256'],
-          'CLIENT_RESTORATION_FAILED')
+    check(module.runtime_payload_regular(client, 16 * 1024**2) == record['client'],
+          'PRODUCT_CLIENT_RESTORATION_FAILED')
 
 
 def recover(module, before, cut, identity):
     launch = read(ROOT / 'injected-client.json')['nativeLaunch']
     with lane(module):
-        for _ in range(3):
-            try:
-                module.recover_runtime_maintenance(JOURNAL)
-            except ValueError as exc:
-                check(str(exc) in CLIENT_ERRORS, 'UNEXPECTED_RECOVERY_ERROR')
-            if not JOURNAL.exists():
-                break
-            state = read(JOURNAL)['bootRecoveries'][identity['boot']]
-            check(state['databaseServiceRecoveryLaunches'] == [launch], 'SECOND_PG_LAUNCH')
+        module.recover_runtime_maintenance(JOURNAL)
+        state = read(JOURNAL)['bootRecoveries'][identity['boot']]
+        check(state['databaseServiceRecoveryLaunches'] == [launch], 'SECOND_PG_LAUNCH')
         completed = read(JOURNAL.parent / cut['backup'] / 'completed.json')
         check(completed['phase'] == 'activated' and completed['bootConfirmation']['bootId'] == identity['boot'] and
               module.runtime_systemd_origin_hash(completed['systemdPolicy']) ==

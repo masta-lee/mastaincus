@@ -668,8 +668,9 @@ class FaultCheckpointTests(unittest.TestCase):
         self.identity={'id':'b'*32,'boot':self.boot}
         self.killed=False
         self.events,self.saved,self.commands=[],[],[]
-        self.client=SimpleNamespace(with_name=lambda name:self.retained,rename=Mock())
-        self.retained=SimpleNamespace(exists=lambda:False)
+        self.restored=False
+        self.client=SimpleNamespace(with_name=lambda name:self.retained,rename=Mock(),exists=lambda:self.restored)
+        self.retained=SimpleNamespace(exists=lambda:False,rename=Mock())
         self.native={'pid':42,'start':'100'}
         self.launch={'state':'started','database':None,'native':{'pid':43,'start':'200'}}
         self.sql=Mock(return_value=dict(self.native))
@@ -679,16 +680,18 @@ class FaultCheckpointTests(unittest.TestCase):
             runtime_boot_database_execution=Mock(side_effect=lambda database:
                 {'pid':0,'active':'failed','result':'signal'} if self.killed else {'pid':42,'active':'active','result':'success'}),
             runtime_boot_database_native=Mock(return_value=dict(self.native)),
-            runtime_payload_regular=Mock(return_value={'sha256':'a'*64}),
+            runtime_payload_regular=Mock(return_value={'type':'file','sha256':'a'*64,'size':2048,'mode':0o755,'uid':0,'gid':0}),
             command=Mock(side_effect=self.command),recover_runtime_maintenance=Mock(side_effect=self.recover))
 
     def command(self,args,timeout):
         self.commands.append((args,timeout));self.killed=True
 
     def recover(self,path):
-        self.journal['bootRecoveries']={self.boot:{'databaseServiceRecoveryLaunches':[self.launch]}}
+        self.journal['bootRecoveries']={self.boot:{'databaseServiceRecoveryLaunches':[self.launch],
+            'databaseServiceRecovery':{'launchHash':'c'*64},'dumpPending':False,'psqlBootRecovery':{'confirmation':{}}}}
+        self.journal['psqlRepairs']={self.boot:{'state':'published','binding':'d'*64}}
+        self.restored=True
         self.module.database_runtime_proof()
-        raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
 
     def save(self,path,value):
         self.saved.append((path.name,copy.deepcopy(value)))
@@ -748,11 +751,29 @@ class FaultCheckpointTests(unittest.TestCase):
         self.assertEqual([name for name,value in self.saved],['injected-client.json'])
 
     def test_missing_actual_recovery_row_remains_keyerror_with_last_fixed_checkpoint(self):
-        self.module.recover_runtime_maintenance.side_effect=ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
+        def no_receipt(path):self.restored=True
+        self.module.recover_runtime_maintenance.side_effect=no_receipt
         with self.assertRaises(KeyError) as caught:self.invoke()
         self.assertEqual(caught.exception.args,('bootRecoveries',))
         self.assertEqual(self.events[-1],('recovery-receipt','before'))
         self.assertIs(self.module.database_runtime_proof,self.sql)
+
+    def test_product_client_refusal_is_not_hidden_by_fixture_repair(self):
+        error=ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
+        self.module.recover_runtime_maintenance.side_effect=error
+        with self.assertRaises(ValueError)as caught:self.invoke()
+        self.assertIs(caught.exception,error)
+        self.assertFalse(self.restored);self.retained.rename.assert_not_called()
+        self.assertEqual(self.events[-1],('recover','before'))
+        self.assertIs(self.module.database_runtime_proof,self.sql)
+
+    def test_restore_client_only_verifies_product_published_bytes(self):
+        proof=self.module.runtime_payload_regular.return_value
+        self.restored=True
+        record={'path':str(self.retained),'client':proof,'automaticPsqlRepair':True}
+        with patch.object(transaction,'read',return_value=record):
+            transaction.restore_client(self.module,self.before,self.client,self.retained)
+        self.retained.rename.assert_not_called();self.client.rename.assert_not_called()
 
 
 class DiagnosticFailurePreservationTests(unittest.TestCase):

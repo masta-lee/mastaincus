@@ -4271,4 +4271,436 @@ class FirstBootClientRegressions(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'RUNTIME_JOURNAL_INVALID'):module.runtime_boot_backup_database(retained,_check_clients=False)
             self.assert_first_policy_absent(path,events,state);self.assert_originals(backup,originals)
 
+class RuntimePsqlRepairAuthority(unittest.TestCase):
+    @staticmethod
+    def vendor(major=16,architecture='amd64',original_contents=None):
+        import io,tarfile,hashlib
+        paths=module.runtime_database_client_paths(major)
+        contents={name:(('authenticated original '+name+'\n')*64).encode()for name in paths}if original_contents is None else dict(original_contents)
+        stream=io.BytesIO()
+        with tarfile.open(fileobj=stream,mode='w')as tar:
+            for name,path in paths.items():
+                item=tarfile.TarInfo(path.removeprefix('/'));item.mode=0o755;item.uid=item.gid=0;item.size=len(contents[name]);tar.addfile(item,io.BytesIO(contents[name]))
+        version=str(major)+'.16-1';control=('Package: postgresql-client-'+str(major)+'\nVersion: '+version+'\nArchitecture: '+architecture+'\n').encode()
+        raw=DebianArchive.ar([('debian-binary',b'2.0\n'),('control.tar',DebianArchive.tar([('control',control)])),('data.tar',stream.getvalue())])
+        record={'package':'postgresql-client-'+str(major),'version':version,'architecture':architecture,'size':len(raw),'sha256':hashlib.sha256(raw).hexdigest()}
+        with patch.object(module,'runtime_payload_layout',return_value={}):
+            payload=module.runtime_archive_payload(raw,{})
+        proof={'version':1,'major':major,'files':{path:payload[path]for path in paths.values()}}
+        return record,raw,module.debian_archive_members(raw),proof,contents
+
+    @staticmethod
+    def journal(major=16):
+        journal=SystemdPolicy.journal();version=str(major)+'.16-1'
+        key='postgresql-client-'+str(major)+':amd64'
+        journal['baselinePackages'][key]=version;journal['expectedPackages'][key]=version
+        journal['bootId']=journal['systemdPolicy']['bootId']='11111111-1111-4111-8111-111111111111'
+        journal['backup']='runtime-backup-'+'a'*32
+        journal['backend']={'app':'/opt/incudal','environmentHash':'a'*64,'codeHash':'b'*64,'unitHashes':{},'serviceHash':'c'*64}
+        database=RuntimeDatabaseClients.database()
+        journal['database']=copy.deepcopy(database)
+        return journal
+
+    def test_complete_original_vendor_archive_yields_only_fixed_psql_bytes(self):
+        record,raw,controls,proof,contents=self.vendor()
+        with patch.object(module,'runtime_payload_layout',return_value={}):
+            self.assertEqual(module.runtime_psql_vendor_bytes(record,raw,controls,proof),contents['psql'])
+
+    def test_vendor_record_controls_bytes_and_complete_proof_cannot_drift(self):
+        record,raw,controls,proof,_=self.vendor()
+        for kind in ['sha','size','boolean-size','package','version','architecture','controls','other-client','psql']:
+            r=copy.deepcopy(record);p=copy.deepcopy(proof);c=copy.deepcopy(controls)
+            if kind=='sha':r['sha256']='0'*64
+            elif kind=='size':r['size']+=1
+            elif kind=='boolean-size':r['size']=True
+            elif kind=='package':r['package']='postgresql-client-18'
+            elif kind=='version':r['version']='16.99-1'
+            elif kind=='architecture':r['architecture']='arm64'
+            elif kind=='controls':c['control']+=b'changed'
+            elif kind=='other-client':p['files']['/usr/lib/postgresql/16/bin/pg_dump']['sha256']='0'*64
+            else:p['files']['/usr/lib/postgresql/16/bin/psql']['sha256']='0'*64
+            with self.subTest(kind=kind),patch.object(module,'runtime_payload_layout',return_value={}),self.assertRaises(ValueError):
+                module.runtime_psql_vendor_bytes(r,raw,c,p)
+
+    def test_plain_verifier_still_rejects_missing_without_acquiring_or_repairing(self):
+        flow=RuntimeRecoveryPsql()
+        with flow.client_files()as(_,_,change,_):
+            proof=module.runtime_database_client_files(16);change('psql','missing')
+            with patch.object(module,'acquire_runtime_debian_archive')as acquire,patch.object(module,'restore_runtime_missing_psql')as repair,self.assertRaises(ValueError):
+                module.verify_runtime_database_clients({'major':16,'clientTools':proof})
+            acquire.assert_not_called();repair.assert_not_called()
+
+    def test_original_client18_package_is_not_replaced_by_installed_client16(self):
+        journal=self.journal(18)
+        journal['baselinePackages']['postgresql-client-16:amd64']='16.99-1';journal['expectedPackages']['postgresql-client-16:amd64']='16.99-1'
+        self.assertEqual(module.runtime_psql_package(journal,18),('postgresql-client-18:amd64','18.16-1','18.16-1'))
+
+    def test_enoent_is_not_eacces_eio_or_a_mislabelled_file_exception(self):
+        record,_,_,proof,_=self.vendor();journal=self.journal();journal['backupDatabase']={'major':16,'clientTools':proof}
+        path=pathlib.Path('/var/lib/incudal-system-security/runtime-maintenance.json')
+        for error in [PermissionError(errno.EACCES,'controlled'),OSError(errno.EIO,'controlled'),FileNotFoundError(errno.EACCES,'controlled')]:
+            with self.subTest(error=type(error).__name__),patch.object(module,'_RUNTIME_CLIENT_REPAIR_LOCK_FD',42),patch.object(module,'verify_runtime_client_repair_lock',return_value=(1,2)),patch.object(module,'runtime_boot_owned_client_recovery',return_value=True),patch.object(module,'runtime_boot_backup_database',return_value=journal['backupDatabase']),patch.object(module,'runtime_psql_before_authority')as acquire,patch.object(module.os,'lstat',side_effect=error),self.assertRaises(OSError):
+                module.qualify_runtime_psql_repair(journal,path)
+            acquire.assert_not_called()
+
+    def test_missing_before_cache_is_not_download_permission(self):
+        _,_,_,proof,_=self.vendor();journal=self.journal()
+        with patch.object(module,'authenticated_debian_archive',side_effect=ValueError('SYSTEM_SECURITY_ARCHIVE_NOT_CACHED'))as cached,patch.object(module,'acquire_runtime_debian_archive')as acquire:
+            self.assertIsNone(module.runtime_psql_before_authority(journal,proof,local_legacy=True))
+        cached.assert_called_once_with('postgresql-client-16','16.16-1','amd64',before=True);acquire.assert_not_called()
+
+    def test_old_journal_uses_exact_before_cache_without_rewriting_proof(self):
+        record,raw,controls,proof,contents=self.vendor();journal=self.journal();frozen=copy.deepcopy(journal)
+        with patch.object(module,'authenticated_debian_archive',return_value=(record,raw,controls)),patch.object(module,'runtime_payload_layout',return_value={}):
+            result=module.runtime_psql_before_authority(journal,proof,local_legacy=True)
+        self.assertEqual(result['content'],contents['psql']);self.assertIsNone(result['descriptor']);self.assertEqual(journal,frozen)
+
+    @unittest.skipUnless(sys.platform=='linux'and os.geteuid()==0,'native root flock, directory FD, renameat2 and fsync')
+    def test_unheld_or_different_description_cannot_gain_repair_authority(self):
+        real_lstat=os.lstat;real_open=os.open
+        with tempfile.TemporaryDirectory(dir='/root')as directory:
+            lock=pathlib.Path(directory)/'platform-operation.lock';lock.write_bytes(b'');lock.chmod(0o600)
+            def mapped(value):return lock if str(value)=='/var/lib/incudal-platform-operation.lock'else value
+            with patch.object(module.os,'lstat',side_effect=lambda value,*a,**k:real_lstat(mapped(value),*a,**k)),patch.object(module.os,'open',side_effect=lambda value,*a,**k:real_open(mapped(value),*a,**k)):
+                first=real_open(lock,os.O_RDWR);second=real_open(lock,os.O_RDWR)
+                try:
+                    with self.assertRaisesRegex(ValueError,'LOCK_REQUIRED'):module.verify_runtime_client_repair_lock(first)
+                    module.fcntl.flock(first,module.fcntl.LOCK_EX|module.fcntl.LOCK_NB)
+                    self.assertEqual(module.verify_runtime_client_repair_lock(first),(lock.stat().st_dev,lock.stat().st_ino))
+                    with self.assertRaisesRegex(ValueError,'LOCK_REQUIRED'):module.verify_runtime_client_repair_lock(second)
+                finally:os.close(second);os.close(first)
+
+@unittest.skipUnless(sys.platform=='linux'and os.geteuid()==0,'native root flock/directory FD/renameat2/fsync controls')
+class NativeRuntimePsqlRepair(unittest.TestCase):
+    """Real local file operations; PG/system/financial qualification is a fixture."""
+    @contextlib.contextmanager
+    def fixture(self,legacy=False):
+        if sys.platform!='linux'or os.geteuid()!=0:raise unittest.SkipTest('native root client publication only')
+        real_path=pathlib.Path;real_open=os.open;real_lstat=os.lstat
+        record,raw,controls,proof,contents=RuntimePsqlRepairAuthority.vendor()
+        journal=RuntimePsqlRepairAuthority.journal();journal['backupDatabase']={**copy.deepcopy(journal['database']),'clientTools':proof}
+        journal['dumpEvidence']={name:{'sha256':'a'*64,'size':5}for name in ['database.dump','database-after-drain.dump']}
+        current_boot='22222222-2222-4222-8222-222222222222';token='f'*32
+        recovery={'version':1,'bootId':current_boot,'token':token,'phase':'drained','drainConfirmed':True,'dumpPending':True,'dumpAttempts':[]}
+        native={'pid':1234,'start':'fixture-native'}
+        with tempfile.TemporaryDirectory(dir='/root',prefix='incudal-psql-control-')as directory:
+            root=real_path(directory);security=root/'security';security.mkdir(mode=0o700)
+            backup=security/journal['backup'];backup.mkdir(mode=0o700)
+            path=security/'runtime-maintenance.json';boot=root/'boot-id';boot.write_text(current_boot)
+            folder=root/'usr/lib/postgresql/16/bin';folder.mkdir(parents=True,mode=0o755)
+            for parent in folder.parents:
+                if parent==root:break
+                parent.chmod(0o755)
+            logical=module.runtime_database_client_paths(16)
+            for name in logical:(folder/name).write_bytes(contents[name]);(folder/name).chmod(0o755)
+            lock=root/'platform-operation.lock';lock.write_bytes(b'');lock.chmod(0o600)
+            mapping={logical[name]:folder/name for name in logical}
+            mapping.update({'/var/lib/incudal-system-security':security,'/var/lib/incudal-system-security/runtime-maintenance.json':path,
+                '/var/lib/incudal-platform-operation.lock':lock,'/proc/sys/kernel/random/boot_id':boot})
+            def mapped(value):return mapping.get(os.fspath(value),value)
+            def mapped_path(*parts):
+                value=str(pathlib.PurePosixPath(*[str(part)for part in parts]));return mapping.get(value,real_path(*parts))
+            policy={**copy.deepcopy(journal['systemdPolicy']),'bootId':current_boot,'token':token}
+            with contextlib.ExitStack()as stack:
+                stack.enter_context(patch.object(module.pathlib,'Path',side_effect=mapped_path))
+                stack.enter_context(patch.object(module.os,'open',side_effect=lambda value,*a,**k:real_open(mapped(value),*a,**k)))
+                stack.enter_context(patch.object(module.os,'lstat',side_effect=lambda value,*a,**k:real_lstat(mapped(value),*a,**k)))
+                stack.enter_context(patch.object(module,'runtime_payload_layout',return_value={}))
+                stack.enter_context(patch.object(module,'acquire_runtime_debian_archive',return_value=(record,raw,controls)))
+                stack.enter_context(patch.object(module,'authenticated_debian_archive',return_value=(record,raw,controls)))
+                stack.enter_context(patch.object(module,'runtime_boot_backup_database',return_value=journal['backupDatabase']))
+                stack.enter_context(patch.object(module,'runtime_systemd_policy_lineage',return_value=[journal['systemdPolicy'],policy]))
+                stack.enter_context(patch.object(module,'runtime_boot_dump_materials',return_value=[]))
+                stack.enter_context(patch.object(module,'runtime_boot_database_start_records',return_value=(None,None,[{'state':'started','native':native}])))
+                stack.enter_context(patch.object(module,'runtime_boot_database_execution',return_value={}))
+                stack.enter_context(patch.object(module,'runtime_boot_database_native',return_value=native))
+                stack.enter_context(patch.object(module,'debian_package_states',return_value={key:{'version':value,'status':'installed'}for key,value in journal['expectedPackages'].items()}))
+                for name in ['verify_runtime_original_dumps','verify_runtime_systemd_package_authority','verify_runtime_payload','verify_runtime_node_authority','verify_runtime_integrity','verify_runtime_financial_integrity']:
+                    stack.enter_context(patch.object(module,name))
+                if not legacy:journal['psqlAuthority']=module.prepare_runtime_psql_authority(journal,backup)
+                journal['bootRecoveries']={current_boot:recovery}
+                module.write_runtime_maintenance(journal,security)
+                fd=real_open(lock,os.O_RDWR);module.fcntl.flock(fd,module.fcntl.LOCK_EX|module.fcntl.LOCK_NB)
+                try:
+                    with module.runtime_client_repair_lock(fd):
+                        failure=module.RuntimeBootClientValidationFailed(journal,recovery,'SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
+                        yield types.SimpleNamespace(root=root,security=security,backup=backup,path=path,folder=folder,journal=journal,
+                            recovery=recovery,failure=failure,proof=proof,record=record,raw=raw,contents=contents,logical=logical)
+                finally:os.close(fd)
+
+    def restore(self,fixture):
+        scope=module.qualify_runtime_psql_repair(fixture.journal,fixture.path)
+        self.assertIsNotNone(scope)
+        self.assertTrue(module.restore_runtime_missing_psql(fixture.journal,fixture.recovery,fixture.path,fixture.failure,scope))
+        return scope
+
+    def test_missing_is_published_from_vendor_with_original_metadata(self):
+        with self.fixture()as f:
+            frozen=copy.deepcopy(f.proof);(f.folder/'psql').unlink()
+            self.restore(f)
+            self.assertEqual(module.runtime_database_client_files(16),frozen)
+            self.assertEqual(f.journal['backupDatabase']['clientTools'],frozen)
+            self.assertFalse(list(f.folder.glob('psql.incudal-repair-*')))
+
+    def test_old_journal_reuses_only_original_cache(self):
+        with self.fixture(legacy=True)as f:
+            (f.folder/'psql').unlink();self.restore(f)
+            self.assertNotIn('psqlAuthority',f.journal)
+            self.assertEqual((f.folder/'psql').read_bytes(),f.contents['psql'])
+
+    def test_target_appearing_before_rename_is_not_overwritten(self):
+        with self.fixture()as f:
+            (f.folder/'psql').unlink();original=module.runtime_psql_rename_noreplace
+            def collision(fd,source,target):
+                (f.folder/'psql').write_bytes(b'unknown later file');(f.folder/'psql').chmod(0o755)
+                return original(fd,source,target)
+            with patch.object(module,'runtime_psql_rename_noreplace',side_effect=collision),self.assertRaisesRegex(ValueError,'TARGET_APPEARED'):self.restore(f)
+            self.assertEqual((f.folder/'psql').read_bytes(),b'unknown later file')
+            self.assertEqual(len(list(f.folder.glob('psql.incudal-repair-*'))),1)
+
+    def test_intent_interruption_resumes_without_second_intent(self):
+        with self.fixture()as f:
+            (f.folder/'psql').unlink();original=module.write_runtime_maintenance;blocked=[False]
+            def interrupted(journal,*a,**k):
+                original(journal,*a,**k)
+                if journal.get('psqlRepairs')and not blocked[0]:blocked[0]=True;raise KeyboardInterrupt('INTENT_CONTROL')
+            with patch.object(module,'write_runtime_maintenance',side_effect=interrupted),self.assertRaises(KeyboardInterrupt):self.restore(f)
+            before=copy.deepcopy(f.journal['psqlRepairs']);self.restore(f)
+            self.assertEqual([v['temporary']for v in before.values()],[v['temporary']for v in f.journal['psqlRepairs'].values()])
+
+    def test_unregistered_empty_temporary_is_preserved_and_not_adopted(self):
+        with self.fixture()as f:
+            (f.folder/'psql').unlink();original=module.write_runtime_maintenance;blocked=[False]
+            def interrupted(journal,*a,**k):
+                original(journal,*a,**k)
+                if journal.get('psqlRepairs')and not blocked[0]:blocked[0]=True;raise KeyboardInterrupt('INTENT_CONTROL')
+            with patch.object(module,'write_runtime_maintenance',side_effect=interrupted),self.assertRaises(KeyboardInterrupt):self.restore(f)
+            intent=next(iter(f.journal['psqlRepairs'].values()))
+            file=f.folder/intent['temporary'];file.write_bytes(b'');file.chmod(0o600);inode=file.stat().st_ino
+            self.assertIsNone(intent['fileIdentity'])
+            with self.assertRaisesRegex(ValueError,'UNREGISTERED_TEMPORARY'):self.restore(f)
+            self.assertEqual(file.stat().st_ino,inode);self.assertEqual(file.read_bytes(),b'')
+            self.assertIsNone(intent['fileIdentity']);self.assertFalse((f.folder/'psql').exists())
+
+    def test_partial_original_temporary_is_completed_in_place(self):
+        with self.fixture()as f:
+            (f.folder/'psql').unlink();real_write=os.write;blocked=[False]
+            def interrupted(fd,data):
+                if len(data)>20 and not blocked[0]:blocked[0]=True;real_write(fd,bytes(data[:20]));raise KeyboardInterrupt('PARTIAL_CONTROL')
+                return real_write(fd,data)
+            with patch.object(module.os,'write',side_effect=interrupted),self.assertRaises(KeyboardInterrupt):self.restore(f)
+            temporary=next(f.folder.glob('psql.incudal-repair-*'));inode=temporary.stat().st_ino
+            self.restore(f);self.assertEqual((f.folder/'psql').stat().st_ino,inode)
+
+    def test_complete_temporary_interruption_resumes_same_inode(self):
+        with self.fixture()as f:
+            (f.folder/'psql').unlink()
+            with patch.object(module,'runtime_psql_rename_noreplace',side_effect=KeyboardInterrupt('READY_CONTROL')),self.assertRaises(KeyboardInterrupt):self.restore(f)
+            inode=next(f.folder.glob('psql.incudal-repair-*')).stat().st_ino
+            self.restore(f);self.assertEqual((f.folder/'psql').stat().st_ino,inode)
+
+    def test_renamed_file_before_receipt_is_recognized_by_original_inode(self):
+        with self.fixture()as f:
+            (f.folder/'psql').unlink();original=module.runtime_psql_rename_noreplace
+            def interrupted(*args):original(*args);raise KeyboardInterrupt('PUBLISHED_CONTROL')
+            with patch.object(module,'runtime_psql_rename_noreplace',side_effect=interrupted),self.assertRaises(KeyboardInterrupt):self.restore(f)
+            inode=(f.folder/'psql').stat().st_ino
+            self.restore(f);self.assertEqual((f.folder/'psql').stat().st_ino,inode)
+
+    def test_foreign_partial_or_replacement_inode_is_never_consumed(self):
+        for case in ['bytes','inode','hardlink','symlink']:
+            with self.subTest(case=case),self.fixture()as f:
+                (f.folder/'psql').unlink()
+                with patch.object(module,'runtime_psql_rename_noreplace',side_effect=KeyboardInterrupt('READY_CONTROL')),self.assertRaises(KeyboardInterrupt):self.restore(f)
+                file=next(f.folder.glob('psql.incudal-repair-*'))
+                with contextlib.ExitStack()as handles:
+                    if case=='bytes':file.write_bytes(b'foreign')
+                    elif case=='inode':
+                        previous=handles.enter_context(file.open('rb'));identity=os.fstat(previous.fileno())
+                        file.unlink();file.write_bytes(f.contents['psql']);file.chmod(0o755)
+                        self.assertFalse(os.path.samestat(identity,file.lstat()),'the held original inode must differ from the injected file')
+                    elif case=='hardlink':os.link(file,f.folder/'foreign-hardlink')
+                    else:file.unlink();file.symlink_to('pg_dump')
+                    before=(f.folder/'pg_dump').read_bytes()
+                    with self.assertRaises((ValueError,OSError)):self.restore(f)
+                    self.assertFalse((f.folder/'psql').exists());self.assertEqual((f.folder/'pg_dump').read_bytes(),before)
+
+    def test_bad_owner_permissions_and_content_remain_readonly_refusals(self):
+        for case in ['mode','bytes','symlink','hardlink']:
+            with self.subTest(case=case),self.fixture()as f:
+                file=f.folder/'psql'
+                if case=='mode':file.chmod(0o644)
+                elif case=='bytes':file.write_bytes(b'unknown executable')
+                elif case=='symlink':file.unlink();file.symlink_to('pg_dump')
+                else:os.link(file,f.folder/'foreign-hardlink')
+                self.assertIsNone(module.qualify_runtime_psql_repair(f.journal,f.path))
+                with self.assertRaises(ValueError):module.verify_runtime_database_clients(f.journal['backupDatabase'],f.journal)
+                self.assertNotIn('psqlRepairs',f.journal)
+
+    def test_other_tool_error_cannot_be_hidden_by_missing_psql(self):
+        with self.fixture()as f:
+            (f.folder/'psql').unlink();(f.folder/'pg_dump').write_bytes(b'unknown tool')
+            with self.assertRaises(ValueError):module.qualify_runtime_psql_repair(f.journal,f.path)
+            self.assertNotIn('psqlRepairs',f.journal)
+
+    def test_sidecar_or_archive_change_refuses_before_intent(self):
+        for name in ['psql-authority.json','client-authority/before-postgresql-client-16-amd64.deb']:
+            with self.subTest(name=name),self.fixture()as f:
+                (f.folder/'psql').unlink();file=f.backup/name;file.write_bytes(b'changed authority')
+                with self.assertRaises(ValueError):module.qualify_runtime_psql_repair(f.journal,f.path)
+                self.assertNotIn('psqlRepairs',f.journal)
+
+@unittest.skipUnless(sys.platform=='linux'and os.geteuid()==0,'root native file publication with the original recovery call chain')
+class NativePsqlBootRecovery(unittest.TestCase):
+    """Product call chain/real files; service and SQL transport remain a fixture."""
+    def dump_adapter(self,expected,state,saved,events):
+        expected=copy.deepcopy(expected)
+        def dump(file,database,source=None):
+            self.assertEqual(database,expected,'dump uses this fixture\'s original complete database/client proof')
+            self.assertEqual(source,saved[-1],'the dump must use the same journal as the durable intent')
+            self.assertEqual(source['backupDatabase'],expected)
+            self.assertFalse(file.exists());self.assertFalse(state['backendRunning'])
+            boot=source['systemdBootPolicies'][-1]['bootId']
+            self.assertEqual(source['bootRecoveries'][boot]['dumpAttempts'][-1]['state'],'intent')
+            file.write_bytes(b'PGDMPfresh drain fixture');file.chmod(0o600);events.append('dump')
+        return dump
+
+    @contextlib.contextmanager
+    def fixture(self):
+        regression=FirstBootClientRegressions()
+        with regression.first_boot()as(flow,path,backup,originals,frozen,state,events,saved,queries,retained,_,physical,logical):
+            contents={name:('original bound '+name).encode()for name in logical}
+            record,raw,controls,proof,_=RuntimePsqlRepairAuthority.vendor(original_contents=contents)
+            journal=flow.journal(path)
+            self.assertEqual(journal['backupDatabase']['clientTools'],proof)
+            key='postgresql-client-16:amd64';version='16.16-1'
+            for field in ['baselinePackages','expectedPackages']:journal[field][key]=version
+            path.write_text(json.dumps(journal));path.chmod(0o600)
+            previous_states=module.debian_package_states;previous_open=module.os.open;previous_lstat=module.os.lstat;previous_path=module.pathlib.Path;previous_command=module.command
+            def fixed_journal_path(*parts):
+                key=str(pathlib.PurePosixPath(*[str(part)for part in parts]))
+                return path if key=='/var/lib/incudal-system-security/runtime-maintenance.json'else previous_path(*parts)
+            lock=path.parent/'psql-control-platform.lock';lock.write_bytes(b'');lock.chmod(0o600)
+            native_open=os.open
+            def open_locked(value,*args,**kwargs):
+                return previous_open(lock if str(value)=='/var/lib/incudal-platform-operation.lock'else value,*args,**kwargs)
+            def lstat_locked(value,*args,**kwargs):
+                return previous_lstat(lock if str(value)=='/var/lib/incudal-platform-operation.lock'else value,*args,**kwargs)
+            def states():
+                result=previous_states();return {**result,key:{'version':version,'status':'installed'}}
+            def scalar_state(args,*values):
+                unit=journal['database']['unit']
+                if args==['systemctl','show',unit,'--property=ActiveState','--value']:
+                    observed=previous_command(['systemctl','show',unit,'--property=MainPID,ActiveState,Result'],*values)
+                    fields=dict(line.split('=',1)for line in observed.splitlines()if '='in line)
+                    self.assertEqual(set(fields),{'MainPID','ActiveState','Result'})
+                    return fields['ActiveState']
+                return previous_command(args,*values)
+            fd=native_open(lock,os.O_RDWR);module.fcntl.flock(fd,module.fcntl.LOCK_EX|module.fcntl.LOCK_NB)
+            try:
+                with contextlib.ExitStack()as stack:
+                    stack.enter_context(patch.object(module.pathlib,'Path',side_effect=fixed_journal_path))
+                    stack.enter_context(patch.object(module.os,'open',side_effect=open_locked))
+                    stack.enter_context(patch.object(module.os,'lstat',side_effect=lstat_locked))
+                    stack.enter_context(patch.object(module,'command',side_effect=scalar_state))
+                    stack.enter_context(patch.object(module,'debian_package_states',side_effect=states))
+                    stack.enter_context(patch.object(module,'authenticated_debian_archive',return_value=(record,raw,controls)))
+                    stack.enter_context(patch.object(module,'dump_runtime_database',side_effect=self.dump_adapter(journal['backupDatabase'],state,saved,events)))
+                    stack.enter_context(patch.object(module,'verify_runtime_integrity'))
+                    stack.enter_context(module.runtime_client_repair_lock(fd))
+                    yield types.SimpleNamespace(flow=flow,path=path,backup=backup,originals=originals,state=state,events=events,
+                        queries=queries,physical=physical,proof=proof,contents=contents)
+            finally:os.close(fd)
+
+    def assert_same_native(self,f,backend_starts=1):
+        journal=f.flow.journal(f.path);recovery=f.flow.recovery(journal)
+        self.assertEqual(f.state['pgStarts'],1)
+        self.assertEqual(f.state['backendStarts'],backend_starts)
+        self.assertEqual(len(recovery['databaseServiceRecoveryLaunches']),1)
+        native=recovery['databaseServiceRecoveryLaunches'][0]['native']
+        self.assertEqual(module.runtime_boot_database_native(journal['database'],module.runtime_boot_database_execution(journal['database'])),native)
+        self.assertEqual(module.runtime_database_client_files(16),f.proof)
+        for name,body in f.originals.items():self.assertEqual((f.backup/name).read_bytes(),body)
+        return journal,recovery
+
+    def test_vendor_missing_repair_returns_confirmation_without_second_prepare_or_start(self):
+        with self.fixture()as f,patch.object(module,'prepare_runtime_boot_recovery',wraps=module.prepare_runtime_boot_recovery)as prepare:
+            result=module.recover_runtime_maintenance(f.path)
+            self.assertEqual(result['phase'],'activated');self.assertEqual(prepare.call_count,1)
+            journal,recovery=self.assert_same_native(f)
+            self.assertEqual(recovery['psqlBootRecovery']['state'],'confirmed')
+            self.assertFalse(recovery['dumpPending']);self.assertTrue(f.state['backendRunning'])
+            self.assertEqual(f.physical['psql'].read_bytes(),f.contents['psql'])
+            counts=(f.state['pgStarts'],f.state['backendStarts']);module.recover_runtime_maintenance(f.path)
+            self.assertEqual((f.state['pgStarts'],f.state['backendStarts']),counts)
+
+    def test_before_boot_confirmation_interruption_resumes_original_native_and_dump(self):
+        with self.fixture()as f:
+            with patch.object(module,'runtime_systemd_boot_confirmation',side_effect=KeyboardInterrupt('BEFORE_CONFIRMATION')),self.assertRaises(KeyboardInterrupt):
+                module.recover_runtime_maintenance(f.path)
+            before=f.flow.recovery(f.flow.journal(f.path));dump=copy.deepcopy(before['dump'])
+            self.assertEqual(before['psqlBootRecovery']['state'],'confirming');self.assertEqual(f.state['backendStarts'],0)
+            result=module.recover_runtime_maintenance(f.path);self.assertEqual(result['phase'],'activated')
+            _,after=self.assert_same_native(f);self.assertEqual(after['dump'],dump)
+
+    def test_confirmation_refuses_replacement_parent_with_same_published_inode(self):
+        with self.fixture()as f:
+            module.recover_runtime_maintenance(f.path);journal,recovery=self.assert_same_native(f)
+            folder=f.physical['psql'].parent;retained=folder.with_name(folder.name+'.retained-parent')
+            inode=f.physical['psql'].stat().st_ino;folder.rename(retained);folder.mkdir(mode=0o755)
+            for name in ['psql','pg_dump','pg_restore']:(retained/name).rename(folder/name)
+            self.assertEqual(f.physical['psql'].stat().st_ino,inode)
+            with self.assertRaisesRegex(ValueError,'CLIENT_REPAIR_PARENT_CHANGED'):
+                module.runtime_psql_boot_confirmation(journal,recovery)
+            self.assertEqual((f.state['pgStarts'],f.state['backendStarts']),(1,1))
+
+    def test_confirmation_refuses_corrupt_published_intent_without_service_actions(self):
+        for kind in ['version','token','extra-field','parent-type','inode-type']:
+            with self.subTest(kind=kind),self.fixture()as f:
+                module.recover_runtime_maintenance(f.path);journal,recovery=self.assert_same_native(f)
+                repair=journal['psqlRepairs'][recovery['bootId']]
+                if kind=='version':repair['version']=True
+                elif kind=='token':repair['token']='0'*32
+                elif kind=='extra-field':repair['unknown']='unexpected'
+                elif kind=='parent-type':repair['parent']['uid']=True
+                else:repair['fileIdentity']['inode']=True
+                with self.assertRaisesRegex(ValueError,'CLIENT_REPAIR_AUTHORITY_INVALID'):
+                    module.runtime_psql_boot_confirmation(journal,recovery)
+                self.assertEqual((f.state['pgStarts'],f.state['backendStarts']),(1,1))
+
+    def test_after_boot_confirmation_publication_interrupt_resumes_same_launch(self):
+        with self.fixture()as f:
+            write=module.write_runtime_maintenance;blocked=[False]
+            def interrupted(journal,*args,**kwargs):
+                write(journal,*args,**kwargs)
+                recovery=journal.get('bootRecoveries',{}).get('22222222-2222-4222-8222-222222222222',{})
+                if recovery.get('psqlBootRecovery',{}).get('state')=='confirmed'and not blocked[0]:blocked[0]=True;raise KeyboardInterrupt('AFTER_CONFIRMATION')
+            with patch.object(module,'write_runtime_maintenance',side_effect=interrupted),self.assertRaises(KeyboardInterrupt):module.recover_runtime_maintenance(f.path)
+            self.assertEqual(f.state['backendStarts'],0)
+            result=module.recover_runtime_maintenance(f.path);self.assertEqual(result['phase'],'activated');self.assert_same_native(f)
+
+    def test_new_boot_dump_failure_retains_original_cause_and_protected_services(self):
+        with self.fixture()as f:
+            with patch.object(module,'dump_runtime_database',side_effect=ValueError('SYSTEM_SECURITY_RUNTIME_BACKUP_FAILED')),self.assertRaises(module.RuntimeBootDumpExecutionFailed)as caught:
+                module.recover_runtime_maintenance(f.path)
+            self.assertIsInstance(caught.exception.__cause__,module.RuntimeBootClientValidationFailed)
+            _,recovery=self.assert_same_native(f)
+            self.assertTrue(f.state['backendRunning']);self.assertTrue(recovery['dumpPending'])
+            self.assertEqual(recovery['psqlBootRecoveryFailures'][0]['stage'],'new-boot-dump')
+            result=module.recover_runtime_maintenance(f.path);self.assertEqual(result['phase'],'activated')
+            self.assert_same_native(f,backend_starts=2)
+
+    def test_confirmation_failure_recovers_backend_and_resumes_without_redrain(self):
+        with self.fixture()as f:
+            with patch.object(module,'runtime_systemd_boot_confirmation',side_effect=ValueError('SYSTEM_SECURITY_SYSTEMD_ACTIVATION_PENDING')),self.assertRaisesRegex(ValueError,'SYSTEMD_ACTIVATION_PENDING')as caught:
+                module.recover_runtime_maintenance(f.path)
+            self.assertIsInstance(caught.exception.__cause__,module.RuntimeBootClientValidationFailed)
+            self.assert_same_native(f);events=list(f.events)
+            result=module.recover_runtime_maintenance(f.path);self.assertEqual(result['phase'],'activated')
+            self.assert_same_native(f);self.assertEqual(f.events[:len(events)],events)
+            resumed=f.events[len(events):]
+            self.assertGreaterEqual(len(resumed),2)
+            self.assertEqual(resumed[-1],'receipt')
+            self.assertTrue(all(event=='finance-running'for event in resumed[:-1]))
+
 if __name__=='__main__':unittest.main()
