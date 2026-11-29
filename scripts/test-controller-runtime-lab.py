@@ -565,6 +565,26 @@ class KeyErrorDiagnosticTests(unittest.TestCase):
         self.assertTrue(lab.register_failure_source(self.product, 'P'))
         self.assertTrue(lab.register_failure_source(self.transaction, 'T'))
 
+    def test_fixed_local_source_dot_segments_keep_the_original_trace_filename(self):
+        alias = self.product.parent / '..' / self.product.parent.name / self.product.name
+        self.assertTrue(lab.register_failure_source(alias, 'P'))
+        self.assertIn(str(alias), lab.FAILURE_SOURCES)
+        reason = lab.failure_reason(self.error('fileHashes', filename=str(alias)))
+        self.assertRegex(reason, r'^KEYERROR_K_FILEHASHES_PL2_FDATABASE_RUNTIME_PROOF(?:_.*)?$')
+        self.assertNotIn(str(alias), reason)
+
+    def test_foreign_fixed_basename_is_rejected_before_open(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            foreign = Path(temporary) / self.product.name
+            with patch.object(lab.Path, 'open', side_effect=AssertionError('Foreign source must not be read')):
+                self.assertFalse(lab.register_failure_source(foreign, 'P'))
+            self.assertNotIn(str(foreign), lab.FAILURE_SOURCES)
+
+    def test_fixed_source_symlink_is_rejected_before_open(self):
+        with patch.object(lab.Path, 'is_symlink', return_value=True), \
+             patch.object(lab.Path, 'open', side_effect=AssertionError('Symlink source must not be read')):
+            self.assertFalse(lab.register_failure_source(self.product, 'P'))
+
     def error(self, key, filename=None, function='database_runtime_proof'):
         values = {'key': key}
         filename = filename or str(self.product)

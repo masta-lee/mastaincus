@@ -69,9 +69,13 @@ def register_failure_source(path, label):
     try:
         path = Path(path)
         local = Path(__file__).resolve()
+        # pnpm invokes scripts from server/../scripts. Normalize that spelling
+        # without following an alias to a different file; retain the original
+        # spelling as the registered traceback filename.
+        local_spelling = Path(os.path.abspath(path))
         allowed = (label == 'E' and path.resolve() == local or
-                   label == 'T' and path in (GUEST / 'transaction.py', local.with_name('controller-runtime-transaction.py')) or
-                   label == 'P' and (path == local.with_name('system-security-inventory.py') or
+                   label == 'T' and local_spelling in (GUEST / 'transaction.py', local.with_name('controller-runtime-transaction.py')) or
+                   label == 'P' and (local_spelling == local.with_name('system-security-inventory.py') or
                      re.fullmatch(r'/opt/incudal(?:/releases/[A-Za-z0-9._-]+)?/scripts/system-security-inventory[.]py', str(path))))
         if not allowed:
             return False
