@@ -7,7 +7,10 @@ umask 077
 [[ ${CANDIDATE_RUN:-} =~ ^[1-9][0-9]{0,18}$ && ${CANDIDATE_COMMIT:-} =~ ^[0-9a-f]{40}$ ]]
 lab="${RUNNER_TEMP:?}/controller-runtime-lab"
 version="v1.8.14-test.${CANDIDATE_COMMIT:0:7}"
-package="incudal-$version-linux-amd64.tar.gz"
+architecture="${CANDIDATE_ARCH:-amd64}"
+test_mode="${CONTROLLER_RUNTIME_TEST_MODE:-amd64-kvm}"
+case "$architecture:$test_mode" in amd64:amd64-kvm|arm64:arm64-tcg) ;; *) exit 2 ;; esac
+package="incudal-$version-linux-$architecture.tar.gz"
 case "${1:-}" in
   fetch)
     mkdir -m 700 -- "$lab"
@@ -43,22 +46,28 @@ with zipfile.ZipFile("package.zip") as archive:
         with archive.open(item) as src, Path(item.filename).open("xb") as dst:
             shutil.copyfileobj(src, dst)
 PY
-    node --input-type=module - "$GITHUB_WORKSPACE" "$package" "$version" <<'JS'
+    node --input-type=module - "$GITHUB_WORKSPACE" "$package" "$version" "$architecture" <<'JS'
 import {pathToFileURL} from 'node:url'
 import {createHash} from 'node:crypto'
 import {createReadStream, readFileSync} from 'node:fs'
-const [repo, file, version] = process.argv.slice(2)
+const [repo, file, version, architecture] = process.argv.slice(2)
 const {verifyPanelDigest} = await import(pathToFileURL(repo + '/scripts/panel-package-signature.mjs'))
 const digest = createHash('sha256')
 for await (const chunk of createReadStream(file)) digest.update(chunk)
 const sha = digest.digest('hex')
-if (!verifyPanelDigest(version, 'amd64', sha, readFileSync(file + '.sig','utf8').trim())) throw Error('Panel signature rejected')
-console.log('Verified signed AMD64 tar SHA256', sha)
+if (!verifyPanelDigest(version, architecture, sha, readFileSync(file + '.sig','utf8').trim())) throw Error('Panel signature rejected')
+console.log('Verified signed ' + architecture.toUpperCase() + ' tar SHA256', sha)
 JS
     ;;
   run)
-    [[ -z ${GH_TOKEN:-} && -z ${GITHUB_TOKEN:-} && -s "$lab/$package" && -r /dev/kvm && -w /dev/kvm ]]
-    python3 scripts/controller-runtime-lab.py host "$lab" "$CANDIDATE_COMMIT" "$package"
+    [[ -z ${GH_TOKEN:-} && -z ${GITHUB_TOKEN:-} && -s "$lab/$package" ]]
+    if [[ "$architecture" == amd64 ]]; then
+      [[ "$test_mode" == amd64-kvm && "$(uname -m)" == x86_64 && -r /dev/kvm && -w /dev/kvm ]]
+    else
+      [[ "$test_mode" == arm64-tcg && "$(uname -m)" == aarch64 ]]
+      echo 'Explicit full ARM64 TCG controller test; no KVM qualification is claimed.'
+    fi
+    python3 scripts/controller-runtime-lab.py host "$lab" "$CANDIDATE_COMMIT" "$package" "$architecture" "$test_mode"
     ;;
   *) exit 2 ;;
 esac

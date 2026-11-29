@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,77 @@ BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
 PHASES = ('install', 'candidate', 'installed', 'reboot', 'database', 'client', 'recovery', 'complete')
 FAILURE_SOURCES = {}
 BACKEND_DRAIN_SOURCE = None
+
+
+IMAGE_PROFILES = {
+    'amd64': {'url': IMAGE_URL, 'sha256': IMAGE_SHA, 'bytes': 341180416,
+              'machine': 'x86_64', 'mode': 'amd64-kvm', 'serial': '/dev/ttyS0'},
+    'arm64': {'url': 'https://cloud.debian.org/images/cloud/trixie/20261103-2651/'
+              'debian-13-genericcloud-arm64-20261103-2651.qcow2',
+              'sha256': '178e4a70e7a35e1dc7f3b5c319fb30dea8878a948d0ae7447756597871f12b7c',
+              'bytes': 337641472, 'machine': 'aarch64', 'mode': 'arm64-tcg', 'serial': '/dev/ttyAMA0'},
+}
+
+
+def controller_test_profile(architecture, test_mode):
+    need(type(architecture) is str and architecture in IMAGE_PROFILES and type(test_mode) is str
+         and test_mode == IMAGE_PROFILES[architecture]['mode'], 'UNREVIEWED_CONTROLLER_TEST_MODE')
+    return IMAGE_PROFILES[architecture]
+
+
+def scope_architecture(scope):
+    architecture = scope.get('architecture', 'amd64')
+    controller_test_profile(architecture, scope.get('testMode', 'amd64-kvm'))
+    return architecture
+
+
+def arm_firmware(lab):
+    root = Path('/usr/share/AAVMF')
+    verified = run(['dpkg', '--verify', 'qemu-efi-aarch64'], 20, capture_output=True)
+    need(verified.stdout == verified.stderr == b'', 'ARM_FIRMWARE_PACKAGE_CHANGED')
+    result = {}
+    for role, name in (('code', 'AAVMF_CODE.fd'), ('variables', 'AAVMF_VARS.fd')):
+        path = root / name
+        first = path.lstat()
+        need(first.st_uid == 0 and (stat.S_ISREG(first.st_mode) or stat.S_ISLNK(first.st_mode)),
+             'ARM_FIRMWARE_UNREVIEWED')
+        if stat.S_ISLNK(first.st_mode):
+            target = str(path.readlink())
+            prefix = 'AAVMF_CODE' if role == 'code' else 'AAVMF_VARS'
+            need(re.fullmatch(prefix + r'(?:[._][A-Za-z0-9_-]+)?[.]fd', target) is not None,
+                 'ARM_FIRMWARE_LINK_UNREVIEWED')
+        canonical = path.resolve(strict=True)
+        info = canonical.lstat()
+        need(canonical.parent == root and stat.S_ISREG(info.st_mode) and info.st_uid == 0
+             and info.st_nlink == 1 and not info.st_mode & 0o022 and 0 < info.st_size <= 128 * 1024**2,
+             'ARM_FIRMWARE_UNREVIEWED')
+        owner = run(['dpkg-query', '-S', str(canonical)], 20, capture_output=True, text=True).stdout.strip()
+        need(re.fullmatch(r'qemu-efi-aarch64(?::(?:arm64|all))?: ' + re.escape(str(canonical)), owner)
+             is not None, 'ARM_FIRMWARE_PACKAGE_UNREVIEWED')
+        result[role] = {'path': str(canonical), 'sha256': digest(canonical), 'bytes': info.st_size}
+    variables = lab / 'firmware-vars.fd'
+    need(not variables.exists() and not variables.is_symlink(), 'ARM_FIRMWARE_COPY_EXISTS')
+    with Path(result['variables']['path']).open('rb') as source, variables.open('xb') as output:
+        shutil.copyfileobj(source, output)
+        output.flush()
+        os.fsync(output.fileno())
+    variables.chmod(0o600)
+    need(digest(variables) == result['variables']['sha256'] and
+         digest(Path(result['code']['path'])) == result['code']['sha256'], 'ARM_FIRMWARE_CHANGED')
+    save(lab / 'firmware.json', result)
+    return Path(result['code']['path']), variables
+
+
+def arm_qemu_platform(lab, identity):
+    need(re.fullmatch(r'[a-f0-9]{32}', identity) is not None, 'INVALID_ARM_VM_IDENTITY')
+    code, variables = arm_firmware(lab)
+    identifier = str(uuid.UUID(hex=identity))
+    return ['qemu-system-aarch64', '-nodefaults', '-no-user-config', '-accel', 'tcg,thread=multi',
+            '-cpu', 'max,pauth=off', '-machine', 'virt,gic-version=3', '-m', '3072', '-smp', '2',
+            '-uuid', identifier, '-smbios', 'type=1,uuid=' + identifier,
+            '-drive', 'if=pflash,format=raw,readonly=on,file=' + str(code),
+            '-drive', 'if=pflash,format=raw,file=' + str(variables)]
+
 
 
 def need(condition, code):
@@ -62,7 +134,8 @@ def guest_event(scope, phase, status, reason=''):
         reason = ''
     env = {'challenge': scope['challenge'], 'phase': phase, 'status': status, 'reason': reason}
     msg = '\nINCUDAL_RUNTIME_LAB ' + json.dumps(env, separators=(',', ':')) + '\n'
-    with open('/dev/ttyS0', 'wb', buffering=0) as serial:
+    profile = IMAGE_PROFILES[scope_architecture(scope)]
+    with open(profile['serial'], 'wb', buffering=0) as serial:
         serial.write(msg.encode())
 
 
@@ -462,6 +535,8 @@ def failure_reason(error):
 
 def guest_scope(scope):
     identity = scope['id']
+    architecture = scope_architecture(scope)
+    need(os.uname().machine == IMAGE_PROFILES[architecture]['machine'], 'UNEXPECTED_GUEST_ARCHITECTURE')
     need(re.fullmatch('[a-f0-9]{32}', identity) and re.fullmatch('[a-f0-9]{48}', scope['challenge']),
          'INVALID_GUEST_SCOPE')
     need(os.geteuid() == 0, 'UNEXPECTED_GUEST_USER')
@@ -475,7 +550,7 @@ def guest_scope(scope):
     need(run(['getconf', 'GNU_LIBC_VERSION'], 10, capture_output=True).stdout.strip() == b'glibc 2.41',
          'UNEXPECTED_LIBC_SERIES')
     need(re.fullmatch('[a-f0-9]{40}', scope['commit']) and
-         scope['package'] == 'incudal-v1.8.14-test.' + scope['commit'][:7] + '-linux-amd64.tar.gz',
+         scope['package'] == 'incudal-v1.8.14-test.' + scope['commit'][:7] + '-linux-' + architecture + '.tar.gz',
          'UNEXPECTED_PACKAGE')
 
 
@@ -573,15 +648,22 @@ def runtime(root):
     return module
 
 
-def host(lab, commit, package):
+def host(lab, commit, package, architecture='amd64', test_mode='amd64-kvm'):
+    profile = controller_test_profile(architecture, test_mode)
+    need(os.uname().machine == profile['machine'], 'UNEXPECTED_RUNNER_ARCHITECTURE')
     need(os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and os.environ.get('GITHUB_ACTIONS') == 'true'
          and os.geteuid() != 0 and re.fullmatch('[a-f0-9]{40}', commit)
          and lab == Path(os.environ['RUNNER_TEMP']) / 'controller-runtime-lab'
-         and package == f'incudal-v1.8.14-test.{commit[:7]}-linux-amd64.tar.gz', 'NOT_HOSTED_LAB')
+         and package == f'incudal-v1.8.14-test.{commit[:7]}-linux-{architecture}.tar.gz', 'NOT_HOSTED_LAB')
+    save(lab / 'test-mode.json', {'architecture': architecture, 'testMode': test_mode,
+         'accelerator': 'tcg' if architecture == 'arm64' else 'kvm',
+         'hostMachine': os.uname().machine, 'kvmDevicePresent': Path('/dev/kvm').exists(),
+         'testOnlyEmulation': architecture == 'arm64'})
+    print('Controller test mode: ' + test_mode, flush=True)
     image = lab / 'debian.qcow2'
-    run(['curl', '--proto', '=https', '--proto-redir', '=https', '--retry', '2', '-fsSL', IMAGE_URL,
+    run(['curl', '--proto', '=https', '--proto-redir', '=https', '--retry', '2', '-fsSL', profile['url'],
          '-o', str(image)], 240)
-    need(image.stat().st_size == 341180416 and digest(image) == IMAGE_SHA, 'DEBIAN_IMAGE_CHANGED')
+    need(image.stat().st_size == profile['bytes'] and digest(image) == profile['sha256'], 'DEBIAN_IMAGE_CHANGED')
     image_info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', str(image)], timeout=20))
     need(image_info['format'] == 'qcow2' and not image_info.get('backing-filename') and
          not image_info.get('snapshots'), 'INVALID_BASE_IMAGE')
@@ -590,7 +672,8 @@ def host(lab, commit, package):
     run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-F', 'qcow2', '-b', str(image), str(disk), '20G'], 60)
     identity = uuid.uuid4().hex
     scope = {'id': identity, 'challenge': secrets.token_hex(24), 'commit': commit,
-             'package': package, 'tarSha256': digest(lab / package)}
+             'package': package, 'tarSha256': digest(lab / package),
+             'architecture': architecture, 'testMode': test_mode}
     source = Path(__file__).resolve().parent
     payload = {'scope.json': json.dumps(scope).encode(), 'lab.py': Path(__file__).read_bytes(),
                'transaction.py': (source / 'controller-runtime-transaction.py').read_bytes()}
@@ -648,6 +731,8 @@ def host(lab, commit, package):
             '-machine', 'q35,smm=off', '-m', '3072', '-smp', '2', '-uuid', str(uuid.UUID(hex=identity)),
             '-drive', f'file={disk},format=qcow2,if=none,id=root', '-device',
             'virtio-blk-pci,drive=root,bootindex=1,serial=r6-' + identity[:12], '-device', 'virtio-scsi-pci,id=scsi']
+    if architecture == 'arm64':
+        args = arm_qemu_platform(lab, identity) + args[args.index('-drive'):]
     for i, item in enumerate(('seed.iso', 'package.iso')):
         args += ['-drive', f'file={lab / item},format=raw,readonly=on,if=none,id=iso{i}',
                  '-device', f'scsi-cd,drive=iso{i},bus=scsi.0']
@@ -946,5 +1031,7 @@ if __name__ == '__main__':
         cut()
     elif len(sys.argv) == 5 and sys.argv[1] == 'host':
         host(Path(sys.argv[2]), sys.argv[3], sys.argv[4])
+    elif len(sys.argv) == 7 and sys.argv[1] == 'host':
+        host(Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6])
     else:
         raise SystemExit('Expected host, guest or cut')

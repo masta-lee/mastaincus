@@ -2,7 +2,7 @@
 
 本文件保留当前可用结论、未完成项及下一步。原完整版本证据已逐字节保存至 [历史台账](docs/archive/handoffs/HANDOFF-through-2a0309c0.md)，不是删除历史或改写旧发行包。
 
-新对话已读取owner要求、操作手册及原对话继续接手，目录为 `C:/payincus`，已保存源码HEAD为 `f9a9ea0d5a9e0d1e3a95f5898cebea538a207f21`。同提交CI30／30成功，完整预览17项必需任务成功、Release预期跳过。Debian13完整八阶段事务46307797935已成功；系统自然timer与完整ARM系统事务仍待。内核46310621412中AMD64候选已启动，后续回滚前端口探测因errno98拒绝；ARM64仍在原59秒请求内首次simulate前过期。B1 R24完整签名验证23.320432491秒通过原25／30秒门槛，随后隔离ACK判据误用tcpi_unacked而拒绝，3116尚未读取；正准备真实netns对照，原隔离门禁不放宽。安全三项、整平台恢复、最终主控交付及正式发行仍未整体完成。
+新对话已读取owner要求、操作手册及原对话继续接手，目录为 `C:/payincus`，已保存源码HEAD为 `ae8624edb33c9253182724793092f4167bef99b8`。该提交CI46321245289仍在途；完整预览46321768878在全套守卫中的旧native直接调用文本断言失败，实际双首装未到，正在按原maintain／shared PG进程保持合同修守卫。内核46321766076的AMD64完整启动及前后两回滚成功，6 Linux端口控制零skip；ARM64首次simulate前仍超过59秒，继续保三fullSHA精修。Debian13完整八阶段46307797935成功保持；ARM测试入口已集成并通过97方法（5原平台skip），待同提交实机。B1 R24原停锚保持，R3检查点角色误用已准确修正；R4真实保护拒绝B_UNREVIEWED_FUTURE_FAILURE，正在单次只读取证，尚未进入netns或读取3116。安全三项、整平台恢复、最终主控交付及正式发行仍未整体完成。
 
 ## 仓库与版本
 
@@ -40,6 +40,12 @@
 资金链前一批的源码、真实 PG 篡改/回调/余额/购买/续费和加密备份往返证据见[资金报告](docs/financial-audit-2026-11-22.md)。未备份的较新交易不能凭空还原，主机/应用密钥整体失陷的信任边界见[安全事件](docs/security-incident-2026-11-24.md)。
 
 ## 本轮实机进展
+
+本批ARM系统验收入口已集成：controller lab54833B／SHA0f5b63c9…、shell3882B／SHA550a0a70…、workflow2452B／SHA1289b0b1…；仅显式ARM64同架构TCG与固定官方镜像／firmware登记，旧AMD KVM参数、八阶段和原观察／执行预算保持。新增11控制使用仓库相对路径，并以固定原函数／AMD参数AST摘要比对，避免集成后与自身比较；注册lab97自然0（37.961秒、5原平台skip）。新system-update守卫已完整自然0，193组实际Bash配置及下载／回滚／子进程控制通过，Windows链接／进程组专用范围按真实skip另记；server type-check自然0。完整ARM事务需用原已独审f84 ARM包明确传candidate_run／完整SHA／arm64；不采用默认ad2，不重复已成功AMD八阶段。B1单次诊断已实际捕获2086660B／SHA0bb82326…，原审计B_UNREVIEWED_FUTURE_FAILURE保持，捕获成功不等于B保护通过；继续只读精确失败行／七组／SQL分析。
+
+ae8624ed已原子推main／工作分支，内核46321766076终态AMD success／ARM failure。AMD完整日志38867B／SHA053857c0…，实际6端口控制零skip、KVM三次启动、原setup/base/pre-rollback/activated/post-rollback成功及三次正常poweroff自然0；前次errno98没有端口状态，不能认定其真实原因是TIME_WAIT。ARM完整日志34768B／SHA6ddce0f2…，6端口控制零skip，完整副本verify真实成功后首次simulate前过期；profile未丢组，原source-before/temp/source-after和最终全SHA、两simulate不放宽。完整预览AMD build原system-update守卫仍搜索fixture内已迁出的activate函数名而失败，日志271044B／SHA2921f12f…完整私有保留；guard改为原maintain入口／adapter调用并保shared PG PID/start，产品调用链不改。
+
+B1 R3原B只读SSH已到guest adapter，以latest1162误交原884检查点导致B_R30_CHECKPOINT_WITNESS_CHANGED；原884逐行在latest1162保持、七组及SQL3a保持，R4只恢复原adapter输入及新输出leaf，不改512条上限。R4准确拒绝B_UNREVIEWED_FUTURE_FAILURE，现有捕获仅错误码，没有失败行或SQL，不能判断真实原因；单次只读diagnostic旁路捕获原SQL/segment及有余量时的原actual_backend，原异常/300秒/4MiB保持，当前正在执行。R3／R4没有执行native/POSIX/ns，3116未读；没有B业务／服务／NFT写入。原B1历史27份started回执（原working盘25、旧overlay诊断2）与R24正常stop保留，旧窗口余0，不把旧boot当仍活动；后续恢复需按已核8c190…停盘明确额外最多1次，不能套用PG启动预算。
 
 当前批次已独审冻结：E04模板131067B／SHA739498eb…，仅fresh copy持有原临时文件FD并允许rename时ctime变化；原三fullSHA、最终完整cache_manifest、两simulate与119其他产品函数保持，1672／2104及128KiB上限通过。完整228方法自然0，128执行通过／100Linux专用跳过；旧Windows held-fd rename失败及修正证据保留。E03测试专用worker／adapter与原native fixture已集成，原9类／69方法及6个原native函数AST保持；注册lab现86方法自然0（27.909秒、5原平台skip），17新增纯控制零skip通过。自动fixture只在一次性GitHub首装环境翻唯一编译常量，原产品GateFalse及全部源码保持；真实service／自然timer、两端库映射、held／坏回执与共享PG零重启仍待同提交完整预览。Root类型、安全修复、平台备份／中断守卫均自然0，清单235项解析通过；新Linux端口、ARM59秒、原3116恢复及最终交付仍未通过，不作整体完成声明。
 

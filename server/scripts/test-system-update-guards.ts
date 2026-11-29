@@ -58,7 +58,14 @@ assert.ok(freshInstall.includes('python3 -I -B "$repo_dir/scripts/test-runtime-l
 assert.ok(freshInstall.includes('node "$repo_dir/scripts/test-startup-database-admission.mjs"') &&
   read('scripts/test-startup-database-admission.mjs').includes("error?.code === '28P01'"), 'both real fresh installs must verify transient database admission and refuse invalid credentials without repeating')
 const nativeRuntime = read('scripts/test-runtime-library-activation.py')
-assert.ok(nativeRuntime.includes("os.environ.get('RUNNER_ENVIRONMENT')!='github-hosted'") && nativeRuntime.includes('activate_runtime_libraries') && nativeRuntime.includes('sharedDatabaseRestarts=0'), 'native runtime mutations are restricted to disposable runners and keep shared PostgreSQL running')
+const nativeAutomaticAdapter = read('scripts/test-runtime-automatic-adapter.py')
+const nativeAutomaticWorker = read('scripts/test-runtime-automatic-worker.py')
+assert.ok(nativeRuntime.includes("os.environ.get('RUNNER_ENVIRONMENT')!='github-hosted'") &&
+  nativeRuntime.includes("automatic_round('shared',due=True)") && nativeRuntime.includes('sharedDatabaseRestarts=0') &&
+  nativeRuntime.includes("after_db['pid']==shared['pid']and after_db['start']==shared['start']") &&
+  nativeAutomaticAdapter.includes("observation['calls']['activate_runtime_libraries'] == 1") &&
+  nativeAutomaticWorker.includes("sys.argv = [str(SOURCE), '--maintain']"),
+  'native automatic runtime mutations use the original maintain entry in disposable runners and preserve the shared PostgreSQL process')
 const legacyUpgrade=read('scripts/smoke-legacy-online-upgrade.sh')
 const ownerCandidate=read('scripts/apply-verified-owner-candidate.mjs')
 assert.ok(ownerCandidate.includes("process.env.HOME='/root'")&&ownerCandidate.includes('if(current===app)')&&ownerCandidate.includes("systemctl',['start','incudal-backend.service']"),'owner root task must supply real HOME and restart only original sealed code on early worker failure')

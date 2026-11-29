@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "capturedUtc": "2026-11-29T23:03:41.022257+00:00",
+  "imageUrl": "https://cloud.debian.org/images/cloud/trixie/20261103-2651/debian-13-genericcloud-arm64-20261103-2651.qcow2",
+  "finalUrl": "https://gemmei.ftp.acc.umu.se/images/cloud/trixie/20261103-2651/debian-13-genericcloud-arm64-20261103-2651.qcow2",
+  "bytes": 337641472,
+  "sha256": "178e4a70e7a35e1dc7f3b5c319fb30dea8878a948d0ae7447756597871f12b7c",
+  "sha512": "5d3ecec46fd29605db4084388a1e2eb82fd19a80202898f962840ea73793261de721e505e3877c829ae86c37fdd2f6c205b0b3b1337a89d0d4b98d9081adc0c2",
+  "officialSha512Matched": true,
+  "metadata": {
+    "debian-13-genericcloud-arm64-20261103-2651.json": {
+      "url": "https://cloud.debian.org/images/cloud/trixie/20261103-2651/debian-13-genericcloud-arm64-20261103-2651.json",
+      "finalUrl": "https://cloud.debian.org/images/cloud/trixie/20261103-2651/debian-13-genericcloud-arm64-20261103-2651.json",
+      "bytes": 50755,
+      "sha256": "415a15b6bc477ae890d276cc1d14e463f51f6aaf9e868df5ae7c67771ef6d815"
+    },
+    "SHA512SUMS": {
+      "url": "https://cloud.debian.org/images/cloud/trixie/20261103-2651/SHA512SUMS",
+      "finalUrl": "https://cloud.debian.org/images/cloud/trixie/20261103-2651/SHA512SUMS",
+      "bytes": 8724,
+      "sha256": "b09e7d86ec8a7d7724ed5c774616fbf68a397d343365a952386020a9a67467f6"
+    }
+  },
+  "buildInfo": {
+    "arch": "arm64",
+    "build_id": "cloud-admin-team-master",
+    "release": "trixie",
+    "release_baseid": "13",
+    "release_id": "13",
+    "type": "official",
+    "vendor": "genericcloud",
+    "version": "20261103-2651"
+  },
+  "selectedPackages": {
+    "grub-efi-arm64-bin": "2.12-9+deb13u2",
+    "grub-efi-arm64-signed": "1+2.12+9+deb13u2",
+    "grub-efi-arm64-unsigned": "2.12-9+deb13u2",
+    "libc-bin": "2.41-12+deb13u4",
+    "libc6:arm64": "2.41-12+deb13u4",
+    "linux-image-6.12.115+deb13.1-cloud-arm64": "6.12.115-2",
+    "linux-image-cloud-arm64": "6.12.115-2",
+    "systemd": "257.13-1~deb13u1",
+    "systemd-resolved": "257.13-1~deb13u1",
+    "systemd-sysv": "257.13-1~deb13u1",
+    "systemd-timesyncd": "257.13-1~deb13u1"
+  },
+  "imageBytesSaved": false,
+  "streamChunkBytes": 4194304,
+  "vmStarted": false
+}

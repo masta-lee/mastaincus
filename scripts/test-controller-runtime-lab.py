@@ -1109,5 +1109,11 @@ cleanup_controls = importlib.util.module_from_spec(cleanup_controls_spec)
 cleanup_controls_spec.loader.exec_module(cleanup_controls)
 CleanupTests = cleanup_controls.CleanupTests
 
+architecture_controls_spec = importlib.util.spec_from_file_location(
+    'controller_architecture_controls', Path(__file__).with_name('test-controller-runtime-architecture.py'))
+architecture_controls = importlib.util.module_from_spec(architecture_controls_spec)
+architecture_controls_spec.loader.exec_module(architecture_controls)
+ArmArchitectureControls = architecture_controls.ArmArchitectureControls
+
 if __name__ == '__main__':
     unittest.main()
