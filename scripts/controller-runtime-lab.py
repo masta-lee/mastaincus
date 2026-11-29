@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One disposable Debian controller. Only fixed, sanitized events reach CI."""
 
+import ast
 import base64
 import hashlib
 import json
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import traceback
 import uuid
 
 IMAGE_URL = ('https://cloud.debian.org/images/cloud/trixie/20261103-2651/'
@@ -22,6 +24,7 @@ GUEST = Path('/root/controller-runtime-lab')
 JOURNAL = Path('/var/lib/incudal-system-security/runtime-maintenance.json')
 BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
 PHASES = ('install', 'candidate', 'installed', 'reboot', 'database', 'client', 'recovery', 'complete')
+FAILURE_SOURCES = {}
 
 
 def need(condition, code):
@@ -61,6 +64,124 @@ def guest_event(scope, phase, status, reason=''):
         serial.write(msg.encode())
 
 
+def register_failure_source(path, label):
+    """Register literal field names from the already bound test/signed source."""
+    try:
+        path = Path(path)
+        local = Path(__file__).resolve()
+        allowed = (label == 'E' and path.resolve() == local or
+                   label == 'T' and path in (GUEST / 'transaction.py', local.with_name('controller-runtime-transaction.py')) or
+                   label == 'P' and (path == local.with_name('system-security-inventory.py') or
+                     re.fullmatch(r'/opt/incudal(?:/releases/[A-Za-z0-9._-]+)?/scripts/system-security-inventory[.]py', str(path))))
+        if not allowed:
+            return False
+        before = path.lstat()
+        if not stat_is_regular_source(before, path):
+            return False
+        with path.open('rb') as handle:
+            first = os.fstat(handle.fileno())
+            raw = handle.read(1024 * 1024 + 1)
+            after = os.fstat(handle.fileno())
+        common = lambda row: (row.st_dev, row.st_ino, row.st_size, row.st_mtime_ns, row.st_mode)
+        if len(raw) > 1024 * 1024 or common(before) != common(first) or common(first) != common(after) or common(before) != common(path.lstat()):
+            return False
+        tree = ast.parse(raw)
+        keys = {node.slice.value for node in ast.walk(tree) if isinstance(node, ast.Subscript)
+                and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str)
+                and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,79}', node.slice.value)}
+        functions = {node.name for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        functions.update(('<module>', '<lambda>', '<genexpr>', '<listcomp>', '<dictcomp>', '<setcomp>'))
+        FAILURE_SOURCES[str(path)] = {'label': label, 'keys': keys, 'functions': functions,
+                                    'sourceSha256': hashlib.sha256(raw).hexdigest()}
+        return True
+    except BaseException:
+        return False  # optional diagnosis must never replace the original failure
+
+
+def stat_is_regular_source(info, path):
+    import stat
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not path.is_symlink() and 0 < info.st_size <= 1024 * 1024
+
+
+def keyerror_context(error):
+    register_failure_source(Path(__file__), 'E')
+    locations, trace = [], error.__traceback__
+    innermost = None
+    for _ in range(64):
+        if trace is None:
+            break
+        innermost = trace
+        record = FAILURE_SOURCES.get(trace.tb_frame.f_code.co_filename)
+        function = trace.tb_frame.f_code.co_name
+        if record is not None and function in record['functions'] and 0 < trace.tb_lineno < 10**7:
+            locations.append({'label': record['label'], 'line': trace.tb_lineno,
+                              'function': function.strip('<>').replace(' ', '_'),
+                              'sourceSha256': record['sourceSha256']})
+        trace = trace.tb_next
+    key = None
+    # A truncated trace cannot establish the actual origin of a missing key.
+    if trace is None and innermost is not None:
+        record = FAILURE_SOURCES.get(innermost.tb_frame.f_code.co_filename)
+        if record is not None and innermost.tb_frame.f_code.co_name in record['functions']:
+            value = error.args[0] if len(error.args) == 1 else None
+            if type(value) is str and value in record['keys']:
+                key = value
+    return {'key': key, 'locations': locations}
+
+
+def keyerror_reason(error):
+    try:
+        context = keyerror_context(error)
+        reason = 'KEYERROR_K_' + context['key'].upper() if context['key'] is not None else 'KEYERROR_UNREVIEWED_KEY'
+        # Export the deepest product and test positions, never raw paths/values.
+        selected = {}
+        for location in context['locations']:
+            selected[location['label']] = location
+        for label in ('P', 'T', 'E'):
+            if label not in selected:
+                continue
+            value = selected[label]
+            part = '_' + label + 'L' + str(value['line']) + '_F' + value['function'].upper()
+            if len(reason) + len(part) <= 199:
+                reason += part
+        return reason
+    except BaseException:
+        return 'KEYERROR'
+
+
+def capture_guest_failure(error, phase):
+    """Write the complete traceback only inside the disposable root directory."""
+    try:
+        import stat
+        if os.name != 'posix' or os.geteuid() != 0 or phase not in PHASES:
+            return
+        info = GUEST.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077 or GUEST.is_symlink():
+            return
+        data = ''.join(traceback.format_exception(type(error), error, error.__traceback__)).encode('utf8')
+        if len(data) > 2 * 1024 * 1024:
+            return
+        name = GUEST / ('failure-' + phase + '-' + str(os.getpid()) + '.private.log')
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, 'wb') as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+    except BaseException:
+        pass
+
+
+def report_guest_failure(scope, phase, error):
+    try:
+        capture_guest_failure(error, phase)
+    except BaseException:
+        pass
+    try:
+        guest_event(scope, phase, 'fail', failure_reason(error))
+    except BaseException:
+        pass
+
+
 def capture_native_query_diagnostics(module, directory):
     original_command, original_popen = module.command, module.subprocess.Popen
     def checked_command(args, timeout=90, *, preserve_whitespace=False):
@@ -85,9 +206,12 @@ def capture_native_query_diagnostics(module, directory):
                         'stderrPrefixSha256': hashlib.sha256(err).hexdigest(),
                         'stdoutPrefixBase64': base64.b64encode(out).decode(),
                         'stderrPrefixBase64': base64.b64encode(err).decode()}
-                except (OSError, ValueError, KeyError):
-                    process.native_query_diagnostic = {'program': Path(args[0]).name, 'exit': process.returncode,
-                        'windowSeconds': timeout, 'elapsedSeconds': time.monotonic() - started, 'captureUnavailable': True}
+                except BaseException:
+                    try:
+                        process.native_query_diagnostic = {'program': Path(args[0]).name, 'exit': process.returncode,
+                            'windowSeconds': timeout, 'elapsedSeconds': time.monotonic() - started, 'captureUnavailable': True}
+                    except BaseException:
+                        pass
             def poll(*values, **options):
                 value = original_poll(*values, **options)
                 if value is not None:
@@ -103,30 +227,33 @@ def capture_native_query_diagnostics(module, directory):
         try:
             return original_command(args, timeout=timeout, preserve_whitespace=preserve_whitespace)
         except BaseException as error:
-            diagnostic = getattr(last, 'native_query_diagnostic', None)
-            if diagnostic is not None:
-                trace, command_frame = error.__traceback__, None
-                while trace is not None:
-                    if trace.tb_frame.f_code is original_command.__code__:
-                        command_frame = trace.tb_frame.f_locals
-                        break
-                    trace = trace.tb_next
-                output_size = diagnostic.get('stdoutBytes', 0) + diagnostic.get('stderrBytes', 0)
-                if output_size > 2 * 1024 * 1024:
-                    kind = 'output_limit'
-                elif command_frame is not None and command_frame.get('failed') is True:
-                    kind = 'timeout'
-                elif str(error) == 'SYSTEM_SECURITY_PACKAGE_CHILD_PENDING':
-                    kind = 'child_pending'
-                elif type(diagnostic.get('exit')) is int and diagnostic['exit'] != 0:
-                    kind = 'exit'
-                else:
-                    kind = 'unclassified'
-                diagnostic['failureKind'] = kind
-                # Full command arguments and bounded native prefixes are kept
-                # only in this disposable guest's root-private result file.
-                save(directory / 'native-query-failure.json', diagnostic)
-                (directory / 'native-query-failure.json').chmod(0o600)
+            try:
+                diagnostic = getattr(last, 'native_query_diagnostic', None)
+                if diagnostic is not None:
+                    trace, command_frame = error.__traceback__, None
+                    while trace is not None:
+                        if trace.tb_frame.f_code is original_command.__code__:
+                            command_frame = trace.tb_frame.f_locals
+                            break
+                        trace = trace.tb_next
+                    output_size = diagnostic.get('stdoutBytes', 0) + diagnostic.get('stderrBytes', 0)
+                    if output_size > 2 * 1024 * 1024:
+                        kind = 'output_limit'
+                    elif command_frame is not None and command_frame.get('failed') is True:
+                        kind = 'timeout'
+                    elif str(error) == 'SYSTEM_SECURITY_PACKAGE_CHILD_PENDING':
+                        kind = 'child_pending'
+                    elif type(diagnostic.get('exit')) is int and diagnostic['exit'] != 0:
+                        kind = 'exit'
+                    else:
+                        kind = 'unclassified'
+                    diagnostic['failureKind'] = kind
+                    # Full command arguments and bounded native prefixes are kept
+                    # only in this disposable guest's root-private result file.
+                    save(directory / 'native-query-failure.json', diagnostic)
+                    (directory / 'native-query-failure.json').chmod(0o600)
+            except BaseException:
+                pass
             raise
         finally:
             module.subprocess.Popen = original_popen
@@ -134,6 +261,8 @@ def capture_native_query_diagnostics(module, directory):
 
 
 def failure_reason(error):
+    if isinstance(error, KeyError):
+        return keyerror_reason(error)
     reason = str(error)
     if not re.fullmatch(r'[A-Z][A-Z0-9_]{1,100}', reason):
         return type(error).__name__.upper()
@@ -360,6 +489,7 @@ def runtime(root):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     need(module.AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED is False, 'AUTOMATIC_RUNTIME_GATE_CHANGED')
+    register_failure_source(path, 'P')
     capture_native_query_diagnostics(module, GUEST)
     return module
 
@@ -652,6 +782,7 @@ def guest():
         spec = importlib.util.spec_from_file_location('native_transaction_test', path)
         tx = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(tx)
+        register_failure_source(path, 'T')
         if not (GUEST / 'before.json').exists():
             guest_event(scope, phase, 'begin')
             root = install(scope)
@@ -688,7 +819,9 @@ def guest():
             module, before, cut, identity,
             report=lambda state: guest_event(scope, phase, 'begin', 'ORIGINAL_PG_' + state.upper()))
         save(GUEST / 'original-pg-readiness.json', readiness)
-        client, retained = tx.fault(module, before, cut, identity, save)
+        client, retained = tx.fault(module, before, cut, identity, save,
+            report=lambda step, position: guest_event(scope, phase, 'begin',
+                'FAULT_' + step.replace('-', '_').upper() + '_' + position.upper()))
         guest_event(scope, phase, 'pass')
         phase = 'client'
         tx.restore_client(module, before, client, retained)
@@ -700,7 +833,7 @@ def guest():
         guest_event(scope, 'complete', 'pass')
         run(['/usr/bin/systemctl', 'poweroff', '--no-block'], 15)
     except Exception as error:
-        guest_event(scope, phase, 'fail', failure_reason(error))
+        report_guest_failure(scope, phase, error)
         raise
 
 
@@ -711,11 +844,19 @@ def cut():
     spec = importlib.util.spec_from_file_location('native_transaction_test', path)
     tx = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tx)
+    register_failure_source(path, 'T')
     before = tx.read(GUEST / 'before.json')
     try:
         tx.install_cut(runtime(Path(before['root'])), before, save)
     except Exception as error:
-        save(GUEST / 'cut-error.json', {'reason': failure_reason(error)})
+        try:
+            capture_guest_failure(error, 'installed')
+        except BaseException:
+            pass
+        try:
+            save(GUEST / 'cut-error.json', {'reason': failure_reason(error)})
+        except BaseException:
+            pass
         raise
 
 

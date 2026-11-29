@@ -9,7 +9,7 @@
 | 唯一维护仓库 | [masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，公开；main 与工作分支分批同步 |
 | 原正式版 | [v1.8.14](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.14)；原 tar、签名、校验及 tag 保持 |
 | 原配套 Agent | [v1.0.16](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.16) |
-| 最近已核源码 CI | 86719712 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46191269792) 30项全部成功；原70d4c722及0618ab1a的完整成功证据保留 |
+| 最近已核源码 CI | 7e48c132 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46200077563) 全部成功；86719712 的30项CI及原70d4c722／0618ab1a完整证据保留 |
 | 最近完整成功预览 | 86719712 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46191332953) 17项必需任务通过，含两次首装、10个原worker升级／回滚。正式发布步骤按预期跳过 |
 | 最近独立核过的测试包 | v1.8.14-test.8671971。各321源码、8个ELF、原签名与反控、权限／全部链接／完整归档通过；AMD64 SHA4584215a…、ARM64 e7564ca2…。原70d4及b607双包审计分别保留 |
 | 最新已保存产品修复 | 86719712已推送main和工作分支，保存PG原生整数版本兼容、模块备份／回滚目录umask修复及精确诊断。CI／完整预览／双包独审通过；Debian完整事务与双架构内核实机尚待，不代表正式发行 |
@@ -38,6 +38,16 @@
 资金链前一批的源码、真实 PG 篡改/回调/余额/购买/续费和加密备份往返证据见[资金报告](docs/financial-audit-2026-11-22.md)。未备份的较新交易不能凭空还原，主机/应用密钥整体失陷的信任边界见[安全事件](docs/security-incident-2026-11-24.md)。
 
 ## 本轮实机进展
+
+最新接续：实现与测试继续使用 `C:/payincus`，旧工作树的两份库存修改及其它无关文件保持。原对话最近一轮的消息和本节实际证据已核；不是从旧工作树或旧失败重新开始。新提交作者已在本机按当前已认证 GitHub 账号设为 masta-lee，历史作者及原签名包不重写。
+
+PG R28 caller 16836 已自然失败并完整收口，保留原1–8回执，实际 source24／target21，两端原生baseline通过。Root独审后发布的 `capture-step9`（请求SHA2199f2b6…）在本机consume改名阶段报PG3408_RECEIPT_PUBLISH_FAILED，9未执行。六项独立Windows控制证明直接输出父目录share1可阻断已闭文件的MoveFileExW，share7成功；旧当场未存Win32错误，不倒填控制值32。原请求／40份冻结／失败均保留，新的最小续接修正待独审；不重跑1–8或放宽Linux4次boot／3次attempt／72小时。
+
+E03新[Debian实机运行46206018026](https://github.com/masta-lee/mastaincus/actions/runs/46206018026)已失败，测试入口7e48c132，固定使用已验86719712签名包／预览46191332953。install／candidate／installed／reboot通过，database已从ACTIVATING观察到ACTIVE，随后generic KEYERROR；原日志尚无具体key／guest栈，不能猜已执行哪些故障动作。正在最小补固定阶段与错误字段诊断。B1 R18已由Root独审后启动一次，原QEMU7304／同boot资格277.016秒通过；使用独立CPU窗口复核原成功前缀，3116尚未读取。E04四份修改冻结待原生分组FS核验；原83项单轮SSH桥接超时保留，不直接重跑失败入口，完整双架构激活／回滚及生产许可仍待。
+
+E03诊断已冻结：lab ab581d02…、transaction d37ad75b…、test 4ba39f32…，只导出受审源码的字面字段与固定文件／行／函数，并保留fault各原步骤前后回执。完整异常仅写一次性guest的root私有文件，诊断失败不替换原异常，8／20／0.25秒和原服务动作不变。最终Windows51项自然0，5项Linux/root跳过；235项产品守卫及原9304966源码保持。新工作流另以root运行完整51项，再跑原Debian事务；KeyError实际根因仍待新原生回执，不能将诊断源码说成完整故障已修。
+
+B1 R18已完成原前缀repair／atomic并正常关机：原完整双组件校验自然0，但46.122188341秒仍未过25／30秒，3116未读。固定SHA_NI关闭已实证，不能称性能改善；只读停止盘提取完整资源与计时，原句柄身份／盘元数据保持且未重哈希8GB。当前盘8269856768B／SHAf134ae44…，原QEMU7304／actor均自然0、无forced、端口释放。后续准备固定qemu64模型的单次续接，保留原Root／Caller／包和全部期限。E04前2组32／32通过；第3组10项为9通过／1失败／零error或skip，后5组未启动。42项已执行，不能记42项全部通过。原8组保护及精确清理通过，失败完整证据保留；先定位实际失败，尚未提交这四份源码。
 
 接续已保存86719712e4cfc4c285a036d1903fb247be0778a6，CI30/30、预览17/17及新双包独审完成。AMD64包221417896B／SHA4584215a7da8e3aad9e2a9baf7a60c8befd2a920639bceb40a1cde0aac1dab3d，ARM64包220480786B／SHAe7564ca267aa73eb7d593fca1d83a747882ef956faa0ee1e89682abbca389b9a；completion SHAadd6506d67172ab77a91f767233e89b0c22eb0c701ef99846b4a17866f0a0157。两包库存9304966、内核b04均与Git完整字节一致，RAM缓冲区已释放，归档落盘0；新Debian事务使用此固定run／完整候选SHA。
 

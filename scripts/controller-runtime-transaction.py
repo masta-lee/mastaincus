@@ -12,6 +12,8 @@ import time
 ROOT = Path('/root/controller-runtime-lab')
 JOURNAL = Path('/var/lib/incudal-system-security/runtime-maintenance.json')
 CLIENT_ERRORS = {'SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED', 'SYSTEM_SECURITY_DATABASE_CLIENT_CHANGED'}
+FAULT_STEPS = ('journal', 'dumps', 'financial', 'configuration', 'native',
+               'client-baseline', 'kill', 'client-rename', 'recover', 'recovery-receipt')
 
 
 def check(ok, code):
@@ -126,22 +128,54 @@ def install_cut(module, before, saved):
         module.write_runtime_maintenance = original
 
 
-def fault(module, before, cut, identity, saved):
+def fault(module, before, cut, identity, saved, report=None):
+    events = []
+
+    def progress(step, position):
+        # Only fixed step names leave this fixture. A receipt/serial failure
+        # must not change its original command, deadline, result or exception.
+        if step not in FAULT_STEPS or position not in ('before', 'after'):
+            return
+        events.append({'step': step, 'position': position})
+        try:
+            saved(ROOT / ('fault-progress-' + str(len(events)) + '.private.json'),
+                  {'version': 1, 'sequence': len(events), 'events': list(events)})
+        except BaseException:
+            pass
+        if report is not None:
+            try:
+                report(step, position)
+            except BaseException:
+                pass
+
+    progress('journal', 'before')
     journal = read(JOURNAL)
     check(journal == cut and identity['boot'] != cut['systemdPolicy']['bootId'], 'NEW_BOOT_JOURNAL_CHANGED')
+    progress('journal', 'after')
+    progress('dumps', 'before')
     module.verify_runtime_original_dumps(journal)
+    progress('dumps', 'after')
+    progress('financial', 'before')
     module.verify_runtime_financial_integrity(before['backend']['app'])
+    progress('financial', 'after')
+    progress('configuration', 'before')
     current = module.database_runtime_proof(journal=journal)
     module.verify_runtime_database_configuration(current, journal['database'])
+    progress('configuration', 'after')
     unit = journal['database']['unit']
+    progress('native', 'before')
     native = module.runtime_boot_database_native(journal['database'], module.runtime_boot_database_execution(journal['database']))
     check(current['pid'] == native['pid'] and current['start'] == native['start'], 'NATIVE_PG_BEFORE_CHANGED')
+    progress('native', 'after')
+    progress('client-baseline', 'before')
     client = Path('/usr/lib/postgresql/16/bin/psql')
     retained = client.with_name('psql.incudal-test-' + identity['id'])
     original_client = module.runtime_payload_regular(client, 128 * 1024**2)
     check(original_client['sha256'] == before['vendors']['postgresql-client-16'] and not retained.exists(),
           'PG_CLIENT_BEFORE_CHANGED')
+    progress('client-baseline', 'after')
     with lane(module):
+        progress('kill', 'before')
         module.command(['systemctl', 'kill', '--kill-whom=main', '--signal=SIGKILL', unit], 8)
         until = time.monotonic() + 20
         while time.monotonic() < until:
@@ -151,7 +185,10 @@ def fault(module, before, cut, identity, saved):
             time.sleep(.25)
         check(not execution['pid'] and execution['active'] in ('failed', 'inactive') and
               execution['result'] != 'success', 'PG_FAULT_UNCONFIRMED')
+        progress('kill', 'after')
+        progress('client-rename', 'before')
         client.rename(retained)
+        progress('client-rename', 'after')
         sql_probe = module.database_runtime_proof
         observed = []
 
@@ -164,14 +201,17 @@ def fault(module, before, cut, identity, saved):
 
         module.database_runtime_proof = observe_before_sql
         try:
+            progress('recover', 'before')
             try:
                 module.recover_runtime_maintenance(JOURNAL)
             except ValueError as exc:
                 check(str(exc) in CLIENT_ERRORS, 'UNEXPECTED_PG_CLIENT_ERROR')
             else:
                 raise ValueError('MISSING_PG_CLIENT_ACCEPTED')
+            progress('recover', 'after')
         finally:
             module.database_runtime_proof = sql_probe
+        progress('recovery-receipt', 'before')
         recovery = read(JOURNAL)['bootRecoveries'][identity['boot']]
         launches = recovery['databaseServiceRecoveryLaunches']
         check(len(launches) == 1 and launches[0]['state'] == 'started' and launches[0]['database'] is None and
@@ -179,6 +219,7 @@ def fault(module, before, cut, identity, saved):
               'MISSING_NATIVE_LAUNCH_BEFORE_SQL')
         saved(ROOT / 'injected-client.json', {'client': original_client, 'nativeLaunch': launches[0],
                                               'path': str(retained)})
+        progress('recovery-receipt', 'after')
     return client, retained
 
 

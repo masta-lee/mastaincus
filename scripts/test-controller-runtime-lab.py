@@ -1,6 +1,7 @@
 """Check the disposable controller's native contracts and private diagnostics."""
 
 import copy
+from contextlib import nullcontext
 import hashlib
 import importlib.util
 import json
@@ -552,6 +553,234 @@ class FailureReasonTests(unittest.TestCase):
                 raise ValueError(code)
         ''', {'code': code}, filename='foreign-file.py')
         self.assertEqual(lab.failure_reason(error), code)
+
+
+class KeyErrorDiagnosticTests(unittest.TestCase):
+    def setUp(self):
+        self.original = dict(lab.FAILURE_SOURCES)
+        lab.FAILURE_SOURCES.clear()
+        self.addCleanup(lambda: (lab.FAILURE_SOURCES.clear(), lab.FAILURE_SOURCES.update(self.original)))
+        self.product = Path(__file__).with_name('system-security-inventory.py')
+        self.transaction = Path(__file__).with_name('controller-runtime-transaction.py')
+        self.assertTrue(lab.register_failure_source(self.product, 'P'))
+        self.assertTrue(lab.register_failure_source(self.transaction, 'T'))
+
+    def error(self, key, filename=None, function='database_runtime_proof'):
+        values = {'key': key}
+        filename = filename or str(self.product)
+        exec(compile('def '+function+'():\n    return {}[key]\n', filename, 'exec'), values)
+        try: values[function]()
+        except KeyError as error:return error
+        self.fail('Expected KeyError')
+
+    def test_only_reviewed_literal_field_name_and_product_function_are_public(self):
+        error = self.error('fileHashes')
+        reason = lab.failure_reason(error)
+        self.assertRegex(reason, r'^KEYERROR_K_FILEHASHES_PL2_FDATABASE_RUNTIME_PROOF(?:_.*)?$')
+        self.assertNotIn(str(self.product), reason)
+        self.assertRegex(reason, r'^[A-Z][A-Z0-9_]{1,199}$')
+
+    def test_secret_dynamic_integer_or_unknown_keys_are_redacted(self):
+        for key in ['PRIVATE_VALUE_MUST_NOT_BE_EXPORTED', '/private/path', 42, True]:
+            with self.subTest(type=type(key).__name__):
+                reason = lab.failure_reason(self.error(key))
+                self.assertIn('KEYERROR_UNREVIEWED_KEY', reason)
+                self.assertNotIn('PRIVATE_VALUE', reason)
+                self.assertNotIn('/private', reason)
+
+    def test_foreign_file_or_function_is_not_authority_to_export_a_key(self):
+        for filename, function in [('foreign-file.py','database_runtime_proof'),
+                                   (str(self.product),'unreviewed_function')]:
+            with self.subTest(function=function):
+                reason = lab.failure_reason(self.error('fileHashes', filename, function))
+                self.assertEqual(reason, 'KEYERROR_UNREVIEWED_KEY')
+
+    def test_truncated_trace_does_not_authorize_the_key_at_an_unseen_origin(self):
+        values = {'key': 'fileHashes'}
+        source = ('def database_runtime_proof(depth):\n'
+                  '    if depth:\n'
+                  '        return database_runtime_proof(depth - 1)\n'
+                  '    return {}[key]\n')
+        exec(compile(source, str(self.product), 'exec'), values)
+        try:
+            values['database_runtime_proof'](70)
+        except KeyError as error:
+            context = lab.keyerror_context(error)
+            self.assertIsNone(context['key'])
+            self.assertLessEqual(len(context['locations']), 64)
+            self.assertIn('KEYERROR_UNREVIEWED_KEY', lab.failure_reason(error))
+        else:
+            self.fail('Expected KeyError')
+
+    def test_unreviewed_registration_is_denied_without_reopening_a_file(self):
+        with patch.object(lab.Path, 'open', side_effect=AssertionError('Foreign source must not be read')):
+            self.assertFalse(lab.register_failure_source(Path('/private/foreign.py'), 'P'))
+
+    def test_failed_serial_or_trace_publication_cannot_replace_original_exception(self):
+        error = self.error('fileHashes')
+        try:
+            raise error
+        except KeyError as original:
+            with (patch.object(lab, 'capture_guest_failure', side_effect=OSError('PRIVATE_DIAGNOSTIC_WRITE')),
+                  patch.object(lab, 'guest_event', side_effect=OSError('PRIVATE_SERIAL_ERROR'))):
+                lab.report_guest_failure({'challenge':'test-only'}, 'database', original)
+            self.assertIs(original, error)
+
+    @unittest.skipUnless(sys.platform=='linux' and os.geteuid()==0, 'root-only private POSIX traceback publication')
+    def test_complete_trace_is_root_private_and_only_reason_is_public(self):
+        error = self.error('PRIVATE_VALUE_MUST_NOT_BE_EXPORTED')
+        with tempfile.TemporaryDirectory() as temporary, patch.object(lab,'GUEST',Path(temporary)):
+            Path(temporary).chmod(0o700)
+            lab.capture_guest_failure(error,'database')
+            path, = Path(temporary).glob('failure-database-*.private.log')
+            self.assertEqual(path.stat().st_mode&0o777,0o600)
+            self.assertIn('PRIVATE_VALUE_MUST_NOT_BE_EXPORTED',path.read_text())
+            self.assertNotIn('PRIVATE_VALUE',lab.failure_reason(error))
+
+
+class FaultCheckpointTests(unittest.TestCase):
+    def setUp(self):
+        self.boot='00000000-0000-0000-0000-000000000002'
+        self.before={'backend':{'app':'/opt/incudal'},'vendors':{'postgresql-client-16':'a'*64}}
+        self.cut={'systemdPolicy':{'bootId':'00000000-0000-0000-0000-000000000001'},
+                  'database':{'unit':'postgresql@16-main.service'}}
+        self.journal=copy.deepcopy(self.cut)
+        self.identity={'id':'b'*32,'boot':self.boot}
+        self.killed=False
+        self.events,self.saved,self.commands=[],[],[]
+        self.client=SimpleNamespace(with_name=lambda name:self.retained,rename=Mock())
+        self.retained=SimpleNamespace(exists=lambda:False)
+        self.native={'pid':42,'start':'100'}
+        self.launch={'state':'started','database':None,'native':{'pid':43,'start':'200'}}
+        self.sql=Mock(return_value=dict(self.native))
+        self.module=SimpleNamespace(verify_runtime_original_dumps=Mock(),
+            verify_runtime_financial_integrity=Mock(),database_runtime_proof=self.sql,
+            verify_runtime_database_configuration=Mock(),
+            runtime_boot_database_execution=Mock(side_effect=lambda database:
+                {'pid':0,'active':'failed','result':'signal'} if self.killed else {'pid':42,'active':'active','result':'success'}),
+            runtime_boot_database_native=Mock(return_value=dict(self.native)),
+            runtime_payload_regular=Mock(return_value={'sha256':'a'*64}),
+            command=Mock(side_effect=self.command),recover_runtime_maintenance=Mock(side_effect=self.recover))
+
+    def command(self,args,timeout):
+        self.commands.append((args,timeout));self.killed=True
+
+    def recover(self,path):
+        self.journal['bootRecoveries']={self.boot:{'databaseServiceRecoveryLaunches':[self.launch]}}
+        self.module.database_runtime_proof()
+        raise ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
+
+    def save(self,path,value):
+        self.saved.append((path.name,copy.deepcopy(value)))
+
+    def invoke(self,saved=None,report=None):
+        with (patch.object(transaction,'read',side_effect=lambda path:self.journal),
+              patch.object(transaction,'Path',return_value=self.client),
+              patch.object(transaction,'lane',return_value=nullcontext())):
+            return transaction.fault(self.module,self.before,self.cut,self.identity,saved or self.save,
+                                     report=report or (lambda step,position:self.events.append((step,position))))
+
+    def test_complete_fault_keeps_exact_command_deadline_and_method_restoration(self):
+        result=self.invoke()
+        self.assertEqual(result,(self.client,self.retained))
+        self.assertEqual(self.commands,[(['systemctl','kill','--kill-whom=main','--signal=SIGKILL','postgresql@16-main.service'],8)])
+        self.module.recover_runtime_maintenance.assert_called_once_with(transaction.JOURNAL)
+        self.assertIs(self.module.database_runtime_proof,self.sql)
+        self.assertEqual(self.events,[(step,position) for step in transaction.FAULT_STEPS for position in ('before','after')])
+        self.assertTrue(all(set(value)=={'version','sequence','events'} for name,value in self.saved if name.startswith('fault-progress-')))
+
+    def test_kill_confirmation_keeps_original_twenty_seconds_and_quarter_second_poll(self):
+        self.module.runtime_boot_database_execution.side_effect = None
+        self.module.runtime_boot_database_execution.return_value = {
+            'pid': 42, 'active': 'active', 'result': 'success'}
+        clock = SimpleNamespace(monotonic=Mock(side_effect=[100.0, 100.0, 119.999, 120.0]), sleep=Mock())
+        with patch.object(transaction, 'time', clock), self.assertRaisesRegex(ValueError, '^PG_FAULT_UNCONFIRMED$'):
+            self.invoke()
+        self.assertEqual(clock.monotonic.call_count, 4)
+        self.assertEqual([call.args for call in clock.sleep.call_args_list], [(0.25,), (0.25,)])
+        self.assertEqual(self.commands, [(['systemctl', 'kill', '--kill-whom=main', '--signal=SIGKILL',
+                                          'postgresql@16-main.service'], 8)])
+        self.assertEqual(self.module.runtime_boot_database_execution.call_count, 3)
+        self.client.rename.assert_not_called()
+        self.module.recover_runtime_maintenance.assert_not_called()
+        self.assertEqual(self.events[-1], ('kill', 'before'))
+
+    def test_original_keyerror_at_each_checked_stage_is_not_replaced(self):
+        for step, function in [('dumps','verify_runtime_original_dumps'),
+                               ('configuration','database_runtime_proof'),
+                               ('native','runtime_boot_database_native'),('kill','command'),
+                               ('recover','recover_runtime_maintenance')]:
+            self.setUp()
+            error=KeyError('fileHashes')
+            getattr(self.module,function).side_effect=error
+            with self.subTest(step=step),self.assertRaises(KeyError) as caught:self.invoke()
+            self.assertIs(caught.exception,error)
+            self.assertEqual(self.events[-1],(step,'before'))
+            self.assertIs(self.module.database_runtime_proof,self.sql)
+
+    def test_failed_progress_writer_and_serial_do_not_change_existing_fault(self):
+        def saved(path,value):
+            if path.name.startswith('fault-progress-'):raise OSError('PRIVATE_PROGRESS_ERROR')
+            self.save(path,value)
+        result=self.invoke(saved=saved,report=Mock(side_effect=OSError('PRIVATE_SERIAL_ERROR')))
+        self.assertEqual(result,(self.client,self.retained))
+        self.assertEqual(len(self.commands),1)
+        self.assertEqual([name for name,value in self.saved],['injected-client.json'])
+
+    def test_missing_actual_recovery_row_remains_keyerror_with_last_fixed_checkpoint(self):
+        self.module.recover_runtime_maintenance.side_effect=ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
+        with self.assertRaises(KeyError) as caught:self.invoke()
+        self.assertEqual(caught.exception.args,('bootRecoveries',))
+        self.assertEqual(self.events[-1],('recovery-receipt','before'))
+        self.assertIs(self.module.database_runtime_proof,self.sql)
+
+
+class DiagnosticFailurePreservationTests(unittest.TestCase):
+    def test_native_classification_write_or_chmod_failure_preserves_original_exception(self):
+        for failure in ('classification', 'write', 'chmod'):
+            with self.subTest(failure=failure):
+                error = KeyError('fileHashes')
+                process = SimpleNamespace(poll=Mock(return_value=7), wait=Mock(return_value=7), returncode=7)
+                native_subprocess = SimpleNamespace(Popen=Mock(return_value=process))
+                original_popen = native_subprocess.Popen
+                calls = []
+
+                def command(args, timeout=90, *, preserve_whitespace=False):
+                    calls.append((args, timeout, preserve_whitespace))
+                    child = native_subprocess.Popen(args)
+                    child.native_query_diagnostic = {'stdoutBytes': 0, 'stderrBytes': 0, 'exit': 7}
+                    if failure == 'classification':
+                        child.native_query_diagnostic['stdoutBytes'] = object()
+                    raise error
+
+                module = SimpleNamespace(command=command, subprocess=native_subprocess)
+                lab.capture_native_query_diagnostics(module, Path('/private/test-only'))
+                with (patch.object(lab, 'save', side_effect=OSError('PRIVATE_WRITE') if failure == 'write' else None),
+                      patch.object(Path, 'chmod', side_effect=OSError('PRIVATE_MODE')),
+                      self.assertRaises(KeyError) as caught):
+                    module.command(['test-only-query'], 8, preserve_whitespace=True)
+                self.assertIs(caught.exception, error)
+                self.assertEqual(calls, [(['test-only-query'], 8, True)])
+                self.assertIs(native_subprocess.Popen, original_popen)
+
+    def test_cut_trace_and_receipt_failures_preserve_original_exception(self):
+        error = KeyError('fileHashes')
+        tx = SimpleNamespace(read=Mock(return_value={'root': '/opt/incudal'}),
+                             install_cut=Mock(side_effect=error))
+        spec = SimpleNamespace(loader=SimpleNamespace(exec_module=Mock()))
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / 'scope.json').write_text('{}')
+            with (patch.object(lab, 'GUEST', directory), patch.object(lab, 'guest_scope'),
+                  patch.object(lab, 'register_failure_source'), patch.object(lab, 'runtime'),
+                  patch.object(importlib.util, 'spec_from_file_location', return_value=spec),
+                  patch.object(importlib.util, 'module_from_spec', return_value=tx),
+                  patch.object(lab, 'capture_guest_failure', side_effect=OSError('PRIVATE_TRACE')),
+                  patch.object(lab, 'save', side_effect=OSError('PRIVATE_WRITE')),
+                  self.assertRaises(KeyError) as caught):
+                lab.cut()
+            self.assertIs(caught.exception, error)
+            tx.install_cut.assert_called_once()
 
 
 @unittest.skipUnless(sys.platform == 'linux', 'actual POSIX subprocess groups and native pread')
