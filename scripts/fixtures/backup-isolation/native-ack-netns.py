@@ -23,7 +23,10 @@ import time
 
 LIMIT = 4 * 1024**2
 NAMESPACES = ('net', 'mnt', 'pid', 'user', 'uts', 'ipc', 'cgroup')
-BINARIES = {'ip': '/usr/sbin/ip', 'nft': '/usr/sbin/nft', 'conntrack': '/usr/sbin/conntrack'}
+# Ubuntu 24.04 (iproute2 6.1.0-1ubuntu6.4) and Debian 13 install the regular ip
+# ELF at /usr/bin/ip (/bin/ip -> /usr/bin/ip under usrmerge) with /usr/sbin/ip
+# as a compatibility symlink; nft and conntrack are regular ELFs in /usr/sbin.
+BINARIES = {'ip': '/usr/bin/ip', 'nft': '/usr/sbin/nft', 'conntrack': '/usr/sbin/conntrack'}
 SUPPORTED_META = ({'version': '1.0.9', 'release_name': 'Old Doc Yak', 'json_schema_version': 1},
                   {'version': '1.1.3', 'release_name': 'Commodore Bullmoose #4', 'json_schema_version': 1})
 COMMAND_EVIDENCE = []
@@ -259,7 +262,7 @@ def command(argv, seconds=8, data=None, ns_guard=None):
     if ns_guard is not None: ns_guard()
     require(argv[0] in BINARIES.values(), 'COMMAND_NOT_ALLOWED')
     if ns_guard is None:
-        require(argv in ([BINARIES['nft'], '-nn', '-j', 'list', 'ruleset'],
+        require(argv in ([BINARIES['nft'], '-j', 'list', 'ruleset'],
             [BINARIES['ip'], '-j', 'link', 'show'], [BINARIES['ip'], '-j', 'address', 'show'],
             [BINARIES['ip'], '-j', 'route', 'show', 'table', 'all']), 'GLOBAL_COMMAND_NOT_READ_ONLY')
     if CHILD_DISPATCH_DEADLINE is not None:
@@ -290,10 +293,47 @@ def parent_snapshot():
     return {'namespaces': ns_current(), 'machineId': small('/etc/machine-id', 128).decode().strip(),
         'bootId': small('/proc/sys/kernel/random/boot_id', 128).decode().strip(), 'kernelRelease': os.uname().release,
         'moduleNames': module_names(),
-        'nftDefinitionSha256': nft_definition_digest(command([BINARIES['nft'], '-nn', '-j', 'list', 'ruleset'])),
+        'nftDefinitionSha256': nft_definition_digest(command([BINARIES['nft'], '-j', 'list', 'ruleset'])),
         'linksSha256': sha(command([BINARIES['ip'], '-j', 'link', 'show'])),
-        'addressesSha256': sha(command([BINARIES['ip'], '-j', 'address', 'show'])),
-        'routesSha256': sha(command([BINARIES['ip'], '-j', 'route', 'show', 'table', 'all']))}
+        'addressesSha256': addresses_definition_digest(command([BINARIES['ip'], '-j', 'address', 'show'])),
+        'routesSha256': routes_definition_digest(command([BINARIES['ip'], '-j', 'route', 'show', 'table', 'all']))}
+
+
+def addresses_definition_digest(raw):
+    # Normalize only positive finite DHCP/RA lease countdowns while keeping
+    # every interface, IP, prefix, scope, flag, expired (0) and forever (2^32-1).
+    rows = strict(raw); require(type(rows) is list, 'ADDRESS_LIST_SHAPE')
+    normalized = []
+    for entry in rows:
+        require(type(entry) is dict, 'ADDRESS_ENTRY_SHAPE')
+        item = dict(entry)
+        if 'addr_info' in item:
+            require(type(item['addr_info']) is list, 'ADDRESS_INFO_SHAPE')
+            infos = []
+            for addr in item['addr_info']:
+                require(type(addr) is dict, 'ADDRESS_INFO_ITEM_SHAPE')
+                copy = dict(addr)
+                for key in ('valid_life_time', 'preferred_life_time'):
+                    if key in copy and type(copy[key]) is int and 0 < copy[key] < 2**32 - 1:
+                        copy[key] = 'live-lease'
+                infos.append(copy)
+            item['addr_info'] = infos
+        normalized.append(item)
+    return sha(json.dumps(normalized, sort_keys=True, separators=(',', ':')).encode())
+
+
+def routes_definition_digest(raw):
+    # Normalize only positive finite RA route expires countdowns while keeping
+    # every route destination, gateway, device, protocol, scope, table and metric.
+    rows = strict(raw); require(type(rows) is list, 'ROUTE_LIST_SHAPE')
+    normalized = []
+    for entry in rows:
+        require(type(entry) is dict, 'ROUTE_ENTRY_SHAPE')
+        item = dict(entry)
+        if 'expires' in item and type(item['expires']) is int and 0 < item['expires'] < 2**32 - 1:
+            item['expires'] = 'live-expires'
+        normalized.append(item)
+    return sha(json.dumps(normalized, sort_keys=True, separators=(',', ':')).encode())
 
 
 def nft_definition_digest(raw):
@@ -379,8 +419,16 @@ def validate_table(value, name, client_port, server_port, fenced, expected_ident
         expr = row['expr']; require(type(expr) is list and len(expr) == (6 if leaf == 'fence' else 5), 'NFT_EXPR_COUNT')
         for index, protocol, field, right in ((0, 'ip', 'daddr', '127.0.0.1'), (1, 'tcp', 'sport', client_port), (2, 'tcp', 'dport', server_port)):
             require(expr[index] == {'match': {'op': '==', 'left': {'payload': {'protocol': protocol, 'field': field}}, 'right': right}}, 'NFT_TUPLE_CHANGED')
-        expected_state = {'set': ['new', 'established']} if leaf == 'track' else 'established'
-        require(expr[3] == {'match': {'op': 'in', 'left': {'ct': {'key': 'state'}}, 'right': expected_state}}, 'NFT_CT_CHANGED')
+        ct_match = expr[3]
+        require(type(ct_match) is dict and set(ct_match) == {'match'} and type(ct_match['match']) is dict and
+            set(ct_match['match']) == {'op', 'left', 'right'} and ct_match['match']['op'] in ('in', '==') and
+            ct_match['match']['left'] == {'ct': {'key': 'state'}}, 'NFT_CT_CHANGED')
+        if leaf == 'track':
+            right = ct_match['match']['right']
+            require(type(right) is dict and set(right) == {'set'} and type(right['set']) is list and
+                len(right['set']) == 2 and set(right['set']) == {'new', 'established'}, 'NFT_CT_CHANGED')
+        else:
+            require(ct_match['match']['right'] == 'established', 'NFT_CT_CHANGED')
         counters[leaf] = counter(expr[4]); handles[leaf] = row['handle']
         if leaf == 'fence': require(expr[5] == {'drop': None}, 'NFT_NOT_DROP')
     identity = {'table': table['handle'], 'trackChain': chain_map['track']['handle'], 'fenceChain': chain_map['fence']['handle'], 'trackRule': handles['track']}
@@ -416,7 +464,7 @@ def child(scope, expected_parent, dispatch_deadline):
         if not any(row.get('family') == 'inet' and row.get('local') == '127.0.0.1' and row.get('prefixlen') == 8 for row in addresses[0].get('addr_info', [])):
             command([BINARIES['ip'], 'address', 'add', '127.0.0.1/8', 'dev', 'lo'], ns_guard=guard)
         require(strict(command([BINARIES['ip'], '-j', 'route', 'show', 'table', 'main'], ns_guard=guard)) == [], 'NS_HAS_ROUTE')
-        initial = strict(command([BINARIES['nft'], '-nn', '-j', 'list', 'ruleset'], ns_guard=guard))
+        initial = strict(command([BINARIES['nft'], '-j', 'list', 'ruleset'], ns_guard=guard))
         require(type(initial) is dict and set(initial) == {'nftables'} and len(initial['nftables']) == 1 and initial['nftables'][0].get('metainfo') in SUPPORTED_META, 'NEW_NS_NFT_NOT_EMPTY_OR_SUPPORTED')
         received = bytearray(); errors = []; stop = threading.Event(); accepted = threading.Event(); peer_holder = []
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM); listener.bind(('127.0.0.1', 0)); listener.listen(1); listener.settimeout(1)
@@ -426,9 +474,9 @@ def child(scope, expected_parent, dispatch_deadline):
         creation = (f'create table inet {name}\ncreate chain inet {name} track {{ type filter hook output priority -190; policy accept; }}\n'
             f'create chain inet {name} fence {{ type filter hook output priority -150; policy accept; }}\n'
             f'add rule inet {name} track ip daddr 127.0.0.1 tcp sport {client_port} tcp dport {server_port} ct state {{ new, established }} counter\n').encode()
-        command([BINARIES['nft'], '-nn', '-j', '-e', '-a', '-f', '-'], data=creation, ns_guard=guard)
+        command([BINARIES['nft'], '-j', '-e', '-a', '-f', '-'], data=creation, ns_guard=guard)
         def table(fenced, identity=None):
-            return validate_table(strict(command([BINARIES['nft'], '-nn', '-j', '-a', 'list', 'table', 'inet', name], ns_guard=guard)), name, client_port, server_port, fenced, identity)
+            return validate_table(strict(command([BINARIES['nft'], '-j', '-a', 'list', 'table', 'inet', name], ns_guard=guard)), name, client_port, server_port, fenced, identity)
         identity, _, _ = table(False)
         def server():
             try:
@@ -461,7 +509,7 @@ def child(scope, expected_parent, dispatch_deadline):
                 rf'src=127[.]0[.]0[.]1 dst=127[.]0[.]0[.]1 sport={server_port} dport={client_port}\s+\[ASSURED\](?: mark=0)?(?: use=[0-9]+)?\s*', flow_rows[0]),
                 'PRE_FENCE_CT_NOT_EXACT_ESTABLISHED')
             add = f'add rule inet {name} fence ip daddr 127.0.0.1 tcp sport {client_port} tcp dport {server_port} ct state established counter drop\n'.encode()
-            command([BINARIES['nft'], '-nn', '-j', '-e', '-a', '-f', '-'], data=add, ns_guard=guard)
+            command([BINARIES['nft'], '-j', '-e', '-a', '-f', '-'], data=add, ns_guard=guard)
             _, counters, handles = table(True, identity); drop_before = counters['fence']; peer_before = len(received)
             client.sendall(negative); time.sleep(0.5); after = tcp_info(client)
             _, counters, handles_after = table(True, identity); require(handles_after == handles, 'DROP_RULE_REPLACED')
@@ -476,7 +524,7 @@ def child(scope, expected_parent, dispatch_deadline):
                 time.sleep(0.02)
             else: require(False, 'POST_UNFENCE_REAL_ACK_NOT_CONFIRMED')
             guard(); command([BINARIES['nft'], 'delete', 'table', 'inet', 'handle', str(identity['table'])], ns_guard=guard)
-            empty = strict(command([BINARIES['nft'], '-nn', '-j', 'list', 'ruleset'], ns_guard=guard)); require(len(empty['nftables']) == 1, 'OWNED_TABLE_NOT_REMOVED')
+            empty = strict(command([BINARIES['nft'], '-j', 'list', 'ruleset'], ns_guard=guard)); require(len(empty['nftables']) == 1, 'OWNED_TABLE_NOT_REMOVED')
             result = {'phase': 'synthetic-ack-drop-control-complete', 'passed': True, 'scope': scope, 'namespace': new_net,
                 'preFenceRealAck': True, 'blocked': {'before': before, 'after': after, 'dropBefore': drop_before, 'dropAfter': counters['fence'],
                     'peerBytesBefore': peer_before, 'peerBytesAfter': peer_before, 'payloadBytes': len(negative)},
@@ -490,6 +538,16 @@ def child(scope, expected_parent, dispatch_deadline):
             thread.join(timeout=2); require(not thread.is_alive(), 'SERVER_THREAD_NOT_JOINED')
     finally:
         for fd in reversed(held): os.close(fd)
+
+
+def child_safe_code(raw):
+    lines = raw.splitlines()
+    if not lines: return None
+    try: value = strict(lines[-1])
+    except BaseException: return None
+    if type(value) is not dict: return None
+    code = value.get('code')
+    return code if type(code) is str and re.fullmatch('B1_ACK_NS_[A-Z0-9_]+', code) else None
 
 
 def main():
@@ -507,7 +565,7 @@ def main():
         child(scope, {key: tuple(value) for key, value in parent['namespaces'].items()}, parent['dispatchDeadline']); return
     require(len(sys.argv) == 4, 'RUN_ARGUMENTS')
     for path in BINARIES.values():
-        row = Path(path).stat(); require(stat.S_ISREG(row.st_mode) and row.st_uid == 0 and not row.st_mode & 0o022, 'NATIVE_BINARY_NOT_PRESENT_OR_SAFE')
+        row = Path(path).lstat(); require(stat.S_ISREG(row.st_mode) and not Path(path).is_symlink() and row.st_uid == 0 and not row.st_mode & 0o022, 'NATIVE_BINARY_NOT_PRESENT_OR_SAFE')
     modules_before_queries = module_names()
     for name in ('nfnetlink', 'nf_tables', 'nf_conntrack', 'nf_conntrack_netlink', 'nft_ct', 'nf_defrag_ipv4'):
         require(Path('/sys/module/' + name).is_dir(), 'MODULE_NOT_ALREADY_LOADED_' + name.upper())
@@ -561,7 +619,8 @@ def main():
             require(after == before and module_names() == modules_before_queries, 'ORIGINAL_B_NETWORK_MODULE_OR_IDENTITY_CHANGED')
         except BaseException as error: after_error = error
         FAILURE_EVIDENCE = {'primaryCode': safe_error(primary), 'cleanupCode': safe_error(cleanup_error),
-            'parentAfterCode': safe_error(after_error), 'settled': settled, 'commandEvidence': COMMAND_EVIDENCE,
+            'parentAfterCode': safe_error(after_error), 'childFailureCode': child_safe_code(output),
+            'settled': settled, 'commandEvidence': COMMAND_EVIDENCE,
             'stdoutBytes': len(output), 'stderrBytes': len(error_output), 'stdoutSha256': sha(output), 'stderrSha256': sha(error_output)}
     if primary is not None: raise primary
     if cleanup_error is not None: raise cleanup_error

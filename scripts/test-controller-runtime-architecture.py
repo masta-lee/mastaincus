@@ -28,7 +28,8 @@ class ArmArchitectureControls(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('backup_os_contract', BASE / 'fixtures/backup-isolation/native-ack-netns.py')
         native = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(native)
-        for filename, expected in [('/usr/sbin/ip', 'ip'), ('/usr/sbin/nft', 'nft'),
+        for filename, expected in [('/usr/bin/ip', 'ip'), ('/usr/sbin/nft', 'nft'),
+                                   ('/usr/sbin/conntrack', 'conntrack'), ('/usr/sbin/ip', None),
                                    ('PRIVATE_PATH_TOKEN', None)]:
             error = OSError(40, 'PRIVATE_MESSAGE_TOKEN', filename)
             self.assertEqual(native.os_error_evidence(error),
@@ -37,6 +38,58 @@ class ArmArchitectureControls(unittest.TestCase):
         self.assertIsNone(native.os_error_evidence(ValueError('PRIVATE_MESSAGE_TOKEN')))
         error = OSError('PRIVATE_MESSAGE_TOKEN')
         self.assertIsNone(native.os_error_evidence(error)['errno'])
+
+    def test_native_ack_canonical_binaries_symbolic_nft_table_and_parent_digests(self):
+        path = BASE / 'fixtures/backup-isolation/native-ack-netns.py'
+        spec = importlib.util.spec_from_file_location('backup_table_contract', path)
+        native = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(native)
+        self.assertEqual(native.BINARIES, {'ip': '/usr/bin/ip', 'nft': '/usr/sbin/nft', 'conntrack': '/usr/sbin/conntrack'})
+        self.assertNotIn('-nn', path.read_text(encoding='utf-8'))
+        def build_table(ct_set, op='in', fence_right='established'):
+            return {'nftables': [
+                {'metainfo': native.SUPPORTED_META[0]},
+                {'table': {'family': 'inet', 'name': 'b1_ack_scope', 'handle': 1}},
+                {'chain': {'family': 'inet', 'table': 'b1_ack_scope', 'name': 'track', 'handle': 2, 'type': 'filter', 'hook': 'output', 'prio': -190, 'policy': 'accept'}},
+                {'chain': {'family': 'inet', 'table': 'b1_ack_scope', 'name': 'fence', 'handle': 3, 'type': 'filter', 'hook': 'output', 'prio': -150, 'policy': 'accept'}},
+                {'rule': {'family': 'inet', 'table': 'b1_ack_scope', 'chain': 'track', 'handle': 4, 'expr': [
+                    {'match': {'op': '==', 'left': {'payload': {'protocol': 'ip', 'field': 'daddr'}}, 'right': '127.0.0.1'}},
+                    {'match': {'op': '==', 'left': {'payload': {'protocol': 'tcp', 'field': 'sport'}}, 'right': 40001}},
+                    {'match': {'op': '==', 'left': {'payload': {'protocol': 'tcp', 'field': 'dport'}}, 'right': 40002}},
+                    {'match': {'op': op, 'left': {'ct': {'key': 'state'}}, 'right': ct_set}},
+                    {'counter': {'packets': 1, 'bytes': 60}},
+                ]}},
+                {'rule': {'family': 'inet', 'table': 'b1_ack_scope', 'chain': 'fence', 'handle': 5, 'expr': [
+                    {'match': {'op': '==', 'left': {'payload': {'protocol': 'ip', 'field': 'daddr'}}, 'right': '127.0.0.1'}},
+                    {'match': {'op': '==', 'left': {'payload': {'protocol': 'tcp', 'field': 'sport'}}, 'right': 40001}},
+                    {'match': {'op': '==', 'left': {'payload': {'protocol': 'tcp', 'field': 'dport'}}, 'right': 40002}},
+                    {'match': {'op': op, 'left': {'ct': {'key': 'state'}}, 'right': fence_right}},
+                    {'counter': {'packets': 0, 'bytes': 0}},
+                    {'drop': None},
+                ]}},
+            ]}
+        for ct_set, op in (({'set': ['new', 'established']}, 'in'), ({'set': ['established', 'new']}, '==')):
+            identity, counters, handles = native.validate_table(build_table(ct_set, op), 'b1_ack_scope', 40001, 40002, True)
+            self.assertEqual(identity['table'], 1)
+            self.assertEqual(handles['fence'], 5)
+            self.assertEqual(counters['track']['packets'], 1)
+        for bad_set, bad_fence in (({'set': [8, 2]}, 'established'), ({'set': ['new', 'established']}, 2)):
+            with self.assertRaisesRegex(ValueError, '^B1_ACK_NS_NFT_CT_CHANGED$'):
+                native.validate_table(build_table(bad_set, 'in', bad_fence), 'b1_ack_scope', 40001, 40002, True)
+        addr_a = json.dumps([{'ifname': 'eth0', 'addr_info': [{'family': 'inet', 'local': '10.1.0.4', 'prefixlen': 16, 'valid_life_time': 3598, 'preferred_life_time': 3598}]}]).encode()
+        addr_b = json.dumps([{'ifname': 'eth0', 'addr_info': [{'family': 'inet', 'local': '10.1.0.4', 'prefixlen': 16, 'valid_life_time': 3595, 'preferred_life_time': 3595}]}]).encode()
+        addr_changed_ip = json.dumps([{'ifname': 'eth0', 'addr_info': [{'family': 'inet', 'local': '10.1.0.5', 'prefixlen': 16, 'valid_life_time': 3595, 'preferred_life_time': 3595}]}]).encode()
+        addr_expired = json.dumps([{'ifname': 'eth0', 'addr_info': [{'family': 'inet', 'local': '10.1.0.4', 'prefixlen': 16, 'valid_life_time': 0, 'preferred_life_time': 0}]}]).encode()
+        self.assertEqual(native.addresses_definition_digest(addr_a), native.addresses_definition_digest(addr_b))
+        self.assertNotEqual(native.addresses_definition_digest(addr_a), native.addresses_definition_digest(addr_changed_ip))
+        self.assertNotEqual(native.addresses_definition_digest(addr_a), native.addresses_definition_digest(addr_expired))
+        route_a = json.dumps([{'dst': 'default', 'gateway': '10.1.0.1', 'dev': 'eth0', 'expires': 1798}]).encode()
+        route_b = json.dumps([{'dst': 'default', 'gateway': '10.1.0.1', 'dev': 'eth0', 'expires': 1795}]).encode()
+        route_c = json.dumps([{'dst': 'default', 'gateway': '10.1.0.2', 'dev': 'eth0', 'expires': 1795}]).encode()
+        self.assertEqual(native.routes_definition_digest(route_a), native.routes_definition_digest(route_b))
+        self.assertNotEqual(native.routes_definition_digest(route_a), native.routes_definition_digest(route_c))
+        self.assertEqual(native.child_safe_code(b'{"phase":"owned-new-netns"}\n{"passed":false,"code":"B1_ACK_NS_NFT_CT_CHANGED"}\n'), 'B1_ACK_NS_NFT_CT_CHANGED')
+        self.assertIsNone(native.child_safe_code(b'{"passed":false,"code":"PRIVATE_SECRET_VALUE"}\n'))
 
     def test_counter_requires_a_loaded_module_or_the_reviewed_linux_seven_core(self):
         spec = importlib.util.spec_from_file_location('backup_counter_contract', BASE / 'fixtures/backup-isolation/native-ack-netns.py')
@@ -55,7 +108,7 @@ class ArmArchitectureControls(unittest.TestCase):
     def test_disposable_backup_isolation_keeps_the_reviewed_executable_sources(self):
         directory = BASE / 'fixtures/backup-isolation'
         expected = {
-            'native-ack-netns.py': '5a6f40f610d4499ef4a9e086a8c222fcb1607db2761befa8b22be6f6cb7746d6',
+            'native-ack-netns.py': 'a1d99ee624f48c6ff5b7ccd6a4a76ccffdca5af495456a5ca1d802d43dfff03b',
             'test-real-posix-lifecycle.py': '8a5650181762670a0c95930f7ae756da999d2c760c865048012e31bd9fdf60d0',
         }
         for name, digest in expected.items():
