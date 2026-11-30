@@ -24,6 +24,20 @@ def stable_ast_dump(node):
 
 
 class ArmArchitectureControls(unittest.TestCase):
+    def test_os_failure_diagnostic_emits_only_errno_fixed_program_and_trusted_code(self):
+        spec = importlib.util.spec_from_file_location('backup_os_contract', BASE / 'fixtures/backup-isolation/native-ack-netns.py')
+        native = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(native)
+        for filename, expected in [('/usr/sbin/ip', 'ip'), ('/usr/sbin/nft', 'nft'),
+                                   ('PRIVATE_PATH_TOKEN', None)]:
+            error = OSError(40, 'PRIVATE_MESSAGE_TOKEN', filename)
+            self.assertEqual(native.os_error_evidence(error),
+                {'errno': 40, 'program': expected, 'sourceLocations': []})
+            self.assertNotIn('PRIVATE', json.dumps(native.os_error_evidence(error)))
+        self.assertIsNone(native.os_error_evidence(ValueError('PRIVATE_MESSAGE_TOKEN')))
+        error = OSError('PRIVATE_MESSAGE_TOKEN')
+        self.assertIsNone(native.os_error_evidence(error)['errno'])
+
     def test_counter_requires_a_loaded_module_or_the_reviewed_linux_seven_core(self):
         spec = importlib.util.spec_from_file_location('backup_counter_contract', BASE / 'fixtures/backup-isolation/native-ack-netns.py')
         native = importlib.util.module_from_spec(spec)
@@ -41,7 +55,7 @@ class ArmArchitectureControls(unittest.TestCase):
     def test_disposable_backup_isolation_keeps_the_reviewed_executable_sources(self):
         directory = BASE / 'fixtures/backup-isolation'
         expected = {
-            'native-ack-netns.py': 'afa822ebea9b610691d97fd80c446a5967095f8a7102badeb5058ff9a41727c0',
+            'native-ack-netns.py': '5a6f40f610d4499ef4a9e086a8c222fcb1607db2761befa8b22be6f6cb7746d6',
             'test-real-posix-lifecycle.py': '8a5650181762670a0c95930f7ae756da999d2c760c865048012e31bd9fdf60d0',
         }
         for name, digest in expected.items():

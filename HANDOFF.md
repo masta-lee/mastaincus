@@ -2,7 +2,7 @@
 
 本文件保留当前可用结论、未完成项及下一步。原完整版本证据已逐字节保存至 [历史台账](docs/archive/handoffs/HANDOFF-through-2a0309c0.md)，不是删除历史或改写旧发行包。
 
-当前最近实质批次为 `54ddde146fe912f7c78fdfe95070a4b07a4ce312`（独立ACK/DROP实证）和 `5feef77d90b962257302a1144e12a4ea07195263`（完整proof复用／64KiB解析／AST兼容）。5f的内核46329997920、显式f84 ARM系统事务46330001091及54的独立隔离46331875515均在跟进；原AMD完整内核／回滚已通过，ARM59秒及完整恢复仍待。最近已成功源码CI为ae8624ed的30／30；af04完整预览15成功／双fresh失败，原自动6phase缺真实错误诊断，当前仅补安全固定诊断。B1原R24停止盘保持，SQL三层cut及旧884／1162全行已核；第3761行未解决、七组live仍待，固定原PID journal已捕获，未进namespace或读取3116。生产仍为任务68的ad2ca04安全测试版；全部20项、安全三余项及最终发行尚未整体闭环。
+当前最近已保存实质批次为 `4a3b67a8066152de9c7f43c9647a6634c1671cc2`（受信失败诊断／完整payload耗时／Linux7.0 counter兼容）；同提交源码CI46341774943已30／30成功。完整预览46341775425已失败，双fresh自动6phase正在读真实诊断，Release未执行；内核46341779194的ARM首次simulate前过期，完整payload16917ms／CPU16913ms，cold在此之前已耗55584ms，正审原55／59／60秒内的分阶段准备方案；AMD完整启动／回滚成功范围保留。独立隔离46341783050两架构5个真实POSIX控制均通过，随后parent snapshot前OSError，未进namespace。B1原R24停止盘／SQL3a／旧884／1162保持，第3761真实失败已核START写失败及事务获取超时，之后12轮自然成功；只审显式单条历史接续，不成功化、泛化或改B数据，七组live／3116仍待。生产仍为任务68的ad2ca04安全测试版；全部20项、安全三余项及最终发行尚未整体闭环。
 
 ## 仓库与版本
 
@@ -11,7 +11,7 @@
 | 唯一维护仓库 | [masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，公开；main 与工作分支分批同步 |
 | 原正式版 | [v1.8.14](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.14)；原 tar、签名、校验及 tag 保持 |
 | 原配套 Agent | [v1.0.16](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.16) |
-| 最近已核源码 CI | f9a9ea0d5a9e0d1e3a95f5898cebea538a207f21 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46310575442) 已终态30／30成功；此前结果保留 |
+| 最近已核源码 CI | 4a3b67a8066152de9c7f43c9647a6634c1671cc2 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46341774943) 已终态30／30成功；此前结果保留 |
 | 最近完整成功预览 | f9a9ea0d 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46310675669) 17项必需任务通过，含双首装及原worker升级／回滚；Release预期跳过，最近独立核包仍为f84 |
 | 最近独立核过的测试包 | v1.8.14-test.f84b6a7。各321源码、8个ELF、原签名及反控、权限／全部链接／完整归档通过；AMD64 221419043B／SHA2156da9c…、ARM64 220471293B／SHAae1465ac…。completion SHAdfc9c6dc…，两次证据复核通过，原双包证据保留 |
 | 最新已保存产品修复 | f9a9ea0d保留完整最终cache SHA并修正内核时钟等待顺序；E03客户端自动恢复及旧夹具修复已保存并通过后续CI。当前四份E04精修仍未提交，原59秒、完整签名及管理身份保持；未新发行／部署 |
@@ -40,6 +40,8 @@
 资金链前一批的源码、真实 PG 篡改/回调/余额/购买/续费和加密备份往返证据见[资金报告](docs/financial-audit-2026-11-22.md)。未备份的较新交易不能凭空还原，主机/应用密钥整体失陷的信任边界见[安全事件](docs/security-incident-2026-11-24.md)。
 
 ## 本轮实机进展
+
+接续新增仅test-only受限诊断：NS在parent snapshot前的OSError现输出数字errno、固定program及实际code对象／globals绑定的位置，不打印任意filename、异常文本或locals；原NOFOLLOW、全SHA、单链接、root身份、所有命令及deadline保持。native源码5a6f40f6…，14架构控制自然0；注册lab114方法自然0／37.583秒（5原平台skip），server type-check、安全修复、平台备份／中断守卫自然0。ARM snapshot_read.spend仅观测原受信9e闭包的requests／elapsed数字，原12请求／20秒及错误语义不变；新的真实诊断尚待同来源运行。前一轮NS失败及ARM原预算失败保留，诊断不等于修复通过。
 
 本批最小取证与兼容修复：E03四个test-only文件补安全固定诊断，worker98d5319d…／21212B、adapter56b1d1e…／14752B、native849183f8…／15104B、controls17a62ed9…；实际codeID／受信globals／module code绑定、固定字面码与异常类型、原phase和已有unit结果，最大4KiB，不输出参数／路径／环境／locals或未知对象。原9e／GateFalse／所有argv和预算保持，21控制与cleanup2均零skip通过，Root当前注册lab105自然0（29.697秒、5原平台skip）。E04仅复用HELPER_TRACE取得kernel_payload完整span，native8198f5ea…／Lab4cb02f48…／test96f9dac3…，241方法141执行通过／100Linux skip及三独立绑定反控通过；模板8801／guestb9c原样，原59秒／真实网关55秒保持，新span仍待实机。
 

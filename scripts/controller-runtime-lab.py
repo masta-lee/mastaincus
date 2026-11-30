@@ -5,6 +5,7 @@ import ast
 import base64
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -28,6 +29,7 @@ BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
 PHASES = ('install', 'candidate', 'installed', 'reboot', 'database', 'client', 'recovery', 'complete')
 FAILURE_SOURCES = {}
 BACKEND_DRAIN_SOURCE = None
+SNAPSHOT_BUDGET_SOURCE = None
 
 
 IMAGE_PROFILES = {
@@ -250,6 +252,80 @@ def backend_drain_failure_reason(error, reason):
         return reason  # optional diagnosis cannot replace the original refusal
 
 
+def register_snapshot_budget_source(module, path):
+    """Bind the unchanged 9e snapshot reader and its actual budget closure."""
+    global SNAPSHOT_BUDGET_SOURCE
+    SNAPSHOT_BUDGET_SOURCE = None
+    try:
+        filename = str(path)
+        source = FAILURE_SOURCES.get(filename)
+        if (type(module) is not types.ModuleType or source is None or source['label'] != 'P'
+                or source['sourceSha256'] != '9e17814cafdf4a20cc72fdd7ed54c5589bc2b30c8f827eddb493c7212bb0a432'):
+            return False
+        reader = module.__dict__.get('snapshot_read')
+        if (type(reader) is not types.FunctionType or reader.__globals__ is not module.__dict__
+                or reader.__code__.co_name != 'snapshot_read' or reader.__code__.co_filename != filename
+                or module.__file__ != filename or module.__dict__.get('time') is not time):
+            return False
+        spend = [code for code in reader.__code__.co_consts if type(code) is types.CodeType and code.co_name == 'spend']
+        if len(spend) != 1 or spend[0].co_filename != filename or spend[0].co_freevars != ('budget',):
+            return False
+        SNAPSHOT_BUDGET_SOURCE = (reader.__code__, spend[0], filename, module.__dict__, time.monotonic)
+        return True
+    except BaseException:
+        return False
+
+
+def snapshot_budget_state_reason(reason, budget, clock):
+    # Only the two fixed numeric budget fields are read. No URL, request,
+    # headers, other locals or custom dictionary/numeric accessors are touched.
+    if type(budget) is not dict or len(budget) != 2:
+        return reason
+    requests, started = budget.get('requests'), budget.get('started')
+    if (type(requests) is not int or not 0 <= requests <= 12 or type(started) not in (int, float)
+            or not 0 <= started <= 10**12 or not math.isfinite(started)):
+        return reason
+    now = clock()
+    if type(now) not in (int, float) or not 0 <= now <= 10**12 or not math.isfinite(now) or now < started:
+        return reason
+    elapsed = now - started
+    if not 0 <= elapsed <= 3600:
+        return reason
+    details = '_REQ' + str(requests) + '_ELMS' + str(int(elapsed * 1000))
+    return reason + details if len(reason) + len(details) <= 199 else reason
+
+
+def snapshot_budget_failure_reason(error, reason):
+    try:
+        source = SNAPSHOT_BUDGET_SOURCE
+        if (type(source) is not tuple or len(source) != 5 or type(source[3]) is not dict
+                or type(error) is not ValueError or len(error.args) != 1 or type(error.args[0]) is not str
+                or error.args[0] != 'SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE'
+                or source[3].get('time') is not time or time.monotonic is not source[4]):
+            return reason
+        trace, locations = error.__traceback__, []
+        for _ in range(64):
+            if trace is None:
+                break
+            locations.append(trace)
+            trace = trace.tb_next
+        if trace is not None or not locations:
+            return reason
+        last = locations[-1].tb_frame
+        if last.f_code is not source[1] or last.f_globals is not source[3]:
+            return reason
+        outer = next((item.tb_frame for item in reversed(locations[:-1])
+                      if item.tb_frame.f_code is source[0] and item.tb_frame.f_globals is source[3]), None)
+        if outer is None:
+            return reason
+        budget = last.f_locals.get('budget')
+        if budget is not outer.f_locals.get('budget'):
+            return reason
+        return snapshot_budget_state_reason(reason, budget, source[4])
+    except BaseException:
+        return reason
+
+
 def keyerror_context(error):
     register_failure_source(Path(__file__), 'E')
     locations, trace = [], error.__traceback__
@@ -330,6 +406,12 @@ def report_guest_failure(scope, phase, error):
 
 
 def capture_native_query_diagnostics(module, directory):
+    global SNAPSHOT_BUDGET_SOURCE
+    SNAPSHOT_BUDGET_SOURCE = None
+    try:
+        register_snapshot_budget_source(module, getattr(module, '__file__', None))
+    except BaseException:
+        pass
     original_command, original_popen = module.command, module.subprocess.Popen
     def checked_command(args, timeout=90, *, preserve_whitespace=False):
         last = None
@@ -446,6 +528,8 @@ def failure_reason(error):
         reason += '_FROM' + str(caller.tb_lineno)
     if drain_error:
         return backend_drain_failure_reason(original_error, reason)
+    if reason.startswith('SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE_L'):
+        return snapshot_budget_failure_reason(original_error, reason)
     frame = rejected.tb_frame.f_locals
     if not archive_error and not query_error and not untrusted_error:
         return reason

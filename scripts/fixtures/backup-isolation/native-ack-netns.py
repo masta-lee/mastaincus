@@ -221,6 +221,28 @@ def safe_error(error):
     return text if isinstance(error, ValueError) and re.fullmatch('B1_ACK_NS_[A-Z0-9_]+', text) else type(error).__name__
 
 
+def os_error_evidence(error):
+    if not isinstance(error, OSError): return None
+    # Numeric errno and fixed code locations only; never stringify the error,
+    # its arbitrary filename, arguments, traceback locals or environment.
+    number = error.errno
+    result = {'errno': number if type(number) is int and 0 < number <= 4095 else None,
+        'program': next((name for name, path in BINARIES.items() if error.filename == path), None),
+        'sourceLocations': []}
+    trusted = {function.__code__: name for name, function in (
+        ('main', main), ('parent_snapshot', parent_snapshot), ('ns_open', ns_open),
+        ('command', command), ('binary_material', binary_material), ('small', small),
+        ('module_names', module_names))}
+    trace = error.__traceback__
+    for _ in range(32):
+        if trace is None: break
+        frame = trace.tb_frame
+        if frame.f_globals is globals() and frame.f_code in trusted:
+            result['sourceLocations'].append({'function': trusted[frame.f_code], 'line': trace.tb_lineno})
+        trace = trace.tb_next
+    return result
+
+
 def binary_material(fd, path):
     before = os.fstat(fd); named = Path(path).lstat()
     facts = lambda row: (row.st_dev, row.st_ino, row.st_mode, row.st_uid, row.st_gid, row.st_nlink, row.st_size, row.st_mtime_ns, row.st_ctime_ns)
@@ -555,5 +577,6 @@ if __name__ == '__main__':
         code = str(error) if isinstance(error, ValueError) and re.fullmatch('B1_ACK_NS_[A-Z0-9_]+', str(error)) else 'B1_ACK_NS_CONTROL_FAILED'
         print(json.dumps({'passed': False, 'code': code, 'errorClass': type(error).__name__, 'globalNftWritten': False,
                           'serviceCustomerOrDatabaseWrite': False, 'rawExceptionOrLocalsPrinted': False,
+                          'osErrorEvidence': os_error_evidence(error),
                           'failureEvidence': FAILURE_EVIDENCE, 'commandEvidence': COMMAND_EVIDENCE}), flush=True)
         raise SystemExit(1) from None

@@ -769,6 +769,142 @@ class BackendDrainDiagnosticTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
 
 
+class SnapshotBudgetDiagnosticTests(unittest.TestCase):
+    CODE = 'SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE'
+
+    def setUp(self):
+        original_sources, original_budget = dict(lab.FAILURE_SOURCES), lab.SNAPSHOT_BUDGET_SOURCE
+        self.addCleanup(lambda: (lab.FAILURE_SOURCES.clear(), lab.FAILURE_SOURCES.update(original_sources),
+                                setattr(lab, 'SNAPSHOT_BUDGET_SOURCE', original_budget)))
+        self.product = Path(__file__).with_name('system-security-inventory.py')
+        self.assertTrue(lab.register_failure_source(self.product, 'P'))
+        self.clock = self.enterContext(patch.object(inventory.time, 'monotonic', return_value=100.25))
+        self.assertTrue(lab.register_snapshot_budget_source(inventory, self.product))
+
+    def product_error(self, budget):
+        import urllib.request
+        with patch.object(urllib.request, 'build_opener') as opener:
+            try:
+                inventory.snapshot_read('/mr/PRIVATE_URL_AND_HEADERS', 1, budget,
+                                        signed_index_sha256=object())
+            except ValueError as error:
+                self.assertEqual(str(error), self.CODE)
+                opener.assert_not_called()
+                return error
+        self.fail('The original 12 request / 20 second gate must reject before network access')
+
+    def test_original_request_and_time_refusals_publish_only_fixed_numeric_budget(self):
+        for budget, suffix in [({'requests': 12, 'started': 100.0}, '_REQ12_ELMS250'),
+                               ({'requests': 3, 'started': 80.0}, '_REQ3_ELMS20250')]:
+            with self.subTest(budget=budget):
+                before = dict(budget)
+                error = self.product_error(budget)
+                reason = lab.failure_reason(error)
+                self.assertTrue(reason.endswith(suffix), reason)
+                self.assertRegex(reason, r'^[A-Z][A-Z0-9_]{1,199}$')
+                self.assertNotIn('PRIVATE', reason)
+                self.assertEqual(budget, before)
+
+    def test_unknown_budget_types_extra_fields_and_nonfinite_values_are_not_read(self):
+        class ForeignDict(dict):
+            def get(self, *_): raise AssertionError('PRIVATE_ACCESSOR_MUST_NOT_RUN')
+        class ForeignFloat(float):
+            def __sub__(self, *_): raise AssertionError('PRIVATE_OPERATOR_MUST_NOT_RUN')
+        cases = [None, ForeignDict(requests=12, started=80.0), {'requests': 12, 'started': 80.0, 'url': 'PRIVATE_URL'},
+                 {'requests': True, 'started': 80.0}, {'requests': 13, 'started': 80.0},
+                 {'requests': 'PRIVATE_COUNT', 'started': 80.0}]
+        cases += [{'requests': 12, 'started': value} for value in [True, -1, float('nan'), float('inf'),
+                    10**1000, 'PRIVATE_STARTED', ForeignFloat(80)]]
+        for value in cases:
+            with self.subTest(value=type(value).__name__):
+                clock = Mock(return_value=100.25)
+                self.assertEqual(lab.snapshot_budget_state_reason(self.CODE, value, clock), self.CODE)
+                clock.assert_not_called()
+        for now in [True, 'PRIVATE_NOW', float('nan'), float('inf'), 10**1000, 79.0, 3700.1]:
+            self.assertEqual(lab.snapshot_budget_state_reason(self.CODE, {'requests': 12, 'started': 80.0},
+                Mock(return_value=now)), self.CODE)
+        self.assertEqual(lab.snapshot_budget_state_reason('A' * 199, {'requests': 12, 'started': 80.0}, self.clock), 'A' * 199)
+
+    def test_same_code_value_filename_or_real_spend_without_real_outer_frame_are_refused(self):
+        from types import FunctionType
+        copied = inventory.snapshot_read.__code__.replace()
+        self.assertEqual(copied, inventory.snapshot_read.__code__)
+        self.assertIsNot(copied, inventory.snapshot_read.__code__)
+        reader = FunctionType(copied, inventory.__dict__, argdefs=inventory.snapshot_read.__defaults__)
+        try:
+            reader('/mr/PRIVATE_FOREIGN', 1, {'requests': 12, 'started': 80.0})
+        except ValueError as error:
+            self.assertNotIn('_REQ', lab.failure_reason(error))
+        spend = lab.SNAPSHOT_BUDGET_SOURCE[1]
+        cell = (lambda budget: lambda: budget)({'requests': 12, 'started': 80.0}).__closure__[0]
+        foreign = FunctionType(spend, inventory.__dict__, closure=(cell,))
+        try:
+            foreign()
+        except ValueError as error:
+            self.assertNotIn('_REQ', lab.failure_reason(error))
+
+    def test_registration_requires_9e_source_function_module_globals_and_real_closure(self):
+        foreign = ModuleType('foreign_snapshot')
+        foreign.__file__ = str(self.product)
+        foreign.snapshot_read = inventory.snapshot_read
+        foreign.time = inventory.time
+        self.assertFalse(lab.register_snapshot_budget_source(foreign, self.product))
+        self.assertIsNone(lab.SNAPSHOT_BUDGET_SOURCE)
+        self.assertFalse(lab.register_snapshot_budget_source(inventory, Path('/private/system-security-inventory.py')))
+        with patch.object(inventory, '__file__', '/private/foreign.py'):
+            self.assertFalse(lab.register_snapshot_budget_source(inventory, self.product))
+        lab.FAILURE_SOURCES[str(self.product)]['sourceSha256'] = '0' * 64
+        self.assertFalse(lab.register_snapshot_budget_source(inventory, self.product))
+
+    def test_stale_or_missing_binding_changed_clock_and_wrong_exception_do_not_publish(self):
+        error = self.product_error({'requests': 12, 'started': 80.0})
+        with patch.object(lab, 'SNAPSHOT_BUDGET_SOURCE', None):
+            self.assertNotIn('_REQ', lab.failure_reason(error))
+        with patch.object(inventory.time, 'monotonic', Mock(return_value=200.0)):
+            self.assertNotIn('_REQ', lab.failure_reason(error))
+        class ForeignError(ValueError): pass
+        other = ForeignError(self.CODE).with_traceback(error.__traceback__)
+        self.assertNotIn('_REQ', lab.failure_reason(other))
+        error.args = ('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED',)
+        self.assertNotIn('_REQ', lab.failure_reason(error))
+
+    def test_truncated_trace_never_uses_an_unseen_inner_budget(self):
+        error = self.product_error({'requests': 12, 'started': 80.0})
+        def outer(depth):
+            if depth:
+                return outer(depth - 1)
+            raise error
+        try:
+            outer(70)
+        except ValueError as caught:
+            self.assertNotIn('_REQ', lab.failure_reason(caught))
+
+    def test_optional_diagnostic_and_publication_errors_preserve_original_refusal(self):
+        budget = {'requests': 12, 'started': 80.0}
+        error = self.product_error(budget)
+        trace = error.__traceback__
+        with (patch.object(lab, 'snapshot_budget_state_reason', side_effect=OSError('PRIVATE_DIAGNOSTIC')),
+              patch.object(lab, 'capture_guest_failure', side_effect=OSError('PRIVATE_WRITE')),
+              patch.object(lab, 'guest_event', side_effect=OSError('PRIVATE_EVENT'))):
+            self.assertNotIn('_REQ', lab.failure_reason(error))
+            lab.report_guest_failure({'challenge': 'test-only'}, 'candidate', error)
+        self.assertIs(error.__traceback__, trace)
+        self.assertEqual(error.args, (self.CODE,))
+        self.assertEqual(budget, {'requests': 12, 'started': 80.0})
+
+    def test_existing_native_diagnostic_hook_registers_budget_without_new_commands(self):
+        command, popen = Mock(), Mock()
+        with patch.object(inventory, 'command', command), patch.object(inventory.subprocess, 'Popen', popen):
+            lab.capture_native_query_diagnostics(inventory, Path('/private/not-written'))
+            self.assertIs(lab.SNAPSHOT_BUDGET_SOURCE[0], inventory.snapshot_read.__code__)
+            command.assert_not_called()
+            popen.assert_not_called()
+        with patch.object(lab, 'register_snapshot_budget_source', side_effect=OSError('PRIVATE_REGISTRATION')):
+            fake = SimpleNamespace(command=Mock(), subprocess=SimpleNamespace(Popen=Mock()))
+            lab.capture_native_query_diagnostics(fake, Path('/private/not-written'))
+            self.assertIsNone(lab.SNAPSHOT_BUDGET_SOURCE)
+
+
 class KeyErrorDiagnosticTests(unittest.TestCase):
     def setUp(self):
         self.original = dict(lab.FAILURE_SOURCES)
