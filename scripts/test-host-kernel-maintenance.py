@@ -2219,6 +2219,133 @@ class KernelFreshCacheProofTests(unittest.TestCase):
             self.assertIs(caught.exception,error); self.assertEqual(len(closed),1)
             with self.assertRaises(OSError): os.fstat(closed[0])
 
+    def test_keep_fd_requires_fresh_receipts_and_transfers_only_successful_checked_fd(self):
+        with self.fixture() as f:
+            source=f.shared/'linux-virt-6.12.118-r0.apk';source.write_bytes(b'fd transfer fixture');wanted=f.proof(source)
+            for keep in (True,1,None):
+                with self.subTest(keep=keep), self.assertRaisesRegex(ValueError,'^HARDENING_KERNEL_CACHE_CHANGED$'):
+                    module.copy_checked(source,f.cache/source.name,wanted,keep=keep)
+            fd=module.copy_checked(source,f.cache/source.name,wanted,receipts=f.copied,keep=True)
+            try:
+                self.assertEqual(module.module_alias_identity(os.fstat(fd)),f.copied[source.name][1])
+                self.assertEqual(os.read(fd,1024),source.read_bytes())
+            finally: os.close(fd)
+
+    def test_kept_copy_failure_closes_fd_once_without_transferring_or_masking_original_failure(self):
+        with self.fixture() as f:
+            source=f.shared/'linux-virt-6.12.118-r0.apk';source.write_bytes(b'failed transfer fixture');wanted=f.proof(source)
+            original=ValueError('HARDENING_KERNEL_SOURCE_CHANGED');close_error=OSError(errno.EIO,'failed transfer close fixture')
+            original_proof=module.file_proof;real_close=os.close;closed=[]
+            def proof(path,*args,**kwargs):
+                if Path(path).name.startswith('.kernel-copy-'): raise original
+                return original_proof(path,*args,**kwargs)
+            def close(fd): real_close(fd);closed.append(fd);raise close_error
+            with patch.object(module,'file_proof',side_effect=proof),patch.object(module.os,'close',side_effect=close),self.assertRaises(ValueError) as caught:
+                module.copy_checked(source,f.cache/source.name,wanted,receipts=f.copied,keep=True)
+            self.assertIs(caught.exception,original);self.assertEqual(len(closed),1)
+            with self.assertRaises(OSError): os.fstat(closed[0])
+
+    def helper_paths(self,f):
+        archive=f.shared/'linux-virt-6.12.118-r0.apk';archive.write_bytes(b'helper fresh full checked package')
+        wanted=f.proof(archive)
+        return archive,f.shared/'linux-virt-6.12.118-r0.d09fb3a0.apk',wanted,{'expiresAt':int(time.time()*1000)+59000}
+
+    def test_fresh_helper_holds_same_full_temporary_proof_fd_across_both_renames_and_keeps_source_shas(self):
+        with self.fixture() as f, patch.object(module,'ROOT',f.root):
+            archive,native,wanted,value=self.helper_paths(f);original_proof=module.file_proof;original_replace=os.replace;held=[];renames=[]
+            def proof(path,*args,**kwargs):
+                if Path(path).name.startswith('.kernel-copy-'):
+                    frame=sys._getframe(1)
+                    while frame and frame.f_code.co_name!='copy_checked': frame=frame.f_back
+                    held.append(frame.f_locals['receipt_fd'])
+                return original_proof(path,*args,**kwargs)
+            def replace(source,destination):
+                self.assertEqual(len(held),1);self.assertEqual(os.fstat(held[0]).st_ino,Path(source).stat().st_ino)
+                original_replace(source,destination);renames.append(Path(destination))
+            with patch.object(module,'file_proof',side_effect=proof),patch.object(module.os,'replace',side_effect=replace):
+                module.kernel_cache_replica(archive,native,value,fresh=True)
+            self.assertEqual(len(renames),2);self.assertEqual(renames[-1],native)
+            self.assertEqual(f.reads.count(archive),5,'caller, helper wanted, source before/after copy, helper source post')
+            self.assertEqual(f.reads.count(renames[0]),0,'complete held temporary proof replaces redundant staged hash')
+            self.assertEqual(f.reads.count(native),0,'held FD crosses the second rename; no redundant native hash')
+            self.assertEqual(native.read_bytes(),archive.read_bytes())
+            with self.assertRaises(OSError): os.fstat(held[0])
+
+    def test_fresh_helper_existing_stage_uses_original_full_proof_path_even_when_requested_fresh(self):
+        with self.fixture() as f, patch.object(module,'ROOT',f.root):
+            archive,native,wanted,value=self.helper_paths(f)
+            directory=f.root/('kernel-cache-copy-'+wanted['sha256']);directory.mkdir()
+            staged=directory/native.name
+            module.kernel_cache_replica(archive,native,value,fresh=True)
+            self.assertEqual(f.reads.count(archive),5)
+            self.assertEqual(f.reads.count(staged),1)
+            self.assertEqual(f.reads.count(native),1)
+
+    def test_fresh_helper_expired_request_retains_complete_stage_then_continues_same_full_source(self):
+        with self.fixture() as f,patch.object(module,'ROOT',f.root):
+            archive,native,wanted,value=self.helper_paths(f);original_copy=module.copy_checked;retained=[]
+            def copy(*args,**kwargs):
+                fd=original_copy(*args,**kwargs);retained.append(fd);return fd
+            with patch.object(module,'copy_checked',side_effect=copy),self.assertRaisesRegex(ValueError,'^HARDENING_REQUEST_EXPIRED$'):
+                module.kernel_cache_replica(archive,native,{'expiresAt':1},fresh=True)
+            self.assertEqual(len(retained),1)
+            with self.assertRaises(OSError): os.fstat(retained[0])
+            stage=f.root/('kernel-cache-copy-'+wanted['sha256'])/native.name
+            self.assertEqual(f.proof(stage),wanted);self.assertFalse(native.exists())
+            module.kernel_cache_replica(archive,native,value,fresh=True)
+            self.assertEqual(f.proof(native),wanted);self.assertFalse(stage.parent.exists())
+
+    def test_fresh_helper_second_rename_allows_only_ctime_and_closes_fd_on_each_refusal(self):
+        for changed in range(9):
+            with self.subTest(field=changed),self.fixture() as f,patch.object(module,'ROOT',f.root):
+                archive,native,_,value=self.helper_paths(f);original_replace=os.replace;original_identity=module.module_alias_identity;renames=[];retained=[]
+                original_copy=module.copy_checked
+                def copy(*args,**kwargs):
+                    fd=original_copy(*args,**kwargs);retained.append(fd);return fd
+                def replace(source,destination): original_replace(source,destination);renames.append(Path(destination))
+                def identity(info):
+                    result=original_identity(info)
+                    if len(renames)==2 and info.st_ino==native.stat().st_ino:
+                        values=list(result);values[changed]+=1;return tuple(values)
+                    return result
+                with patch.object(module,'copy_checked',side_effect=copy),patch.object(module.os,'replace',side_effect=replace),patch.object(module,'module_alias_identity',side_effect=identity):
+                    if changed==8: module.kernel_cache_replica(archive,native,value,fresh=True)
+                    else:
+                        with self.assertRaisesRegex(ValueError,'^HARDENING_KERNEL_CACHE_CHANGED$'): module.kernel_cache_replica(archive,native,value,fresh=True)
+                self.assertEqual(len(retained),1)
+                with self.assertRaises(OSError): os.fstat(retained[0])
+
+    def test_fresh_helper_close_error_preserves_original_refusal_and_success_error_propagates(self):
+        for failure in (False,True):
+            with self.subTest(failure=failure),self.fixture() as f,patch.object(module,'ROOT',f.root):
+                archive,native,_,value=self.helper_paths(f);original_copy=module.copy_checked;real_close=os.close;retained=[];closed=[]
+                original=ValueError('HARDENING_KERNEL_CACHE_CHANGED');close_error=OSError(errno.EIO,'helper close fixture')
+                def copy(*args,**kwargs):
+                    fd=original_copy(*args,**kwargs);retained.append(fd);return fd
+                def close(fd):
+                    real_close(fd)
+                    if retained and fd==retained[0]: closed.append(fd);raise close_error
+                def permissions(*args,**kwargs):
+                    if failure: raise original
+                    return original_permissions(*args,**kwargs)
+                original_permissions=module.private_cache_permissions
+                with patch.object(module,'copy_checked',side_effect=copy),patch.object(module.os,'close',side_effect=close),patch.object(module,'private_cache_permissions',side_effect=permissions):
+                    with self.assertRaises(ValueError if failure else OSError) as caught: module.kernel_cache_replica(archive,native,value,fresh=True)
+                self.assertIs(caught.exception,original if failure else close_error);self.assertEqual(closed,retained)
+                with self.assertRaises(OSError): os.fstat(retained[0])
+
+    def test_fresh_helper_rename_content_fault_is_rejected_by_next_full_source_copy_before_plan(self):
+        with self.fixture() as f,patch.object(module,'ROOT',f.root):
+            archive,native,wanted,value=self.helper_paths(f);original_replace=os.replace;renames=[]
+            def replace(source,destination):
+                original_replace(source,destination);renames.append(Path(destination))
+                if len(renames)==2:
+                    info=native.stat();native.write_bytes(b'X'*info.st_size);os.utime(native,ns=(info.st_atime_ns,info.st_mtime_ns))
+            with patch.object(module.os,'replace',side_effect=replace): module.kernel_cache_replica(archive,native,value,fresh=True)
+            with self.assertRaisesRegex(ValueError,'^HARDENING_KERNEL_SOURCE_CHANGED$'):
+                module.copy_checked(native,f.cache/native.name,wanted,receipts=f.copied)
+            self.assertEqual(set(f.copied),{''});self.assertFalse((f.cache/native.name).exists())
+
     def test_owned_rename_ctime_change_is_allowed_but_other_eight_identity_changes_refuse(self):
         for changed in range(9):
             with self.subTest(field=changed), self.fixture() as f:

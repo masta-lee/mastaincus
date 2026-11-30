@@ -316,7 +316,7 @@ def emit_apk_proof_trace():
 module.file_proof = diagnose_apk_file_proof
 
 original_kernel_cache_replica = module.kernel_cache_replica
-def diagnose_kernel_cache_replica(archive, native, value):
+def diagnose_kernel_cache_replica(archive, native, value, **kwargs):
     before = None
     outcome = 'raised'
     try:
@@ -328,7 +328,7 @@ def diagnose_kernel_cache_replica(archive, native, value):
     except Exception:
         pass
     try:
-        result = original_kernel_cache_replica(archive, native, value)
+        result = original_kernel_cache_replica(archive, native, value, **kwargs)
         outcome = 'returned'
         return result
     finally:

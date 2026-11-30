@@ -1,5 +1,7 @@
 # 2026-11-27 安全验收当前进度
 
+后续修复已通过本地验证：E04模板8801fb45…／130704B，fresh helper只复用两次冗余已完整temp proof，保所有source前后fullSHA／最终全SHA／两simulate；成员读取64KiB、tar10KiB，236方法136执行通过／100Linux skip，三项有效反控与默认AST保持。af04 ARM守卫失败仅Python3.12/3.14的AST空字段布局不一致，未进VM；固定旧Git来源和显式稳定布局已修，97方法自然0／5平台skip。Root类型／安全守卫通过，待新同提交ARM／内核／完整预览。B1第3761行仍准确未解决；固定原PID／boot、UTC22:39–22:41的一次只读journal正在执行，未读3116。
+
 ae8624ed已保存推送。内核46321766076中AMD完整启动和两类回滚成功、6真实Linux端口控制零skip；ARM仍首次simulate前REQUEST_EXPIRED，保原59秒与全部内容校验继续精修。预览46321768878因旧native文本断言失败，真实双首装尚未完成，守卫按原maintain／adapter／共享PG PID和start保持合同修正。ARM Debian13显式同架构TCG入口已集成，官方镜像337641472B／SHA178e4a70…、完整SHA512双元数据匹配；注册lab97方法自然0（5原平台skip），原7执行／观察函数AST及AMD参数保持，完整ARM8阶段仍待。B1 R4的新增巡检失败保持严格拒绝，单次只读取证在执行；netns／3116未执行。源码CI与生产／发行证据继续分别记录。
 
 新冻结批次：E04模板739498eb…／131067B，完整228守卫128执行通过／100Linux专用skip，最终全SHA／FD反控／两simulate／128KiB与诊断锚保持。E03原native fixture6函数与lab9类69方法AST保持，17新增纯控制已过，集成lab86自然0／5平台skip；生产Gate仍False，后续完整预览实际首装中核原service／自然timer。Root类型、安全／备份／中断守卫及235项清单通过。此批源码保存与新实机终态分开记录；原失败保留。

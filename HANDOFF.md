@@ -41,6 +41,10 @@
 
 ## 本轮实机进展
 
+新最小修复批次已本地验证：宿主template130704B／SHA8801fb45…，测试d3c04262…／native0faf46f6…，Lab与guest原字节保持。fresh helper持有已完整读取临时文件的原FD跨两rename，仅复用staged/native两次冗余读取；source-before/temp/source-after及helper source-post、两simulate／最终完整cache_manifest均保持。真实41812652B APK／1279成员／372DTB的三轮轮转对照支持成员read改64KiB、tar stream仍10KiB，完整结果相同；Windows基准不当ARM加速实证。236方法自然0，136执行通过／100Linux专用skip，116其他产品函数及默认路径AST原样，三项有效负对照真实拒绝，1672／2104及128KiB保持。Root类型／安全守卫自然0；新同来源ARM59秒、双启动／回滚及更高patch事务继续待验。
+
+af04的ARM46325365234在97守卫的两条固定AST摘要失败，fetch／VM均未执行；日志24285B／SHA8e142905…私有保留。已证实Python3.14默认省空字段、CI Python3.12保留，原函数／AMD参数并未变。守卫改显式稳定empty-field布局，固定摘要从原f9 Git完整blob重算，args／observe与CI实际旧布局逐字匹配；97方法复验自然0（28.186秒、5原平台skip），不与当前实现自身比较。af04源码CI／预览失败与本批修正分列，后续ARM仍显式原f84签名候选。
+
 本批ARM系统验收入口已集成：controller lab54833B／SHA0f5b63c9…、shell3882B／SHA550a0a70…、workflow2452B／SHA1289b0b1…；仅显式ARM64同架构TCG与固定官方镜像／firmware登记，旧AMD KVM参数、八阶段和原观察／执行预算保持。新增11控制使用仓库相对路径，并以固定原函数／AMD参数AST摘要比对，避免集成后与自身比较；注册lab97自然0（37.961秒、5原平台skip）。新system-update守卫已完整自然0，193组实际Bash配置及下载／回滚／子进程控制通过，Windows链接／进程组专用范围按真实skip另记；server type-check自然0。完整ARM事务需用原已独审f84 ARM包明确传candidate_run／完整SHA／arm64；不采用默认ad2，不重复已成功AMD八阶段。B1单次诊断已实际捕获2086660B／SHA0bb82326…，原审计B_UNREVIEWED_FUTURE_FAILURE保持，捕获成功不等于B保护通过；继续只读精确失败行／七组／SQL分析。
 
 ae8624ed已原子推main／工作分支，内核46321766076终态AMD success／ARM failure。AMD完整日志38867B／SHA053857c0…，实际6端口控制零skip、KVM三次启动、原setup/base/pre-rollback/activated/post-rollback成功及三次正常poweroff自然0；前次errno98没有端口状态，不能认定其真实原因是TIME_WAIT。ARM完整日志34768B／SHA6ddce0f2…，6端口控制零skip，完整副本verify真实成功后首次simulate前过期；profile未丢组，原source-before/temp/source-after和最终全SHA、两simulate不放宽。完整预览AMD build原system-update守卫仍搜索fixture内已迁出的activate函数名而失败，日志271044B／SHA2921f12f…完整私有保留；guard改为原maintain入口／adapter调用并保shared PG PID/start，产品调用链不改。

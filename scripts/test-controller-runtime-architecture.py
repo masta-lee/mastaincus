@@ -5,15 +5,22 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import sys
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 BASE = Path(__file__).parent
-ORIGINAL_AMD_ARGS_SHA256 = '2c1035d0530aa2ef9e8deb032a29825003069f18e518af9068b5807dd1a59c5a'
-ORIGINAL_FUNCTION_AST_SHA256 = {'observe': '7801e03345a6ed6d9796d7db0877d3697dafc5a5b6109bff03961237b295a351', 'run': '3d8696508092b40eae3c4ae345455fe9295a67204f4718b485a0e8a32a9202ec', 'guest': '42039853363c198ce0408044b297d3b8fe01c2dd6f152e91b77aea5e98995bf6', 'cut': '5d5c12ffc4991d872541b3454fb58e3e14eeacc8cb02c28761cb5b4bc7df22cf', 'install': '2d013c65e3fe3c1609f7076f95a550e1bdac16a1afce65c12988eaf5eb546012', 'runtime': 'b8e8bee8281268489a9e8ba762eb8f3e1f9a675c7d4368957845074799862711', 'wait_original_database_start': '9546b3dd1f8abf1c3cff9d2a54e9469267a69cff5012db2e135faa8f430ebefc'}
+ORIGINAL_AMD_ARGS_SHA256 = '0b3e7e1e97ee0d5090fcda457257712f9aa40e4d77879a23538f6eba6b6727ed'
+ORIGINAL_FUNCTION_AST_SHA256 = {'observe': '4f6774d7006dbdd47c8324e2577d25245c84af77f91ef0fba6ce9a55c09d7168', 'run': '2212d81ae1766ad6142a9129a921454ea5250cae4cdae5126a7f2c0a028d1c73', 'guest': '39c47a55ea3479b4053c82b4dc48558d69c15a180c280157bc358467d4bf953a', 'cut': '6c0de4ae6f8616ff4d2b9549a98925b4e11463be5a0f4e0c3a1d36dfd02b9fad', 'install': 'b2033059b4d3fad478075432180459c6178cecd77fec9cf4a54f028dab1e3146', 'runtime': 'cc7faab4d27d5ad250d87da4be196d67d5f72e2599d402b4e784f7ed79cc3f72', 'wait_original_database_start': 'bb9473f52325f7cd5b3d9b0342f7101141fcb128cae5253c36e7418c00fcae4b'}
 spec = importlib.util.spec_from_file_location('arm_controller_draft', BASE / 'controller-runtime-lab.py')
 lab = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lab)
+
+def stable_ast_dump(node):
+    # Python 3.13+ can omit empty fields by default. Keep the legacy dump
+    # layout so the frozen original AST has the same digest on both runtimes.
+    options = {'show_empty': True} if sys.version_info >= (3, 13) else {}
+    return ast.dump(node, include_attributes=False, **options)
 
 
 class ArmArchitectureControls(unittest.TestCase):
@@ -84,14 +91,14 @@ class ArmArchitectureControls(unittest.TestCase):
         host = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'host')
         assignment = next(node for node in host.body if isinstance(node, ast.Assign)
                           and isinstance(node.targets[0], ast.Name) and node.targets[0].id == 'args')
-        self.assertEqual(hashlib.sha256(ast.dump(assignment, include_attributes=False).encode()).hexdigest(),
+        self.assertEqual(hashlib.sha256(stable_ast_dump(assignment).encode()).hexdigest(),
                          ORIGINAL_AMD_ARGS_SHA256)
 
     def test_original_eight_stages_and_all_execution_observation_limits_are_unchanged(self):
         tree = ast.parse((BASE / 'controller-runtime-lab.py').read_bytes())
         functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
         for name, expected in ORIGINAL_FUNCTION_AST_SHA256.items():
-            self.assertEqual(hashlib.sha256(ast.dump(functions[name], include_attributes=False).encode()).hexdigest(),
+            self.assertEqual(hashlib.sha256(stable_ast_dump(functions[name]).encode()).hexdigest(),
                              expected, name)
         self.assertEqual(lab.PHASES, ('install', 'candidate', 'installed', 'reboot', 'database', 'client', 'recovery', 'complete'))
 

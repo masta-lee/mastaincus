@@ -162,57 +162,59 @@ def atomic(path, data, mode=0o600):
 
 def cache_stat(path, directory=False): return module_alias_identity(protected(path, directory=directory, private=True))
 CACHE_CHANGED = 'HARDENING_KERNEL_CACHE_CHANGED'
-def copy_checked(source, destination, wanted, mode=None, gid=None, *, receipts=None):
-    if receipts is not None and (type(receipts) is not dict or type(receipts.get('')) is not tuple or len(receipts['']) != 9 or destination.name in receipts or mode is not None or gid is not None or type(wanted) is not dict or tuple(map(wanted.get, ('mode', 'uid', 'gid'))) != (0o600, 0, 0)):
-        fail(CACHE_CHANGED)
-    if receipts is not None and cache_stat(destination.parent, True)[:6] != receipts[''][:6]: fail(CACHE_CHANGED)
-    if file_proof(source) != wanted:
-        fail('HARDENING_KERNEL_SOURCE_CHANGED')
-    protected(destination.parent, directory=True)
-    if destination.exists() or destination.is_symlink():
-        protected(destination)
-    temporary = destination.parent / ('.kernel-copy-' + destination.name)
-    wanted_mode = wanted['mode'] if mode is None else mode; wanted_gid = wanted['gid'] if gid is None else gid
-    if temporary.exists() or temporary.is_symlink():
-        copied = file_proof(temporary)
-        if copied['size'] > wanted['size'] or copied['mode'] != wanted_mode or copied['gid'] != wanted_gid:
-            fail('HARDENING_KERNEL_COPY_CHANGED')
-        # Only authenticated copy prefixes.
-        with source.open('rb') as original, temporary.open('rb') as partial:
-            while True:
-                chunk = partial.read(1024 * 1024)
-                if not chunk:
-                    break
-                if original.read(len(chunk)) != chunk:
-                    fail('HARDENING_KERNEL_COPY_CHANGED')
-    input_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW); output_fd = os.open(temporary, os.O_CREAT | os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, 0o600); receipt_fd = None; held = lambda: module_alias_identity(os.fstat(receipt_fd))
-    try:
-        with os.fdopen(input_fd, 'rb') as src, os.fdopen(output_fd, 'wb') as dst:
-            os.fchmod(dst.fileno(), wanted_mode); os.fchown(dst.fileno(), 0, wanted_gid)
-            shutil.copyfileobj(src, dst, 1024 * 1024)
-            dst.flush(); os.fsync(dst.fileno())
-        if receipts is not None:
-            receipt_fd = os.open(temporary, os.O_RDONLY | os.O_NOFOLLOW); identity = held()
-            if cache_stat(temporary) != identity: fail(CACHE_CHANGED)
-        copied = file_proof(Path(temporary))
-        if copied['sha256'] != wanted['sha256'] or copied['size'] != wanted['size'] or file_proof(source) != wanted:
-            fail('HARDENING_KERNEL_SOURCE_CHANGED')
-        if receipts is not None and (copied != wanted or held() != identity or cache_stat(temporary) != identity): fail(CACHE_CHANGED)
-        os.replace(temporary, destination); sync_directory(destination.parent)
-        if receipts is not None:
-            final = held()
-            if final[:8] != identity[:8] or cache_stat(destination) != final: fail(CACHE_CHANGED)
-            parent = cache_stat(destination.parent, True)
-            if parent[:6] != receipts[''][:6]: fail(CACHE_CHANGED)
-            receipts[destination.name], receipts[''] = (dict(copied), final), parent
-    finally:
-        if receipt_fd is not None:
-            error = sys.exception()
-            try: os.close(receipt_fd)
-            except OSError:
-                if error is None: raise
-        # Retain interrupted-copy evidence.
-        pass
+def copy_checked(source,destination,wanted,mode=None,gid=None,*,receipts=None,keep=False):
+  if type(keep)is not bool or keep and receipts is None:fail(CACHE_CHANGED)
+  if receipts is not None and(type(receipts)is not dict or type(receipts.get(''))is not tuple or len(receipts[''])!=9 or destination.name in receipts or mode is not None or gid is not None or type(wanted)is not dict or tuple(map(wanted.get,('mode','uid','gid')))!=(0o600,0,0)):
+    fail(CACHE_CHANGED)
+  if receipts is not None and cache_stat(destination.parent,True)[:6]!=receipts[''][:6]:fail(CACHE_CHANGED)
+  if file_proof(source)!=wanted:
+    fail('HARDENING_KERNEL_SOURCE_CHANGED')
+  protected(destination.parent,directory=True)
+  if destination.exists()or destination.is_symlink():
+    protected(destination)
+  temporary=destination.parent/('.kernel-copy-'+destination.name)
+  wanted_mode=wanted['mode']if mode is None else mode;wanted_gid=wanted['gid']if gid is None else gid
+  if temporary.exists()or temporary.is_symlink():
+    copied=file_proof(temporary)
+    if copied['size']>wanted['size']or copied['mode']!=wanted_mode or copied['gid']!=wanted_gid:
+      fail('HARDENING_KERNEL_COPY_CHANGED')
+    # Only authenticated copy prefixes.
+    with source.open('rb')as original,temporary.open('rb')as partial:
+      while True:
+        chunk=partial.read(1024*1024)
+        if not chunk:
+          break
+        if original.read(len(chunk))!=chunk:
+          fail('HARDENING_KERNEL_COPY_CHANGED')
+  input_fd=os.open(source,os.O_RDONLY|os.O_NOFOLLOW);output_fd=os.open(temporary,os.O_CREAT|os.O_WRONLY|os.O_TRUNC|os.O_NOFOLLOW,0o600);receipt_fd=None;held=lambda:module_alias_identity(os.fstat(receipt_fd))
+  try:
+    with os.fdopen(input_fd,'rb')as src,os.fdopen(output_fd,'wb')as dst:
+      os.fchmod(dst.fileno(),wanted_mode);os.fchown(dst.fileno(),0,wanted_gid)
+      shutil.copyfileobj(src,dst,1024*1024)
+      dst.flush();os.fsync(dst.fileno())
+    if receipts is not None:
+      receipt_fd=os.open(temporary,os.O_RDONLY|os.O_NOFOLLOW);identity=held()
+      if cache_stat(temporary)!=identity:fail(CACHE_CHANGED)
+    copied=file_proof(Path(temporary))
+    if copied['sha256']!=wanted['sha256']or copied['size']!=wanted['size']or file_proof(source)!=wanted:
+      fail('HARDENING_KERNEL_SOURCE_CHANGED')
+    if receipts is not None and(copied!=wanted or held()!=identity or cache_stat(temporary)!=identity):fail(CACHE_CHANGED)
+    os.replace(temporary,destination);sync_directory(destination.parent)
+    if receipts is not None:
+      final=held()
+      if final[:8]!=identity[:8]or cache_stat(destination)!=final:fail(CACHE_CHANGED)
+      parent=cache_stat(destination.parent,True)
+      if parent[:6]!=receipts[''][:6]:fail(CACHE_CHANGED)
+      receipts[destination.name],receipts['']=(dict(copied),final),parent
+    if keep:return receipt_fd
+  finally:
+    if receipt_fd is not None and(not keep or sys.exception()is not None):
+      error=sys.exception()
+      try:os.close(receipt_fd)
+      except OSError:
+        if error is None:raise
+    # Retain interrupted-copy evidence.
+    pass
 
 
 def boot():
@@ -1158,97 +1160,97 @@ def cache_manifest(path):
     return {entry.name: file_proof(entry, private=True) for entry in files}
 
 
-def kernel_payload(path, flavor, version):
-    """Bound legacy payload bytes after native APK signature verification; reject unknown ADB."""
-    initial = file_proof(path, private=True, limit=256 * 1024 * 1024)
-    expected_release = version_release(version, flavor); arch = os.uname().machine
-    dtbs = dtb_root(flavor)[1:]
-    metadata_names = kernel_metadata_paths(flavor, expected_release)
-    release_text = (expected_release + '\n').encode()
-    result, metadata, signed, total, count = {}, None, False, 0, 0
-    # Bound tar streaming.
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source:
-      if source.read(2) != b'\x1f\x8b':
+def kernel_payload(path,flavor,version):
+  """Bound legacy payload bytes after native APK signature verification; reject unknown ADB."""
+  initial=file_proof(path,private=True,limit=256*1024*1024)
+  expected_release=version_release(version,flavor);arch=os.uname().machine
+  dtbs=dtb_root(flavor)[1:]
+  metadata_names=kernel_metadata_paths(flavor,expected_release)
+  release_text=(expected_release+'\n').encode()
+  result,metadata,signed,total,count={},None,False,0,0
+  # Bound tar streaming.
+  with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW),'rb')as source:
+   if source.read(2)!=b'\x1f\x8b':
+    fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+   source.seek(0)
+   with gzip.GzipFile(fileobj=source)as decoder,tarfile.open(fileobj=decoder,mode='r|',ignore_zeros=True,bufsize=10*1024)as archive:
+    for entry in archive:
+      total+=entry.size
+      count+=1
+      if total>MAX_TREE_BYTES or count>MAX_TREE_FILES:
+        fail('HARDENING_KERNEL_DISK_LOW')
+      name=entry.name.removeprefix('./').rstrip('/')
+      if not name or name.startswith('/')or any(part in{'','.','..'}for part in name.split('/')):
         fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-      source.seek(0)
-      with gzip.GzipFile(fileobj=source) as decoder, tarfile.open(fileobj=decoder, mode='r|', ignore_zeros=True, bufsize=10*1024) as archive:
-        for entry in archive:
-            total += entry.size
-            count += 1
-            if total > MAX_TREE_BYTES or count > MAX_TREE_FILES:
-                fail('HARDENING_KERNEL_DISK_LOW')
-            name = entry.name.removeprefix('./').rstrip('/')
-            if not name or name.startswith('/') or any(part in {'', '.', '..'} for part in name.split('/')):
-                fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-            if name.startswith('.SIGN.'):
-                if not entry.isfile() or signed or entry.size > 16384:
-                    fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-                signed = True
-                continue
-            if name == '.PKGINFO':
-                if not entry.isfile() or metadata is not None or entry.size > 65536:
-                    fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-                metadata = archive.extractfile(entry).read().decode()
-                continue
-            if name.startswith('.'):
-                if name not in {'.pre-install', '.post-install', '.pre-upgrade', '.post-upgrade', '.trigger'} or not entry.isfile() or entry.size > 65536:
-                    fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-                continue
-            if entry.isdir():
-                if name == dtbs or name.startswith(dtbs + '/'):
-                    if arch != 'aarch64' or entry.uid != 0 or entry.gid != 0 or entry.mode != 0o755 or \
-                            entry.size != 0 or entry.name.removeprefix('./') not in {name, name + '/'} or '/' + name in result:
-                        fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-                    result['/' + name] = {'directory': True, 'mode': entry.mode}
-                    continue
-                if entry.uid != 0 or entry.gid != 0 or entry.mode & 0o022 or name not in {'boot', 'lib', 'lib/modules', 'lib/modules/' + expected_release,
-                        'usr', 'usr/share', 'usr/share/kernel', 'usr/share/kernel/' + flavor[6:]} and \
-                        not name.startswith('lib/modules/' + expected_release + '/'):
-                    fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-                continue
-            if entry.issym():
-                alias = 'lib/modules/' + expected_release + '/vmlinuz'
-                proof = module_alias_metadata(flavor)
-                if name != alias or entry.name.removeprefix('./') != alias or entry.linkname != proof['target'] or \
-                        entry.uid != 0 or entry.gid != 0 or entry.mode != 0o777 or entry.size != 0 or '/' + name in result:
-                    fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-                result['/' + name] = proof
-                continue
-            if not entry.isfile() or entry.uid != 0 or entry.gid != 0 or entry.mode & 0o022 or entry.size > 64 * 1024 * 1024:
-                fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-            permitted = name in {'boot/vmlinuz-' + flavor[6:], 'boot/config-' + flavor[6:], 'boot/System.map-' + flavor[6:]} or \
-                '/' + name in metadata_names.values() or \
-                name.startswith('lib/modules/' + expected_release + '/') or \
-                arch == 'aarch64' and name.startswith(dtbs + '/') and name.endswith('.dtb') and entry.mode == 0o644
-            if not permitted or '/' + name in result:
-                fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-            if '/' + name in metadata_names.values() and entry.mode > 0o777:
-                fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-            if '/' + name == metadata_names['release'] and entry.size != len(release_text):
-                fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-            stream = archive.extractfile(entry)
-            hasher = hashlib.sha256()
-            release_body = bytearray()
-            while True:
-                chunk = stream.read(1024 * 1024)
-                if not chunk:
-                    break
-                hasher.update(chunk)
-                if '/' + name == metadata_names['release']:
-                    release_body.extend(chunk)
-            if '/' + name == metadata_names['release'] and bytes(release_body) != release_text:
-                fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-            result['/' + name] = {'sha256': hasher.hexdigest(), 'size': entry.size, 'mode': entry.mode, 'uid': 0, 'gid': 0}
-    expected_dtb_tree({'plan': {'flavor': flavor}, 'baseline': {'deviceTree': None}, 'payload': result})
-    if file_proof(path, private=True) != initial:
-        fail('HARDENING_KERNEL_CACHE_CHANGED')
-    if not signed or metadata is None or '/boot/vmlinuz-' + flavor[6:] not in result or \
-            not any(path.endswith(('.ko', '.ko.gz', '.ko.xz', '.ko.zst')) for path in result):
-        fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-    for field, expected in {'pkgname': flavor, 'pkgver': version, 'arch': arch}.items():
-        if re.findall(r'^[ \t]*' + field + r'[ \t]*=[ \t]*([^\r\n]*)$', metadata, re.M) != [expected]:
+      if name.startswith('.SIGN.'):
+        if not entry.isfile()or signed or entry.size>16384:
+          fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+        signed=True
+        continue
+      if name=='.PKGINFO':
+        if not entry.isfile()or metadata is not None or entry.size>65536:
+          fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+        metadata=archive.extractfile(entry).read().decode()
+        continue
+      if name.startswith('.'):
+        if name not in{'.pre-install','.post-install','.pre-upgrade','.post-upgrade','.trigger'}or not entry.isfile()or entry.size>65536:
+          fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+        continue
+      if entry.isdir():
+        if name==dtbs or name.startswith(dtbs+'/'):
+          if arch!='aarch64' or entry.uid!=0 or entry.gid!=0 or entry.mode!=0o755 or \
+              entry.size!=0 or entry.name.removeprefix('./')not in{name,name+'/'}or '/'+name in result:
             fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-    return result
+          result['/'+name]={'directory':True,'mode':entry.mode}
+          continue
+        if entry.uid!=0 or entry.gid!=0 or entry.mode&0o022 or name not in{'boot','lib','lib/modules','lib/modules/'+expected_release,
+            'usr','usr/share','usr/share/kernel','usr/share/kernel/'+flavor[6:]}and \
+            not name.startswith('lib/modules/'+expected_release+'/'):
+          fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+        continue
+      if entry.issym():
+        alias='lib/modules/'+expected_release+'/vmlinuz'
+        proof=module_alias_metadata(flavor)
+        if name!=alias or entry.name.removeprefix('./')!=alias or entry.linkname!=proof['target']or \
+            entry.uid!=0 or entry.gid!=0 or entry.mode!=0o777 or entry.size!=0 or '/'+name in result:
+          fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+        result['/'+name]=proof
+        continue
+      if not entry.isfile()or entry.uid!=0 or entry.gid!=0 or entry.mode&0o022 or entry.size>64*1024*1024:
+        fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+      permitted=name in{'boot/vmlinuz-'+flavor[6:],'boot/config-'+flavor[6:],'boot/System.map-'+flavor[6:]}or \
+        '/'+name in metadata_names.values()or \
+        name.startswith('lib/modules/'+expected_release+'/')or \
+        arch=='aarch64' and name.startswith(dtbs+'/')and name.endswith('.dtb')and entry.mode==0o644
+      if not permitted or '/'+name in result:
+        fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+      if '/'+name in metadata_names.values()and entry.mode>0o777:
+        fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+      if '/'+name==metadata_names['release']and entry.size!=len(release_text):
+        fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+      stream=archive.extractfile(entry)
+      hasher=hashlib.sha256()
+      release_body=bytearray()
+      while True:
+        chunk=stream.read(64*1024)
+        if not chunk:
+          break
+        hasher.update(chunk)
+        if '/'+name==metadata_names['release']:
+          release_body.extend(chunk)
+      if '/'+name==metadata_names['release']and bytes(release_body)!=release_text:
+        fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+      result['/'+name]={'sha256':hasher.hexdigest(),'size':entry.size,'mode':entry.mode,'uid':0,'gid':0}
+  expected_dtb_tree({'plan':{'flavor':flavor},'baseline':{'deviceTree':None},'payload':result})
+  if file_proof(path,private=True)!=initial:
+    fail('HARDENING_KERNEL_CACHE_CHANGED')
+  if not signed or metadata is None or '/boot/vmlinuz-'+flavor[6:]not in result or \
+      not any(path.endswith(('.ko','.ko.gz','.ko.xz','.ko.zst'))for path in result):
+    fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+  for field,expected in{'pkgname':flavor,'pkgver':version,'arch':arch}.items():
+    if re.findall(r'^[ \t]*'+field+r'[ \t]*=[ \t]*([^\r\n]*)$',metadata,re.M)!=[expected]:
+      fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+  return result
 
 
 def installed_payload_proof(path, proof, flavor, release):
@@ -1369,41 +1371,49 @@ def preserve_kernel_cache_file(path, value):
     sync_directory(path.parent)
     sync_directory(evidence)
 
-
-def kernel_cache_replica(archive, native, value):
-    wanted = file_proof(archive, private=True, limit=256 * 1024 * 1024)
-    if journal_present(native) and file_proof(native, private=True) == wanted:
-        return
-    directory = ROOT / ('kernel-cache-copy-' + wanted['sha256'])
-    directory.mkdir(mode=0o700, exist_ok=True)
-    protected(directory, directory=True, private=True)
-    staged = directory / native.name
-    scratch = directory / ('.kernel-copy-' + native.name)
-    if {path.name for path in directory.iterdir()} - {staged.name, scratch.name}:
-        fail('HARDENING_KERNEL_CACHE_UNKNOWN')
-    if journal_present(staged) and file_proof(staged, private=True) != wanted:
-        preserve_kernel_cache_file(staged, value)
+def kernel_cache_replica(archive,native,value,*,fresh=False):
+  if type(fresh)is not bool:fail(CACHE_CHANGED)
+  wanted=file_proof(archive,private=True,limit=256*1024*1024)
+  if journal_present(native)and file_proof(native,private=True)==wanted:
+    return
+  directory=ROOT/('kernel-cache-copy-'+wanted['sha256'])
+  created=False
+  if fresh:
+    try:directory.mkdir(mode=0o700);created=True
+    except FileExistsError:pass
+  else:directory.mkdir(mode=0o700,exist_ok=True)
+  protected(directory,directory=True,private=True)
+  staged=directory/native.name
+  scratch=directory/('.kernel-copy-'+native.name)
+  if{path.name for path in directory.iterdir()}-{staged.name,scratch.name}:
+    fail('HARDENING_KERNEL_CACHE_UNKNOWN')
+  if journal_present(staged)and file_proof(staged,private=True)!=wanted:
+    preserve_kernel_cache_file(staged,value)
+  fd=None;receipts={'':cache_stat(directory,True)}if fresh and created and(wanted['mode'],wanted['uid'],wanted['gid'])==(0o600,0,0)else None
+  try:
     try:
-        copy_checked(archive, staged, wanted)
+      fd=copy_checked(archive,staged,wanted,receipts=receipts,keep=True)if receipts is not None else copy_checked(archive,staged,wanted)
     except ValueError as error:
-        if str(error) != 'HARDENING_KERNEL_COPY_CHANGED' or not journal_present(scratch):
-            raise
-        preserve_kernel_cache_file(scratch, value)
-        copy_checked(archive, staged, wanted)
-    if file_proof(archive, private=True) != wanted or file_proof(staged, private=True) != wanted:
-        fail('HARDENING_KERNEL_CACHE_CHANGED')
-    if journal_present(native):
-        preserve_kernel_cache_file(native, value)
+      if str(error)!='HARDENING_KERNEL_COPY_CHANGED' or not journal_present(scratch):raise
+      preserve_kernel_cache_file(scratch,value);copy_checked(archive,staged,wanted)
+    if file_proof(archive,private=True)!=wanted or fd is None and file_proof(staged,private=True)!=wanted:fail(CACHE_CHANGED)
+    if fd is not None:
+      private_cache_permissions(directory,receipts=receipts)
+      before=module_alias_identity(os.fstat(fd))
+      if before!=receipts[staged.name][1]:fail(CACHE_CHANGED)
+    if journal_present(native):preserve_kernel_cache_file(native,value)
     current_request(value)
-    os.replace(staged, native)
-    sync_directory(directory)
-    sync_directory(native.parent)
-    if file_proof(native, private=True) != wanted:
-        fail('HARDENING_KERNEL_CACHE_CHANGED')
-    directory.rmdir()
-    sync_directory(ROOT)
-
-
+    os.replace(staged,native);sync_directory(directory);sync_directory(native.parent)
+    if fd is None:
+      if file_proof(native,private=True)!=wanted:fail(CACHE_CHANGED)
+    elif module_alias_identity(os.fstat(fd))[:8]!=before[:8]or cache_stat(native)!=module_alias_identity(os.fstat(fd)):fail(CACHE_CHANGED)
+    directory.rmdir();sync_directory(ROOT)
+  finally:
+    if fd is not None:
+      error=sys.exception()
+      try:os.close(fd)
+      except OSError:
+        if error is None:raise
 def signed_policy_candidate(output, flavor, branch, architecture, installed):
     lines = output.decode().splitlines() if isinstance(output, bytes) else output.splitlines()
     if not lines or lines[0] != flavor + ' policy:' or len(lines) > 128:
@@ -1433,8 +1443,6 @@ def signed_policy_candidate(output, flavor, branch, architecture, installed):
     if candidate != installed and not same_series(installed, candidate):
         fail('HARDENING_KERNEL_PACKAGE_DOWNGRADE_REFUSED')
     return candidate
-
-
 def signed_planning_cache(value, directory, branch, flavor, expected, base, *, verify_payload=True, receipts=None):
     if type(verify_payload) is not bool: fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
     if receipts is not None and (verify_payload is not False or type(receipts) is not dict or set(receipts) != {''} or receipts[''] != cache_stat(directory / 'cache', True) or any((directory / 'cache').iterdir())): fail(CACHE_CHANGED)
@@ -1500,19 +1508,15 @@ def signed_planning_cache(value, directory, branch, flavor, expected, base, *, v
         fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
     replica_ready = journal_present(native) and file_proof(native, private=True) == canonical
     resources(kernel_cache_space(package_size, index_bytes, True, replica_ready), 16 * 1024 * 1024)
-    kernel_cache_replica(archive, native, value)
+    kernel_cache_replica(archive, native, value, fresh=receipts is not None)
     if kernel_cache_locator(index_files, flavor, candidate, value['architecture']) != (native_name, package_size):
         fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
     for source in [*index_files, archive, native]:
         proof = canonical if source in (archive, native) else file_proof(source, private=True)
         copy_checked(source, directory / 'cache' / source.name, proof, **({} if receipts is None else {'receipts': receipts}))
     return candidate
-
-
 def fixed_context(context):
     return {path: proof for path, proof in context.items() if path != '/lib/apk/db/installed'}
-
-
 def simulate_original(transaction, directory, value, current, reinstall=False):
     base = [*package_base(directory), '--no-scripts', '--no-commit-hooks']
     expected = transaction['plan']['candidateVersion']
@@ -1521,12 +1525,8 @@ def simulate_original(transaction, directory, value, current, reinstall=False):
     args = [*base, '--no-network', '--simulate', 'fix', '--reinstall', *atoms] if reinstall else [*base, '--no-network', '--simulate', 'upgrade', *atoms]
     output = command(args, timeout=8, value=value)
     installation_changes(output, current, flavor, expected, reinstall)
-
-
 def plan_public(transaction):
     return transaction['plan']
-
-
 def source_transaction(value, directory, previous=None):
     """Signed planning; fully parse only the copied transaction archive below."""
     current_request(value)
