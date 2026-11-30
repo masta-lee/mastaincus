@@ -27,7 +27,7 @@ NAMESPACES = ('net', 'mnt', 'pid', 'user', 'uts', 'ipc', 'cgroup')
 # ELF at /usr/bin/ip (/bin/ip -> /usr/bin/ip under usrmerge) with /usr/sbin/ip
 # as a compatibility symlink; nft and conntrack are regular ELFs in /usr/sbin.
 BINARIES = {'ip': '/usr/bin/ip', 'nft': '/usr/sbin/nft', 'conntrack': '/usr/sbin/conntrack'}
-SUPPORTED_META = ({'version': '1.0.9', 'release_name': 'Old Doc Yak', 'json_schema_version': 1},
+SUPPORTED_META = ({'version': '1.0.9', 'release_name': 'Old Doc Yak #3', 'json_schema_version': 1},
                   {'version': '1.1.3', 'release_name': 'Commodore Bullmoose #4', 'json_schema_version': 1})
 COMMAND_EVIDENCE = []
 CHILD_DISPATCH_DEADLINE = None
@@ -584,12 +584,15 @@ def main():
         streams = {process.stdout.fileno(): output, process.stderr.fileno(): error_output}
         for fd in streams: os.set_blocking(fd, False)
         ended = None
-        while streams and time.monotonic() < deadline:
-            for fd in select.select(list(streams), [], [], 0.1)[0]:
-                available = LIMIT - len(output) - len(error_output)
-                block = os.read(fd, min(65536, available + 1))
-                if not block: del streams[fd]; continue
-                require(len(block) <= available, 'CHILD_OUTPUT_LIMIT'); streams[fd].extend(block)
+        while (streams or ended is None) and time.monotonic() < deadline:
+            if streams:
+                for fd in select.select(list(streams), [], [], min(0.1, max(0.0, deadline - time.monotonic())))[0]:
+                    available = LIMIT - len(output) - len(error_output)
+                    block = os.read(fd, min(65536, available + 1))
+                    if not block: del streams[fd]; continue
+                    require(len(block) <= available, 'CHILD_OUTPUT_LIMIT'); streams[fd].extend(block)
+            else:
+                time.sleep(0.02)
             ended = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
             if ended is not None and not streams: break
         require(ended is not None and not streams, 'CHILD_DEADLINE')
