@@ -303,5 +303,67 @@ if __name__ == '__main__':
             worker.execute_maintain(b'test-only')
 
 
+class NativeSchedulingControls(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location('e03_scheduling_adapter',
+            Path(__file__).with_name('test-runtime-automatic-adapter.py'))
+        cls.adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.adapter)
+
+    def state(self, pid='0', active='inactive', result='success'):
+        return {'MainPID': pid, 'ExecMainPID': '10630', 'ExecMainStartTimestampMonotonic': '100',
+                'ActiveState': active, 'Result': result, 'ExecMainStatus': '0' if result == 'success' else '1'}
+
+    def test_initial_running_worker_exits_naturally_without_any_stop_or_launch(self):
+        from unittest.mock import Mock
+        module = SimpleNamespace(command=Mock())
+        first, last = self.state('10630', 'active'), self.state()
+        with patch.object(self.adapter, 'worker_state', side_effect=[first, last]), \
+             patch.object(self.adapter.time, 'monotonic', side_effect=[0, .5]), \
+             patch.object(self.adapter.time, 'sleep') as sleep:
+            receipt = self.adapter.wait_worker_idle(module, 1)
+        self.assertEqual(receipt, {'unitBefore': first, 'unitAfter': last})
+        module.command.assert_not_called(); sleep.assert_called_once_with(.5)
+
+    def test_zero_pid_while_activating_is_not_a_completed_worker(self):
+        from unittest.mock import Mock
+        module = SimpleNamespace(command=Mock())
+        with patch.object(self.adapter, 'worker_state', return_value=self.state('0', 'activating')), \
+             patch.object(self.adapter.time, 'monotonic', side_effect=[0, 1]), \
+             patch.object(self.adapter.time, 'sleep'), \
+             self.assertRaisesRegex(ValueError, '^E03_AUTOMATIC_NATIVE_UNIT_NOT_COMPLETE$'):
+            self.adapter.wait_worker_idle(module, 1)
+        module.command.assert_not_called()
+
+    def test_failed_natural_exit_is_retained_as_failed(self):
+        state = self.state('0', 'failed', 'exit-code')
+        with patch.object(self.adapter, 'worker_state', return_value=state), \
+             patch.object(self.adapter.time, 'monotonic', return_value=0):
+            self.assertEqual(self.adapter.wait_worker_idle(None, 1)['unitAfter'], state)
+
+    def test_real_due_deadline_is_waited_without_rewriting_failed_receipt(self):
+        from unittest.mock import Mock
+        value = {'checkedAt': '2026-11-30T00:00:00Z', 'patchState': 'failed',
+                 'error': 'SYSTEM_SECURITY_PLAN_REJECTED', 'nextPatchCheckAt': '2026-11-30T00:05:00Z'}
+        body = json.dumps(value).encode(); module = SimpleNamespace(security_patch_check_due=Mock(side_effect=[False, True]))
+        with patch.object(self.adapter.worker, 'read_root_file', return_value=body), \
+             patch.object(self.adapter.time, 'monotonic', side_effect=[0, 0, .5, .5]), \
+             patch.object(self.adapter.time, 'sleep') as sleep:
+            self.assertEqual(self.adapter.wait_check_due(module, Path('/private/status.json'), 1), .5)
+        sleep.assert_called_once_with(.5)
+        self.assertEqual(module.security_patch_check_due.call_args_list[0].args, (value,))
+        self.assertEqual(json.loads(body), value)
+
+    def test_due_wait_cannot_restart_or_extend_the_existing_phase_deadline(self):
+        from unittest.mock import Mock
+        module = SimpleNamespace(security_patch_check_due=Mock(return_value=False))
+        with patch.object(self.adapter.worker, 'read_root_file', return_value=b'{}'), \
+             patch.object(self.adapter.time, 'monotonic', side_effect=[0, 0, 1]), \
+             patch.object(self.adapter.time, 'sleep'), \
+             self.assertRaisesRegex(ValueError, '^E03_AUTOMATIC_NATIVE_CHECK_NOT_DUE$'):
+            self.adapter.wait_check_due(module, Path('/private/status.json'), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

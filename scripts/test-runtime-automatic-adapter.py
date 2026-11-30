@@ -15,7 +15,7 @@ spec = importlib.util.spec_from_file_location('e03_automatic_worker',
     Path(__file__).with_name('test-runtime-automatic-worker.py'))
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
-WORKER_SHA256 = '98d5319dfda1c30808a74818bd90f433f454cf7dfc479956e54cc8954dc183ff'
+WORKER_SHA256 = '5275e92687591bb4433594fb3c750b85ccac303c7b6bd4e272182a131fab8ee1'
 LAST_DIAGNOSTIC = {'phase': 'prepare', 'unitBefore': None, 'unitLatest': None}
 
 
@@ -26,6 +26,46 @@ def create_file(path, raw, mode):
         output.write(raw)
         output.flush()
         os.fsync(output.fileno())
+
+
+def worker_state(module):
+    properties = 'MainPID,ExecMainPID,ExecMainStartTimestampMonotonic,ActiveState,Result,ExecMainStatus'
+    raw = module.command(['systemctl', 'show', worker.SERVICE, '--property=' + properties], 20)
+    result = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
+    assert set(result) == set(properties.split(','))
+    for name in ('MainPID', 'ExecMainPID', 'ExecMainStartTimestampMonotonic', 'ExecMainStatus'):
+        assert re.fullmatch(r'[0-9]{1,20}', result[name])
+    return result
+
+
+def wait_worker_idle(module, deadline):
+    # Stopping the timer prevents another tick; it does not stop its active
+    # oneshot. Preserve that worker and wait for its actual natural exit.
+    first = None
+    while time.monotonic() < deadline:
+        state = worker_state(module)
+        if first is None:
+            first = state
+            LAST_DIAGNOSTIC['unitBefore'] = first
+        LAST_DIAGNOSTIC['unitLatest'] = state
+        if state['MainPID'] == '0' and state['ActiveState'] in ('inactive', 'failed'):
+            return {'unitBefore': first, 'unitAfter': state}
+        time.sleep(.5)
+    raise ValueError('E03_AUTOMATIC_NATIVE_UNIT_NOT_COMPLETE')
+
+
+def wait_check_due(module, status, deadline):
+    # persist() deliberately schedules a failed/pending receipt for retry.
+    # Await that real deadline within the existing phase window rather than
+    # treating the first not-due tick as a failed library activation.
+    began = time.monotonic()
+    while time.monotonic() < deadline:
+        value = json.loads(worker.read_root_file(status, 128 * 1024, private=True))
+        assert type(value) is dict
+        if module.security_patch_check_due(value):
+            return time.monotonic() - began
+        time.sleep(.5)
+    raise ValueError('E03_AUTOMATIC_NATIVE_CHECK_NOT_DUE')
 
 
 class AutomaticNativeFixture:
@@ -98,13 +138,7 @@ class AutomaticNativeFixture:
         self.module.persist(value)
 
     def unit_state(self):
-        properties = 'MainPID,ExecMainPID,ExecMainStartTimestampMonotonic,ActiveState,Result,ExecMainStatus'
-        raw = self.module.command(['systemctl', 'show', worker.SERVICE, '--property=' + properties], 20)
-        result = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
-        assert set(result) == set(properties.split(','))
-        for name in ('MainPID', 'ExecMainPID', 'ExecMainStartTimestampMonotonic', 'ExecMainStatus'):
-            assert re.fullmatch(r'[0-9]{1,20}', result[name])
-        return result
+        return worker_state(self.module)
 
     def backup_receipts(self):
         result = {}
@@ -117,9 +151,11 @@ class AutomaticNativeFixture:
 
     def run(self, phase, natural=False, expected_exit=0):
         assert phase in ('local', 'idempotent', 'hold', 'bad-receipt', 'shared', 'final')
+        deadline = time.monotonic() + 15 * 60
         LAST_DIAGNOSTIC.update(phase=phase, unitBefore=None, unitLatest=None)
         assert worker.read_root_file(worker.UNIT, 8192) == self.unit_raw
         assert hashlib.sha256(worker.read_root_file(worker.SOURCE, worker.BASE_BYTES)).hexdigest() == self.source_sha
+        due_wait = wait_check_due(self.module, self.status, deadline) if phase in ('local', 'shared', 'final') else 0
         before = self.unit_state()
         LAST_DIAGNOSTIC['unitBefore'] = LAST_DIAGNOSTIC['unitLatest'] = before
         assert before['MainPID'] == '0'
@@ -138,7 +174,6 @@ class AutomaticNativeFixture:
             # A failed product exit is expected in the corrupt-receipt case;
             # --no-block lets the fixture inspect the original result itself.
             self.module.command(['systemctl', 'start', '--no-block', worker.SERVICE], 20)
-        deadline = time.monotonic() + 15 * 60
         while time.monotonic() < deadline:
             after = self.unit_state()
             LAST_DIAGNOSTIC['unitLatest'] = after
@@ -187,6 +222,7 @@ class AutomaticNativeFixture:
             self.module.command(['systemctl', 'stop', 'incudal-system-security.timer'], 30)
         assert self.module.debian_installed_packages() == self.packages
         self.records.append({'phase': phase, 'naturalTimer': natural, 'expectedExit': expected_exit,
+            'dueWaitSeconds': due_wait,
             'unitBefore': before, 'unitAfter': after, 'sourceGate': self.gate,
             'testDerivedOnlyConstant': not self.gate, 'report': report})
         return value

@@ -33,13 +33,13 @@ PUBLIC_CODES = frozenset({
     'E03_AUTOMATIC_SCOPE_IDENTITY_CHANGED', 'E03_AUTOMATIC_SCOPE_INVALID', 'E03_AUTOMATIC_SOURCE_CHANGED',
     'E03_AUTOMATIC_SOURCE_UNREVIEWED', 'E03_AUTOMATIC_UNIT_IDENTITY_CHANGED', 'E03_AUTOMATIC_UNIT_OUTPUT_LIMIT',
     'E03_AUTOMATIC_WORKER_OR_UNIT_CHANGED', 'E03_AUTOMATIC_WORKER_REFUSED',
-    'E03_AUTOMATIC_NATIVE_UNIT_NOT_COMPLETE', 'E03_AUTOMATIC_NATIVE_CONTROL_FAILED',
+    'E03_AUTOMATIC_NATIVE_UNIT_NOT_COMPLETE', 'E03_AUTOMATIC_NATIVE_CHECK_NOT_DUE', 'E03_AUTOMATIC_NATIVE_CONTROL_FAILED',
 })
 PUBLIC_FUNCTIONS = {
     'worker': frozenset({'<module>', 'check', 'read_root_file', 'source_tree', 'derive_code', 'override_bytes',
         'validate_scope', 'observe_calls', 'execute_maintain', 'main', 'public_metadata', 'public_unit',
         'public_source_codes', 'public_source', 'public_failure', 'emit_failure'}),
-    'adapter': frozenset({'<module>', 'create_file', '__init__', 'setup', 'set_due', 'unit_state',
+    'adapter': frozenset({'<module>', 'create_file', 'worker_state', 'wait_worker_idle', 'wait_check_due', '__init__', 'setup', 'set_due', 'unit_state',
         'backup_receipts', 'run', 'close', 'failure_snapshot'}),
     'fixture': frozenset({'<module>', '<lambda>', 'automatic_round', 'rewrite_own_receipt', 'pg',
         'protected_configuration', 'same_backend', 'verify_receipt', 'library_for', 'mapped',

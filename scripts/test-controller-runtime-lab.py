@@ -1237,6 +1237,7 @@ automatic_controls_spec.loader.exec_module(automatic_controls)
 SourceBindingTests = automatic_controls.SourceBindingTests
 ScopeControls = automatic_controls.ScopeControls
 EntryAndObservationControls = automatic_controls.EntryAndObservationControls
+NativeSchedulingControls = automatic_controls.NativeSchedulingControls
 
 
 cleanup_controls_spec = importlib.util.spec_from_file_location(

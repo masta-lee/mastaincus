@@ -115,13 +115,12 @@ def emit_control_failure(error,phase):
         return False
 
 try:
+    prepare_deadline=time.monotonic()+15*60
     assert pg('SELECT count(*)FROM hosts')=='0'and pg('SELECT count(*)FROM instances')=='0'
     assert not pathlib.Path('/var/lib/incudal-backup/recovery-hold.json').exists()
-    first_pid=module.command(['systemctl','show','incudal-system-security.service','--property=MainPID','--value'],20)
-    adapter_module.LAST_DIAGNOSTIC['unitBefore']=adapter_module.LAST_DIAGNOSTIC['unitLatest']={'MainPID':first_pid}
-    assert first_pid=='0'
     restore_timer=module.command(['systemctl','show','incudal-system-security.timer','--property=ActiveState','--value'],20)=='active'
     module.command(['systemctl','stop','incudal-system-security.timer'],30)
+    initial_worker=adapter_module.wait_worker_idle(module,prepare_deadline)
     lock=module.open_platform_operation_lock();fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     module.verify_runtime_health();module.verify_runtime_integrity()
     backend=module.backend_runtime_proof();database=module.database_runtime_proof();packages=module.debian_installed_packages()

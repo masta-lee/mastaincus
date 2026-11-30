@@ -339,6 +339,52 @@ for (const change of [
 const unstableExecution = structuredClone(recordedExecution)
 unstableExecution[1].stableInvocation = false
 assert.equal(hasRecordedRepositoryStartup(resetSnapshot, unstableExecution), false)
+const partialSnapshot = structuredClone(completedSnapshot)
+partialSnapshot.unit.NRestarts = 0
+partialSnapshot.unit.ExecStartPost[0].startRealtimeUsec = 0
+partialSnapshot.unit.ExecStartPost[0].startMonotonicUsec = 0
+const beforePartial = structuredClone(resetSnapshot)
+Object.assign(beforePartial.unit, {NRestarts: 0, ActiveState: 'activating', SubState: 'start-pre',
+  MainPID: 0, ExecMainStartTimestampMonotonic: 0, ActiveEnterTimestampMonotonic: 5})
+const partialReports = [
+  {phase: 'current-startup-observer-ready', readonly: true, normalizer: executionNormalizer},
+  {phase: 'current-startup-observer-snapshot', stableInvocation: true, ordinal: 1,
+    realtimeMicroseconds: 90, monotonicNanoseconds: 5000, unit: beforePartial.unit},
+  {phase: 'current-startup-observer-snapshot', stableInvocation: true, ordinal: 2,
+    realtimeMicroseconds: 120, monotonicNanoseconds: 26000, unit: partialSnapshot.unit},
+  {phase: 'current-startup-observer-manager-reload', realtimeMicroseconds: 100, messageSha256: 'e'.repeat(64)},
+  {phase: 'current-startup-observer-finished', readonly: true, snapshots: 2, normalizer: executionNormalizer}
+]
+assert.equal(hasCompletedRepositoryStartup(partialSnapshot), false, 'partial start timestamps alone cannot prove startup')
+assert.equal(hasRecordedRepositoryStartup(partialSnapshot, partialReports), true,
+  'a native successful post-start exit requires the same invocation reset and an observed intervening reload')
+for (const mutate of [
+  (s, r) => {r.splice(1, 1); r.at(-1).snapshots = 1},
+  (s, r) => {r.splice(3, 1)},
+  (s, r) => {r[1].unit.InvocationID = 'f'.repeat(32)},
+  (s, r) => {r[1].stableInvocation = false},
+  (s, r) => {r[1].unit.ExecStartPost[0].pid = 10},
+  (s, r) => {r[1].unit.NRestarts = 1},
+  (s, r) => {r[1].unit.FragmentPath[0].sha256 = 'f'.repeat(64)},
+  (s, r) => {r[1].unit.ExecStartPost[0].argumentsSha256 = 'f'.repeat(64)},
+  (s, r) => {r[2].stableInvocation = false},
+  (s, r) => {r[2].realtimeMicroseconds = 109},
+  (s, r) => {r[2].monotonicNanoseconds = 24000},
+  (s, r) => {r[2].ordinal = 1},
+  (s, r) => {r[3].realtimeMicroseconds = 89},
+  (s, r) => {r[3].realtimeMicroseconds = 111},
+  (s, r) => {r[3].messageSha256 = 'unknown'},
+  (s, r) => {s.unit.ExecStartPost[0].exitStatus = 7},
+  (s, r) => {s.unit.ExecStartPost[0].pid = 0},
+  (s, r) => {s.unit.ExecStartPost[0].startMonotonicUsec = 1},
+  (s, r) => {s.unit.ExecStartPost[0].stopMonotonicUsec = 31},
+  (s, r) => {s.unit.ExecStartPost[0].stopRealtimeUsec = 109}
+]) {
+  const invalidSnapshot = structuredClone(partialSnapshot), invalidReports = structuredClone(partialReports)
+  mutate(invalidSnapshot, invalidReports)
+  assert.equal(hasRecordedRepositoryStartup(invalidSnapshot, invalidReports), false,
+    'missing, stale, unsuccessful or incoherent partial startup evidence must fail')
+}
 assert.ok(legacyWorkerDrill.includes('hasCompletedRepositoryStartup(snapshot)') &&
   legacyWorkerDrill.includes('hasRecordedRepositoryStartup(snapshot,reports)') &&
   legacyWorkerDrill.includes('fileFlags.O_NOFOLLOW') &&
