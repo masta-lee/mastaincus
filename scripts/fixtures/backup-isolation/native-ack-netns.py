@@ -474,7 +474,9 @@ def child(scope, expected_parent, dispatch_deadline):
         creation = (f'create table inet {name}\ncreate chain inet {name} track {{ type filter hook output priority -190; policy accept; }}\n'
             f'create chain inet {name} fence {{ type filter hook output priority -150; policy accept; }}\n'
             f'add rule inet {name} track ip daddr 127.0.0.1 tcp sport {client_port} tcp dport {server_port} ct state {{ new, established }} counter\n').encode()
-        command([BINARIES['nft'], '-j', '-e', '-a', '-f', '-'], data=creation, ns_guard=guard)
+        # Text ruleset input on stdin must not pass -j: nftables 1.0.9 skips
+        # stdin buffering under -j and drains /dev/stdin in its JSON parser.
+        command([BINARIES['nft'], '-f', '-'], data=creation, ns_guard=guard)
         def table(fenced, identity=None):
             return validate_table(strict(command([BINARIES['nft'], '-j', '-a', 'list', 'table', 'inet', name], ns_guard=guard)), name, client_port, server_port, fenced, identity)
         identity, _, _ = table(False)
@@ -509,7 +511,7 @@ def child(scope, expected_parent, dispatch_deadline):
                 rf'src=127[.]0[.]0[.]1 dst=127[.]0[.]0[.]1 sport={server_port} dport={client_port}\s+\[ASSURED\](?: mark=0)?(?: use=[0-9]+)?\s*', flow_rows[0]),
                 'PRE_FENCE_CT_NOT_EXACT_ESTABLISHED')
             add = f'add rule inet {name} fence ip daddr 127.0.0.1 tcp sport {client_port} tcp dport {server_port} ct state established counter drop\n'.encode()
-            command([BINARIES['nft'], '-j', '-e', '-a', '-f', '-'], data=add, ns_guard=guard)
+            command([BINARIES['nft'], '-f', '-'], data=add, ns_guard=guard)
             _, counters, handles = table(True, identity); drop_before = counters['fence']; peer_before = len(received)
             client.sendall(negative); time.sleep(0.5); after = tcp_info(client)
             _, counters, handles_after = table(True, identity); require(handles_after == handles, 'DROP_RULE_REPLACED')
@@ -548,6 +550,26 @@ def child_safe_code(raw):
     if type(value) is not dict: return None
     code = value.get('code')
     return code if type(code) is str and re.fullmatch('B1_ACK_NS_[A-Z0-9_]+', code) else None
+
+
+def child_safe_commands(raw):
+    lines = raw.splitlines()
+    if not lines: return None
+    try: value = strict(lines[-1])
+    except BaseException: return None
+    if type(value) is not dict or type(value.get('commandEvidence')) is not list: return None
+    allowed = set(BINARIES.values())
+    rows = []
+    for item in value['commandEvidence'][:32]:
+        if type(item) is not dict: continue
+        binary = item.get('binary')
+        settled = item.get('settled') if type(item.get('settled')) is dict else {}
+        exit_code = settled.get('exitCode')
+        rows.append({'binary': binary if binary in allowed else None,
+            'exitCode': exit_code if type(exit_code) is int else None,
+            'stdoutBytes': item.get('stdoutBytes') if type(item.get('stdoutBytes')) is int else None,
+            'stderrBytes': item.get('stderrBytes') if type(item.get('stderrBytes')) is int else None})
+    return rows
 
 
 def main():
@@ -623,6 +645,7 @@ def main():
         except BaseException as error: after_error = error
         FAILURE_EVIDENCE = {'primaryCode': safe_error(primary), 'cleanupCode': safe_error(cleanup_error),
             'parentAfterCode': safe_error(after_error), 'childFailureCode': child_safe_code(output),
+            'childCommands': child_safe_commands(output),
             'settled': settled, 'commandEvidence': COMMAND_EVIDENCE,
             'stdoutBytes': len(output), 'stderrBytes': len(error_output), 'stdoutSha256': sha(output), 'stderrSha256': sha(error_output)}
     if primary is not None: raise primary

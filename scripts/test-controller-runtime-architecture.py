@@ -46,7 +46,9 @@ class ArmArchitectureControls(unittest.TestCase):
         spec.loader.exec_module(native)
         self.assertEqual(native.BINARIES, {'ip': '/usr/bin/ip', 'nft': '/usr/sbin/nft', 'conntrack': '/usr/sbin/conntrack'})
         self.assertEqual(native.SUPPORTED_META[0]['release_name'], 'Old Doc Yak #3')
-        self.assertNotIn('-nn', path.read_text(encoding='utf-8'))
+        source_text = path.read_text(encoding='utf-8')
+        self.assertNotIn('-nn', source_text)
+        self.assertNotIn("'-j', '-e', '-a', '-f', '-'", source_text)
         def build_table(ct_set, op='in', fence_right='established'):
             return {'nftables': [
                 {'metainfo': native.SUPPORTED_META[0]},
@@ -109,7 +111,7 @@ class ArmArchitectureControls(unittest.TestCase):
     def test_disposable_backup_isolation_keeps_the_reviewed_executable_sources(self):
         directory = BASE / 'fixtures/backup-isolation'
         expected = {
-            'native-ack-netns.py': '7c7a4bf937812d76a484ca0fc090d8b573e4edd9a87416cecc04f0214309fb17',
+            'native-ack-netns.py': '67930ea126bf126fc2373a75693840d7f81d4dedfc2060988c1da121510bb05f',
             'test-real-posix-lifecycle.py': '8a5650181762670a0c95930f7ae756da999d2c760c865048012e31bd9fdf60d0',
         }
         for name, digest in expected.items():
