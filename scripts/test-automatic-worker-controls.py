@@ -364,6 +364,31 @@ class NativeSchedulingControls(unittest.TestCase):
              self.assertRaisesRegex(ValueError, '^E03_AUTOMATIC_NATIVE_CHECK_NOT_DUE$'):
             self.adapter.wait_check_due(module, Path('/private/status.json'), 1)
 
+    def test_existing_failed_receipt_is_not_replaced_by_fixture_inventory(self):
+        from unittest.mock import Mock
+        module = SimpleNamespace(protected_hash=Mock(return_value='original-sha'), inventory=Mock(), persist=Mock())
+        self.adapter.ensure_status(module, Path('/private/status.json'))
+        module.protected_hash.assert_called_once_with(Path('/private/status.json'), private=True)
+        module.inventory.assert_not_called(); module.persist.assert_not_called()
+
+    def test_only_absent_status_uses_original_inventory_and_rechecks_private_file(self):
+        from unittest.mock import Mock
+        value = {'version': 1, 'packages': {'libc6': '2.39'}}
+        module = SimpleNamespace(protected_hash=Mock(side_effect=[FileNotFoundError(), 'new-sha']),
+                                 inventory=Mock(return_value=value), persist=Mock())
+        with patch.object(Path, 'is_symlink', return_value=False), patch.object(Path, 'exists', return_value=False):
+            self.adapter.ensure_status(module, Path('/private/status.json'))
+        module.inventory.assert_called_once_with(all_loaded_code=True)
+        module.persist.assert_called_once_with(value)
+        self.assertEqual(module.protected_hash.call_count, 2)
+        for alias, raced in [(True, False), (False, True)]:
+            module.protected_hash.reset_mock(side_effect=True); module.protected_hash.side_effect = FileNotFoundError()
+            module.inventory.reset_mock(); module.persist.reset_mock()
+            with patch.object(Path, 'is_symlink', return_value=alias), patch.object(Path, 'exists', return_value=raced), \
+                 self.assertRaises(FileNotFoundError):
+                self.adapter.ensure_status(module, Path('/private/status.json'))
+            module.inventory.assert_not_called(); module.persist.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

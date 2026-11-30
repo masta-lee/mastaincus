@@ -25,6 +25,7 @@ import { instanceSshFingerprints, dedicatedIpv6InstallScript } from '../src/lib/
 import { reconcilePoolInstanceDns } from '../src/services/pool-resource-reconciliation.js'
 import { prepareEmptyPoolDisk, prunePoolDiskImageCache } from '../src/services/pool-disk-preparation.js'
 import { pruneIsolatedPoolImageVolumes } from '../src/lib/pool-disk-isolation-remote.js'
+import { waitForNativePoolPreparation } from './lib/native-pool-readiness.js'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -91,7 +92,7 @@ try {
     await new Promise(resolve => setTimeout(resolve, 1000))
   }
   refreshTimer = setInterval(() => { void updateRealReceipts().catch(() => undefined) }, 1000)
-  assert.equal(await prepareEmptyPoolDisk(host.id),true,'old empty pool converts automatically on both architectures')
+  assert.equal(await waitForNativePoolPreparation(() => prepareEmptyPoolDisk(host.id)),true,'old empty pool converts automatically on both architectures')
   const node = await prisma.hostOnboardingNode.findUniqueOrThrow({ where: { hostId: host.id } })
   let addressVerifications = 0
   const ipDependencies = {

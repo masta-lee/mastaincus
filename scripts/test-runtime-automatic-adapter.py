@@ -15,7 +15,7 @@ spec = importlib.util.spec_from_file_location('e03_automatic_worker',
     Path(__file__).with_name('test-runtime-automatic-worker.py'))
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
-WORKER_SHA256 = '5275e92687591bb4433594fb3c750b85ccac303c7b6bd4e272182a131fab8ee1'
+WORKER_SHA256 = '2eee7573d3966ca88c0abcb53471e0c5159d9835a7e329cc2f597deafd585bc3'
 LAST_DIAGNOSTIC = {'phase': 'prepare', 'unitBefore': None, 'unitLatest': None}
 
 
@@ -68,6 +68,19 @@ def wait_check_due(module, status, deadline):
     raise ValueError('E03_AUTOMATIC_NATIVE_CHECK_NOT_DUE')
 
 
+def ensure_status(module, status):
+    # A fresh timer may not have run before this fixture stops it. Create only
+    # a genuinely absent receipt, through the original full inventory/persist
+    # path; an existing failure, unsafe file or racing creation stays intact.
+    try:
+        module.protected_hash(status, private=True)
+    except FileNotFoundError:
+        if status.is_symlink() or status.exists():
+            raise
+        module.persist(module.inventory(all_loaded_code=True))
+        module.protected_hash(status, private=True)
+
+
 class AutomaticNativeFixture:
     def __init__(self, module, root, packages):
         LAST_DIAGNOSTIC.update(phase='setup', unitBefore=None, unitLatest=None)
@@ -95,6 +108,7 @@ class AutomaticNativeFixture:
 
     def setup(self):
         LAST_DIAGNOSTIC['phase'] = 'setup'
+        ensure_status(self.module, self.status)
         # Keep this run activation-only. No fictitious package revision or
         # obsolete version is introduced to make a package-update test pass.
         assert len(self.packages) <= 20000 and not self.pin.exists() and not self.pin.is_symlink()

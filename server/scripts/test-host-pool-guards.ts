@@ -12,6 +12,7 @@ import { refreshUnprovisionedSshIdentity, OnboardingError, validateOnboardingInp
 import { connectOnboardingSsh } from '../src/services/onboarding-ssh.js'
 import { generateKeyPairSync } from 'node:crypto'
 import ssh2 from 'ssh2'
+import { waitForNativePoolPreparation } from './lib/native-pool-readiness.js'
 
 const unfinished = { status: 'failed', step: 'checking', hostId: null, managementIp: null, nodePublicKey: null, sshFingerprint: 'previous-system' }
 assert.equal(refreshUnprovisionedSshIdentity(unfinished), true, 'retry a failed first SSH connection using the current system after DD')
@@ -194,4 +195,41 @@ const gatewaysView = readFileSync(new URL('../../client/src/views/admin/Gateways
 assert.ok(onboardingView.includes('onboarding.gatewaySetup') && onboardingView.includes('to="/admin/gateways"') && gatewaysView.includes('<ManagementGatewayPanel />') && onboardingView.includes('role="tab"') && onboardingView.includes('aria-controls="pool-tab-content"'), 'machine pool must link to the complete gateway page and retain accessible host/task tabs')
 assert.ok(!onboardingView.includes('pool-tab-gateways') && !onboardingView.includes('<ManagementGatewayPanel'), 'gateway configuration belongs on its dedicated navigation page')
 assert.ok(!onboardingView.includes('sudo bash install-panel.sh --configure-host-pool') && !onboardingView.includes('curl -fsSL'), 'normal gateway setup must not ask the administrator to run SSH commands')
+let nativeClock = 0, nativeAttempts = 0, nativeWaits = 0
+assert.equal(await waitForNativePoolPreparation(async () => {
+  if (++nativeAttempts < 3) throw Error('POOL_DISK_OPERATIONS_PENDING')
+  return true
+}, () => nativeClock, async milliseconds => { nativeClock += milliseconds; nativeWaits++ }), true)
+assert.equal(nativeAttempts, 3); assert.equal(nativeWaits, 2)
+const identityFailure = Error('HARDENING_IDENTITY_CHANGED')
+await assert.rejects(waitForNativePoolPreparation(async () => { throw identityFailure }, () => 0,
+  async () => { throw Error('unknown failures must not wait or retry') }), error => error === identityFailure)
+nativeClock = 0; nativeAttempts = 0
+await assert.rejects(waitForNativePoolPreparation(async () => {
+  nativeAttempts++; throw Error('POOL_DISK_OPERATIONS_PENDING')
+}, () => nativeClock, async () => { nativeClock += 30_000 }), /NATIVE_POOL_PREPARATION_TIMEOUT/)
+assert.equal(nativeAttempts, 3, 'pending operations cannot renew the original deadline')
+nativeClock = 0; nativeAttempts = 0
+await assert.rejects(waitForNativePoolPreparation(async () => {
+  nativeAttempts++; nativeClock = 90_001; return true
+}, () => nativeClock), /NATIVE_POOL_PREPARATION_TIMEOUT/)
+assert.equal(nativeAttempts, 1, 'a late successful operation is retained without another preparation')
+await assert.rejects(waitForNativePoolPreparation(async () => {
+  throw Error('invalid clocks must be refused before the native operation')
+}, () => Number.NaN), /NATIVE_POOL_PREPARATION_TIMEOUT/)
+let clockReads = 0
+await assert.rejects(waitForNativePoolPreparation(async () => {
+  throw Error('a regressing clock must be refused before the native operation')
+}, () => clockReads++ === 0 ? 100 : 99), /NATIVE_POOL_PREPARATION_TIMEOUT/)
+nativeClock = 0; nativeAttempts = 0
+assert.equal(await waitForNativePoolPreparation(async () => ++nativeAttempts === 2,
+  () => nativeClock, async milliseconds => { nativeClock += milliseconds }), true)
+assert.equal(nativeAttempts, 2, 'a temporarily blocked product gate is checked again through the original preparation')
+nativeClock = 0; nativeAttempts = 0
+await assert.rejects(waitForNativePoolPreparation(async () => {
+  nativeAttempts++; return false
+}, () => nativeClock, async () => { nativeClock += 30_000 }), /NATIVE_POOL_PREPARATION_TIMEOUT/)
+assert.equal(nativeAttempts, 3, 'permanently blocked product gates cannot renew the deadline')
+await assert.rejects(waitForNativePoolPreparation(async () => null as unknown as boolean,
+  () => 0, async () => { throw Error('invalid preparation results must not wait or retry') }), /NATIVE_POOL_PREPARATION_RESULT_INVALID/)
 console.log('Host pool resource, availability, SSH, public region catalog, replacement and batch recovery checks passed')

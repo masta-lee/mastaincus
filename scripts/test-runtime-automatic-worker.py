@@ -39,7 +39,7 @@ PUBLIC_FUNCTIONS = {
     'worker': frozenset({'<module>', 'check', 'read_root_file', 'source_tree', 'derive_code', 'override_bytes',
         'validate_scope', 'observe_calls', 'execute_maintain', 'main', 'public_metadata', 'public_unit',
         'public_source_codes', 'public_source', 'public_failure', 'emit_failure'}),
-    'adapter': frozenset({'<module>', 'create_file', 'worker_state', 'wait_worker_idle', 'wait_check_due', '__init__', 'setup', 'set_due', 'unit_state',
+    'adapter': frozenset({'<module>', 'create_file', 'worker_state', 'wait_worker_idle', 'wait_check_due', 'ensure_status', '__init__', 'setup', 'set_due', 'unit_state',
         'backup_receipts', 'run', 'close', 'failure_snapshot'}),
     'fixture': frozenset({'<module>', '<lambda>', 'automatic_round', 'rewrite_own_receipt', 'pg',
         'protected_configuration', 'same_backend', 'verify_receipt', 'library_for', 'mapped',

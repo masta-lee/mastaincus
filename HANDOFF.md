@@ -4,6 +4,10 @@
 
 2026-12-01 owner要求“看交接本和代码情况，接着做”，已恢复原20项安全整改及S11／E03／E04验收。Gemini保存起点为1f553a7361d78f9c9a9fb4110154e2dd0e892726；三个备份隔离测试修复的源码CI46394939246已30／30成功，独立NS46394942485的AMD64／ARM64通过，完整内核任务预期跳过。本轮接续阶段按下列实际冻结和CI回执继续保存，未新发行或部署；原72小时终点2026-11-30T09:05:07.355Z已过且未完成，不能重置或宣布通过。下文11月30日“停止新增”与327源码状态是转交时历史快照，由本条恢复授权和最新证据取代。
 
+48a5d58a942a4d36396394559753519a0d6eb984 已推送 main 和 codex/financial-integrity-audit。同提交[源码 CI 46524305789](https://github.com/masta-lee/mastaincus/actions/runs/46524305789)终态为27成功／3失败（30项）；[完整预览 46524307934](https://github.com/masta-lee/mastaincus/actions/runs/46524307934)为15成功／双fresh失败／Release预期跳过。10个原旧worker升级场景全部成功，包含此前失败的ARM rollback/current，新启动回执验证已有实机证据。源码三失败均为原产品远端写入前的POOL_DISK_OPERATIONS_PENDING；双fresh分别为首次timer尚未生成status.json、共享PG测试错误要求databaseActivation字段不存在。原完整失败日志与固定job来源保存在仓库外，安全摘要入口为logs/security-ci-48a-20261201-r1/及logs/e03-preview-48a-20261201-r1/。
+
+本批仅修测试入口：原prepareEmptyPoolDisk每次全门禁调用，最多原90秒单调期限内等待明确忙状态或false，未知错误／非法结果／时钟回退／晚成功仍拒绝；真正缺少status时通过原完整inventory／persist生成并重新核私有文件，现有失败或观测到的链接／竞态不覆盖；共享PG必须准确留下pending／SYSTEM_SECURITY_DATABASE_UNREVIEWED，同时保原PG PID/start、maps、业务数据与备份receipt.database为None。产品库存脚本9e17814c…及自动许可False保持。当前host-pool守卫、server类型、28个自动入口控制均自然0；本轮完整system-update守卫session91334已自然0，193个真实Bash控制通过。注册controller lab122方法自然0（5个原Windows平台skip）的接续证据保持。新提交的同来源源码CI与完整预览仍待，不能把本地修复当完整恢复／ARM系统事务／内核通过。
+
 本次R25具名恢复scope b10b404feb774a818abc7cd909fcd230已实际启动一次，累计28次（原27＋本次1）。prefix及两组件完整签名验证通过，验证23.145403611秒，原25／30／180秒保持；isolate在nft_table_drop_and_definition拒绝B1_EGRESS_FIREWALL_REPLY_INVALID，3116未读取、上传、解密或恢复。guest正常关机、QEMU PID2712自然exit0、端口释放、actor0、无forced清理；最新真实停止盘8335785984B／SHA256 891a1f240607633f201c82ae7d4d7f4f14c6d478b61ebabf265d53aa1ea9eba0，原FileID f02b020000000f000000000000000000保持。R24的8281849856B／8c190025…已是历史启动前锚，不能重跑R25入口。进一步启动先审新的具名接续及原授权，保留已消耗次数，不套用旧额度。
 
 R25停止盘只读取证已完成，原NTFS／QCOW2／ext4读取器字节与守卫保持，25项停止回执／文件名／来源控制通过，实际读取16584760B（上限32MiB）、0.201秒，磁盘前后身份及metadata相同，未开VM或整盘重hash。7组NFT原命令／自然退出／完整输出已私有封存，summary SHA3120688f0695d1df9146f1a676e22cb4a7cdc79f98a8cbb78dcc5435b760fb4f；实际1142B表回复SHAc12da989d28cabebfb35331522eedb9d13b0a480ab317da4cd18a6c437097790确认ct state established的op为in，IP／TCP端口比较为==。原Python及JS验收器均错误要求ct op==；R26未执行候选仅修这一个语义（其余Python函数AST保持），真实回复旧拒绝／新通过及20个恶意规则反例通过。原R25冻结来源、失败与备份未读状态保持；新具名恢复尚未准备或启动，S11未闭环。入口：logs/security-b1-r25-stopped-nft-read-20261201-r1/、logs/security-b1-recovery-20261201-r26/。
@@ -25,7 +29,8 @@ Owner最新要求停止新增修复、详细交接给Gemini。交接入口：[�
 | 唯一维护仓库 | [masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，公开；main 与工作分支分批同步 |
 | 原正式版 | [v1.8.14](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.14)；原 tar、签名、校验及 tag 保持 |
 | 原配套 Agent | [v1.0.16](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.16) |
-| 最近已核源码 CI | 1f553a7361d78f9c9a9fb4110154e2dd0e892726 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46394939246) 已终态30／30成功；[独立NS](https://github.com/masta-lee/mastaincus/actions/runs/46394942485) 两架构通过，完整内核预期跳过；此前结果保留 |
+| 最近已核源码 CI | 48a5d58a942a4d36396394559753519a0d6eb984 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46524305789) 已终态27成功／3个原生开通失败；本批测试入口修复待新同提交CI。Gemini起点1f553a73的30／30及独立NS双架构通过仍按原来源保留 |
+| 最近完整预览 | 48a5d58a的[预览](https://github.com/masta-lee/mastaincus/actions/runs/46524307934)15成功／双fresh失败／Release跳过；10个旧worker升级全部成功。双fresh测试修复待新同来源实机 |
 | 最近完整成功预览 | f9a9ea0d 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46310675669) 17项必需任务通过，含双首装及原worker升级／回滚；Release预期跳过，最近独立核包仍为f84 |
 | 最近独立核过的测试包 | v1.8.14-test.f84b6a7。各321源码、8个ELF、原签名及反控、权限／全部链接／完整归档通过；AMD64 221419043B／SHA2156da9c…、ARM64 220471293B／SHAae1465ac…。completion SHAdfc9c6dc…，两次证据复核通过，原双包证据保留 |
 | 最新已保存产品修复 | f9a9ea0d保留完整最终cache SHA并修正内核时钟等待顺序；E03客户端自动恢复及旧夹具修复已保存并通过后续CI。当前四份E04精修仍未提交，原59秒、完整签名及管理身份保持；未新发行／部署 |

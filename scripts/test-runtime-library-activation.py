@@ -183,7 +183,9 @@ try:
     after=module.backend_runtime_proof();after_db=module.database_runtime_proof(shared_read_only=True)
     assert after['pid']!=current['pid']and after_db['pid']==shared['pid']and after_db['start']==shared['start']
     assert not module.runtime_process_has_replaced_libraries(after['pid'])and module.runtime_process_has_replaced_libraries(after_db['pid'])
-    same_backend(current,after);assert 'databaseActivation'not in value and verify_receipt(value,packages)['database']is None
+    same_backend(current,after)
+    assert value['databaseActivation']=={'state':'pending','error':'SYSTEM_SECURITY_DATABASE_UNREVIEWED'}
+    assert verify_receipt(value,packages)['database']is None
     assert pg('SELECT value FROM proof',shared_database)=='shared-process-and-data-preserved'
     module.command(['runuser','-u','postgres','--','dropdb',shared_database],30);shared_created=False
     value=automatic_round('final',due=True)
