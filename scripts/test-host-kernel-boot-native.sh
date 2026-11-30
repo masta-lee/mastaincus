@@ -351,6 +351,36 @@ def diagnose_kernel_cache_replica(archive, native, value, **kwargs):
 if os.uname().machine == 'aarch64':
     module.kernel_cache_replica = diagnose_kernel_cache_replica
 
+original_kernel_payload = module.kernel_payload
+def diagnose_kernel_payload(path, flavor, version):
+    before = None; outcome = 'raised'
+    try:
+        caller = sys._getframe(1)
+        if caller.f_code is module.source_transaction.__code__ and caller.f_globals is module.__dict__ and caller.f_code.co_filename == module.__file__:
+            value = caller.f_locals.get('value')
+            if type(value) is dict and type(value.get('expiresAt')) is int and 0 < value['expiresAt'] < 2**53:
+                before = (time.monotonic_ns(), time.process_time_ns(), value['expiresAt'], time.time() * 1000, caller.f_lineno)
+    except BaseException:
+        pass
+    try:
+        result = original_kernel_payload(path, flavor, version); outcome = 'returned'
+        return result
+    finally:
+        try:
+            diagnostic = {'helper': 'kernel_payload', 'outcome': outcome}
+            if before is None: diagnostic['metricsUnavailable'] = True
+            else:
+                diagnostic.update(elapsedMs=max(0, (time.monotonic_ns()-before[0])//1000000),
+                    selfCpuMs=max(0, (time.process_time_ns()-before[1])//1000000), requestExpiresAtMs=before[2],
+                    requestBeforeRemainingMs=int(before[2]-before[3]), requestAfterRemainingMs=int(before[2]-time.time()*1000),
+                    callerFunction='source_transaction', callerLine=before[4])
+            raw = 'E04_NATIVE_HELPER_TRACE ' + json.dumps(diagnostic, separators=(',', ':'))
+            if len((raw+'\n').encode()) <= 8192: print(raw, file=sys.stderr, flush=True)
+        except BaseException:
+            pass
+if os.uname().machine == 'aarch64':
+    module.kernel_payload = diagnose_kernel_payload
+
 
 SHA_PROBE_DIGEST = 'fbbab289f7f94b25736c58be46a994c441fd02552cc6022352e3d86d2fab7c83'
 SHA_PROBE_PROGRAM = """import hashlib,json,time

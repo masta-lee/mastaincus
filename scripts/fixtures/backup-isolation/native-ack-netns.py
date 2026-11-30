@@ -75,6 +75,12 @@ def ns_current():
 def module_names():
     return sorted(line.split()[0].decode('ascii') for line in small('/proc/modules', 1048576).splitlines())
 
+def counter_module_ready():
+    if Path('/sys/module/nft_counter').is_dir(): return True
+    # Linux 7.0 links nft_counter.o into the already-loaded nf_tables core.
+    # Older/unknown layouts still require the separate loaded module.
+    return re.fullmatch(r'7[.]0[.][0-9]+[A-Za-z0-9_.+-]*', os.uname().release) is not None and Path('/sys/module/nf_tables').is_dir()
+
 
 def group_members(group):
     candidates = [path for path in Path('/proc').iterdir() if re.fullmatch('[1-9][0-9]{0,9}', path.name)]
@@ -481,8 +487,9 @@ def main():
     for path in BINARIES.values():
         row = Path(path).stat(); require(stat.S_ISREG(row.st_mode) and row.st_uid == 0 and not row.st_mode & 0o022, 'NATIVE_BINARY_NOT_PRESENT_OR_SAFE')
     modules_before_queries = module_names()
-    for name in ('nfnetlink', 'nf_tables', 'nf_conntrack', 'nf_conntrack_netlink', 'nft_ct', 'nft_counter', 'nf_defrag_ipv4'):
+    for name in ('nfnetlink', 'nf_tables', 'nf_conntrack', 'nf_conntrack_netlink', 'nft_ct', 'nf_defrag_ipv4'):
         require(Path('/sys/module/' + name).is_dir(), 'MODULE_NOT_ALREADY_LOADED_' + name.upper())
+    require(counter_module_ready(), 'COUNTER_MODULE_OR_REVIEWED_CORE_NOT_READY')
     before = parent_snapshot(); require(module_names() == modules_before_queries, 'READONLY_PREFLIGHT_MODULE_DRIFT')
     process = None; identity = None; primary = None; cleanup_error = None; after_error = None; after = None; settled = None
     output = bytearray(); error_output = bytearray()

@@ -58,6 +58,96 @@ class SourceBindingTests(unittest.TestCase):
 
 
 class ScopeControls(unittest.TestCase):
+    def test_public_codes_require_the_exact_authenticated_product_source(self):
+        path = Path(__file__).with_name('system-security-inventory.py')
+        raw = path.read_bytes()
+        with patch.object(worker, 'read_root_file', return_value=raw):
+            codes, _ = worker.public_metadata()
+            self.assertIn('SYSTEM_SECURITY_ROOT_REQUIRED', codes)
+        changed = raw.replace(b'SYSTEM_SECURITY_ROOT_REQUIRED', b'SYSTEM_SECURITY_PRIVATE_CREDENTIAL', 1)
+        with patch.object(worker, 'read_root_file', return_value=changed):
+            codes, _ = worker.public_metadata()
+            self.assertNotIn('SYSTEM_SECURITY_PRIVATE_CREDENTIAL', codes)
+            self.assertNotIn('SYSTEM_SECURITY_ROOT_REQUIRED', codes)
+
+    def test_public_diagnostic_omits_all_raw_values_and_stays_below_four_kib(self):
+        import io
+        error_type = type('PRIVATE_CREDENTIAL_CLASS', (Exception,), {'__str__': lambda self: (_ for _ in ()).throw(AssertionError('must never stringify'))})
+        error = error_type('SYSTEM_SECURITY_PRIVATE_CREDENTIAL')
+        output = io.StringIO()
+        context = {'unitBefore': {'MainPID': 'PRIVATE_PID', 'ActiveState': 'PRIVATE_STATE', 'Environment': 'PRIVATE_ENV'},
+            'unitLatest': {'MainPID': '12', 'ExecMainStatus': '1', 'Result': 'exit-code'},
+            'workerFailure': {'reason': 'E03_PRIVATE_CREDENTIAL', 'exceptionClass': 'PRIVATE_CLASS',
+                'source': {'role': 'worker', 'function': 'PRIVATE_FUNCTION', 'line': 1}, 'argv': ['PRIVATE_ARG']},
+            'lastSource': {'role': 'inventory', 'function': 'PRIVATE_FUNCTION', 'line': 1}, 'env': 'PRIVATE_ENV'}
+        with patch.object(worker.sys, 'stdout', output):
+            self.assertTrue(worker.emit_failure(error, 'PRIVATE_PHASE', {}, context))
+        text = output.getvalue()
+        self.assertNotIn('PRIVATE', text)
+        self.assertLessEqual(len(text.encode()), 4096)
+        value = json.loads(text.split(' ', 1)[1])
+        self.assertEqual(value['exceptionClass'], 'Exception')
+        self.assertEqual(value['phase'], 'unknown')
+        self.assertNotIn('MainPID', value['unitBefore'])
+        self.assertEqual(value['unitLatest']['MainPID'], '12')
+
+    def test_public_source_uses_the_actual_registered_code_and_globals(self):
+        try:
+            worker.check(False, 'E03_AUTOMATIC_SCOPE_INVALID')
+        except ValueError as error:
+            value = worker.public_failure(error, 'worker', {'worker': vars(worker)})
+        self.assertEqual(value['source']['role'], 'worker')
+        self.assertEqual(value['source']['function'], 'check')
+        self.assertGreater(value['source']['line'], 0)
+        self.assertEqual(value['reason'], 'E03_AUTOMATIC_SCOPE_INVALID')
+
+    def test_equal_code_or_forged_module_filename_cannot_authorize_a_source(self):
+        from types import FunctionType
+        original = worker.check.__code__
+        copied = original.replace()
+        self.assertEqual(copied, original)
+        self.assertIsNot(copied, original)
+        foreign = FunctionType(copied, vars(worker))
+        try:
+            foreign(False, 'E03_AUTOMATIC_SCOPE_INVALID')
+        except ValueError as error:
+            value = worker.public_failure(error, 'worker', {'worker': vars(worker)})
+        self.assertIsNone(value['source'])
+        fake_module = compile('raise ValueError("PRIVATE_MODULE_ERROR")', original.co_filename, 'exec')
+        try:
+            exec(fake_module, vars(worker))
+        except ValueError as error:
+            value = worker.public_failure(error, 'worker', {'worker': vars(worker)})
+        self.assertIsNone(value['source'])
+        self.assertNotIn('PRIVATE', json.dumps(value))
+
+    def test_diagnostic_failure_never_changes_the_original_exception_or_exit(self):
+        import io
+        original = ValueError('E03_AUTOMATIC_SCOPE_INVALID')
+        output = io.StringIO()
+        with patch.object(worker, 'public_metadata', side_effect=OSError('PRIVATE_DIAGNOSTIC_FAILURE')), \
+             patch.object(worker.sys, 'stdout', output):
+            self.assertFalse(worker.emit_failure(original, 'worker', {'worker': vars(worker)}))
+        self.assertEqual(original.args, ('E03_AUTOMATIC_SCOPE_INVALID',))
+        self.assertEqual(output.getvalue(), '')
+
+    def test_adapter_missing_diagnostics_preserves_existing_state_without_service_queries(self):
+        from unittest.mock import Mock
+        spec = importlib.util.spec_from_file_location('diagnostic_adapter_subject',
+            Path(__file__).with_name('test-runtime-automatic-adapter.py'))
+        adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(adapter)
+        fixture = adapter.AutomaticNativeFixture.__new__(adapter.AutomaticNativeFixture)
+        fixture.root = Path('/tmp/incudal-runtime-library-native-abcdefgh')
+        fixture.module = SimpleNamespace(command=Mock())
+        state = {'phase': 'local', 'unitBefore': {'MainPID': '0'}, 'unitLatest': {'MainPID': '12'}}
+        with patch.object(adapter, 'LAST_DIAGNOSTIC', state), \
+             patch.object(adapter.worker, 'read_root_file', side_effect=OSError('PRIVATE_DIAGNOSTIC_FAILURE')):
+            value = fixture.failure_snapshot()
+        self.assertFalse(value['diagnosticComplete'])
+        self.assertEqual(value['unitLatest']['MainPID'], '12')
+        fixture.module.command.assert_not_called()
+
     def scope(self):
         return {'version': 1, 'fixtureRoot': '/tmp/incudal-runtime-library-native-abcdefgh',
             'bootId': '22222222-2222-4222-8222-222222222222', 'machineSha256': 'b' * 64,
@@ -182,7 +272,7 @@ if __name__ == '__main__':
         code, _, tree = self.prepared()
         profile, report = worker.observe_calls(code, tree)
         target = next(value for value in code.co_consts if type(value) is CodeType and value.co_name == 'apply_patches')
-        profile(SimpleNamespace(f_code=target, f_locals={'automatic': 'PRIVATE_TRUE'}), 'call', None)
+        profile(SimpleNamespace(f_code=target, f_lineno=target.co_firstlineno, f_locals={'automatic': 'PRIVATE_TRUE'}), 'call', None)
         self.assertFalse(report['complete'])
         self.assertEqual(report['applyAutomatic'], [])
 
@@ -193,14 +283,14 @@ if __name__ == '__main__':
             def __getitem__(self, key): raise OSError('PRIVATE_OBSERVER_ERROR')
         report['calls'] = Broken()
         target = next(value for value in code.co_consts if type(value) is CodeType and value.co_name == 'apply_patches')
-        profile(SimpleNamespace(f_code=target, f_locals={'automatic': True}), 'call', None)
+        profile(SimpleNamespace(f_code=target, f_lineno=target.co_firstlineno, f_locals={'automatic': True}), 'call', None)
         self.assertFalse(report['complete'])
 
     def test_excess_events_are_reported_as_incomplete_without_unbounded_lists(self):
         code, _, tree = self.prepared()
         profile, report = worker.observe_calls(code, tree)
         target = next(value for value in code.co_consts if type(value) is CodeType and value.co_name == 'apply_patches')
-        frame = SimpleNamespace(f_code=target, f_locals={'automatic': True})
+        frame = SimpleNamespace(f_code=target, f_lineno=target.co_firstlineno, f_locals={'automatic': True})
         for _ in range(1000): profile(frame, 'call', None)
         self.assertFalse(report['complete'])
         self.assertLessEqual(len(report['applyAutomatic']), 64)

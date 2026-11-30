@@ -24,10 +24,24 @@ def stable_ast_dump(node):
 
 
 class ArmArchitectureControls(unittest.TestCase):
+    def test_counter_requires_a_loaded_module_or_the_reviewed_linux_seven_core(self):
+        spec = importlib.util.spec_from_file_location('backup_counter_contract', BASE / 'fixtures/backup-isolation/native-ack-netns.py')
+        native = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(native)
+        for release, counter, core, expected in [
+            ('6.12.118', True, True, True), ('6.12.118', False, True, False),
+            ('7.0.0-1020-azure', False, True, True), ('7.0.0-1020-azure', False, False, False),
+            ('7.1.0', False, True, False), ('7.0.PRIVATE', False, True, False),
+        ]:
+            def loaded(path):
+                return counter if path.as_posix() == '/sys/module/nft_counter' else core if path.as_posix() == '/sys/module/nf_tables' else False
+            with self.subTest(release=release, counter=counter, core=core), patch.object(native.os, 'uname', return_value=Mock(release=release), create=True), patch.object(native.Path, 'is_dir', loaded):
+                self.assertIs(native.counter_module_ready(), expected)
+
     def test_disposable_backup_isolation_keeps_the_reviewed_executable_sources(self):
         directory = BASE / 'fixtures/backup-isolation'
         expected = {
-            'native-ack-netns.py': 'e01d30e91c8ed8e0a3158f786fc5206fe5fe75996eae262478c773e736c5e086',
+            'native-ack-netns.py': 'afa822ebea9b610691d97fd80c446a5967095f8a7102badeb5058ff9a41727c0',
             'test-real-posix-lifecycle.py': '8a5650181762670a0c95930f7ae756da999d2c760c865048012e31bd9fdf60d0',
         }
         for name, digest in expected.items():

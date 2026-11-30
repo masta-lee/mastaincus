@@ -1,6 +1,8 @@
 """Opt-in native service activation on a disposable GitHub runner."""
 import fcntl,hashlib,importlib.util,json,os,pathlib,pwd,re,shutil,stat,subprocess,tempfile,time,traceback,sys
 
+_DIAGNOSTIC_MODULE_CODE=sys._getframe().f_code
+
 if os.environ.get('GITHUB_ACTIONS')!='true'or os.environ.get('RUNNER_ENVIRONMENT')!='github-hosted'or os.geteuid()!=0:
     raise SystemExit('DISPOSABLE_GITHUB_ROOT_RUNTIME_REQUIRED')
 
@@ -13,6 +15,7 @@ root=pathlib.Path(tempfile.mkdtemp(prefix='incudal-runtime-library-native-'));ro
 shared_database='incudal_runtime_library_native_test'
 lock=None;shared_created=False;restore_timer=False
 result={'success':False,'sameLibraryBytes':True,'actualManagedServices':True}
+current_phase='prepare'
 
 adapter_spec=importlib.util.spec_from_file_location('e03_automatic_adapter',
     pathlib.Path(__file__).with_name('test-runtime-automatic-adapter.py'))
@@ -20,7 +23,8 @@ adapter_module=importlib.util.module_from_spec(adapter_spec);adapter_spec.loader
 automatic=None
 
 def automatic_round(phase,natural=False,due=False,expected_exit=0):
-    global lock
+    global lock,current_phase
+    current_phase=phase
     assert automatic is not None and lock is not None
     if due:automatic.set_due()
     os.close(lock);lock=None
@@ -90,6 +94,8 @@ def replace_identical_library(path):
 def cleanup_step(name,action,failures):
     try:action();return True
     except BaseException:
+        try:emit_control_failure(sys.exc_info()[1],'cleanup')
+        except BaseException:pass
         failures.append(name)
         try:
             data=traceback.format_exc().encode()
@@ -99,17 +105,30 @@ def cleanup_step(name,action,failures):
         except BaseException:failures.append(name+'-diagnostic-write')
         return False
 
+def emit_control_failure(error,phase):
+    try:
+        context=automatic.failure_snapshot()if automatic is not None else dict(adapter_module.LAST_DIAGNOSTIC)
+        worker=adapter_module.worker
+        return worker.emit_failure(error,phase,{'fixture':globals(),'adapter':vars(adapter_module),
+            'worker':vars(worker),'inventory':vars(module)},context)
+    except BaseException:
+        return False
+
 try:
     assert pg('SELECT count(*)FROM hosts')=='0'and pg('SELECT count(*)FROM instances')=='0'
     assert not pathlib.Path('/var/lib/incudal-backup/recovery-hold.json').exists()
-    assert module.command(['systemctl','show','incudal-system-security.service','--property=MainPID','--value'],20)=='0'
+    first_pid=module.command(['systemctl','show','incudal-system-security.service','--property=MainPID','--value'],20)
+    adapter_module.LAST_DIAGNOSTIC['unitBefore']=adapter_module.LAST_DIAGNOSTIC['unitLatest']={'MainPID':first_pid}
+    assert first_pid=='0'
     restore_timer=module.command(['systemctl','show','incudal-system-security.timer','--property=ActiveState','--value'],20)=='active'
     module.command(['systemctl','stop','incudal-system-security.timer'],30)
     lock=module.open_platform_operation_lock();fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     module.verify_runtime_health();module.verify_runtime_integrity()
     backend=module.backend_runtime_proof();database=module.database_runtime_proof();packages=module.debian_installed_packages()
     module.verify_runtime_financial_integrity(backend['app']);protected=protected_configuration()
+    current_phase='setup'
     automatic=adapter_module.AutomaticNativeFixture(module,root,packages);automatic.setup()
+    current_phase='local'
     library=library_for(backend,database);replace_identical_library(library)
     assert module.runtime_process_has_replaced_libraries(backend['pid'])and module.runtime_process_has_replaced_libraries(database['pid'])
     value=automatic_round('local',natural=True,due=True)
@@ -177,6 +196,7 @@ try:
     assert not list(library.parent.glob('.incudal-runtime-library-native-*'))
     result.update(success=True,fullActivation=True,idempotent=True,sharedDatabaseRestarts=0,twoVerifiedDumps=True,configurationIdentityFinancePreserved=True,automaticMaintain=True,naturalTimer=True,naturalRepeat=True,recoveryHeldNoLaunch=True,invalidCompletionNoLaunch=True,sourceGate=automatic.gate,onlyTestCompiledConstant=not automatic.gate,nativePackageUpdates=False)
 except BaseException:
+    emit_control_failure(sys.exc_info()[1],current_phase)
     (root/'error.private.log').write_text(traceback.format_exc())
     raise SystemExit('NATIVE_RUNTIME_LIBRARY_ACTIVATION_FAILED; private diagnostic: '+str(root/'error.private.log'))
 finally:

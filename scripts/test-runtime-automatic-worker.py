@@ -12,6 +12,8 @@ import sys
 import time
 import types
 
+_DIAGNOSTIC_MODULE_CODE = sys._getframe().f_code
+
 SOURCE = Path('/usr/local/libexec/incudal/system-security-inventory.py')
 BASE_SHA256 = '9e17814cafdf4a20cc72fdd7ed54c5589bc2b30c8f827eddb493c7212bb0a432'
 BASE_BYTES = 424718
@@ -23,6 +25,151 @@ SCOPE_KEYS = {'version', 'fixtureRoot', 'bootId', 'machineSha256', 'sourceSha256
               'workerSha256', 'unitSha256', 'overrideSha256', 'expiresAt'}
 OBSERVED = {'maintain_system_packages', 'apply_patches', 'recover_runtime_maintenance',
             'install_runtime_patches', 'activate_runtime_libraries'}
+PUBLIC_CODES = frozenset({
+    'E03_AUTOMATIC_ARGUMENT_INVALID', 'E03_AUTOMATIC_CODE_UNREVIEWED', 'E03_AUTOMATIC_CONSTANT_UNREVIEWED',
+    'E03_AUTOMATIC_DISPOSABLE_ROOT_REQUIRED', 'E03_AUTOMATIC_FILE_CHANGED', 'E03_AUTOMATIC_FILE_UNREVIEWED',
+    'E03_AUTOMATIC_NONCONSTANT_CHANGE', 'E03_AUTOMATIC_NONEMPTY_OR_UNVERIFIED_DB', 'E03_AUTOMATIC_OVERRIDE_UNREVIEWED',
+    'E03_AUTOMATIC_PATH_INVALID', 'E03_AUTOMATIC_PROFILE_ALREADY_ACTIVE', 'E03_AUTOMATIC_SCOPE_EXPIRED',
+    'E03_AUTOMATIC_SCOPE_IDENTITY_CHANGED', 'E03_AUTOMATIC_SCOPE_INVALID', 'E03_AUTOMATIC_SOURCE_CHANGED',
+    'E03_AUTOMATIC_SOURCE_UNREVIEWED', 'E03_AUTOMATIC_UNIT_IDENTITY_CHANGED', 'E03_AUTOMATIC_UNIT_OUTPUT_LIMIT',
+    'E03_AUTOMATIC_WORKER_OR_UNIT_CHANGED', 'E03_AUTOMATIC_WORKER_REFUSED',
+    'E03_AUTOMATIC_NATIVE_UNIT_NOT_COMPLETE', 'E03_AUTOMATIC_NATIVE_CONTROL_FAILED',
+})
+PUBLIC_FUNCTIONS = {
+    'worker': frozenset({'<module>', 'check', 'read_root_file', 'source_tree', 'derive_code', 'override_bytes',
+        'validate_scope', 'observe_calls', 'execute_maintain', 'main', 'public_metadata', 'public_unit',
+        'public_source_codes', 'public_source', 'public_failure', 'emit_failure'}),
+    'adapter': frozenset({'<module>', 'create_file', '__init__', 'setup', 'set_due', 'unit_state',
+        'backup_receipts', 'run', 'close', 'failure_snapshot'}),
+    'fixture': frozenset({'<module>', '<lambda>', 'automatic_round', 'rewrite_own_receipt', 'pg',
+        'protected_configuration', 'same_backend', 'verify_receipt', 'library_for', 'mapped',
+        'replace_identical_library', 'cleanup_step', 'emit_control_failure'}),
+}
+PUBLIC_CLASSES = {cls: cls.__name__ for cls in (AssertionError, ValueError, RuntimeError, OSError,
+    FileNotFoundError, PermissionError, TimeoutError, TypeError, KeyError, SystemExit, KeyboardInterrupt,
+    json.JSONDecodeError, UnicodeDecodeError, subprocess.CalledProcessError, subprocess.TimeoutExpired)}
+
+
+def public_metadata():
+    codes, functions = set(PUBLIC_CODES), dict(PUBLIC_FUNCTIONS)
+    try:
+        tree, _ = source_tree(read_root_file(SOURCE, BASE_BYTES))
+        codes.update(node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)
+            and type(node.value) is str and re.fullmatch(r'SYSTEM_SECURITY_[A-Z0-9_]{1,160}', node.value))
+        functions['inventory'] = frozenset({'<module>'} | {node.name for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))})
+    except BaseException:
+        pass  # Unconfirmed source must never authorize a public error string.
+    return frozenset(codes), functions
+
+
+def public_unit(value):
+    if type(value) is not dict:
+        return None
+    result = {}
+    for key in ('MainPID', 'ExecMainPID', 'ExecMainStartTimestampMonotonic', 'ExecMainStatus'):
+        item = value.get(key)
+        if type(item) is str and re.fullmatch(r'[0-9]{1,20}', item):
+            result[key] = item
+    states = {'ActiveState': {'inactive', 'failed', 'active', 'activating', 'deactivating', 'reloading'},
+              'Result': {'success', 'exit-code', 'timeout', 'signal', 'core-dump', 'start-limit-hit',
+                         'protocol', 'resources', 'watchdog', 'oom-kill'}}
+    for key, allowed in states.items():
+        if key in value:
+            result[key] = value[key] if type(value[key]) is str and value[key] in allowed else 'unknown'
+    return result
+
+
+def public_source_codes(namespace):
+    result = {}
+    def add(code):
+        if id(code) in result:
+            return
+        result[id(code)] = code
+        for child in code.co_consts:
+            if type(child) is types.CodeType:
+                add(child)
+    module_code = namespace.get('_DIAGNOSTIC_MODULE_CODE')
+    if type(module_code) is types.CodeType:
+        add(module_code)
+    for value in namespace.values():
+        members = vars(value).values() if type(value) is type else (value,)
+        for member in members:
+            if type(member) in (staticmethod, classmethod):
+                member = member.__func__
+            if type(member) is types.FunctionType and member.__globals__ is namespace:
+                add(member.__code__)
+    return result
+
+
+def public_source(error, sources, functions):
+    result = None
+    known = {role: (namespace, public_source_codes(namespace)) for role, namespace in sources.items()
+             if role in functions and type(namespace) is dict}
+    trace = error.__traceback__
+    for _ in range(256):
+        if trace is None:
+            break
+        code = trace.tb_frame.f_code
+        for role in ('fixture', 'adapter', 'worker', 'inventory'):
+            namespace, objects = known.get(role, (None, {}))
+            if trace.tb_frame.f_globals is namespace and code.co_name in functions.get(role, ()) \
+                    and objects.get(id(code)) is code:
+                if type(trace.tb_lineno) is int and 0 < trace.tb_lineno <= 20000:
+                    result = {'role': role, 'function': code.co_name, 'line': trace.tb_lineno}
+        trace = trace.tb_next
+    return result
+
+
+def public_failure(error, phase, sources, context=None):
+    codes, functions = public_metadata()
+    # Never stringify unknown exceptions or argument objects. Only an exact
+    # single literal code can be compared with the authenticated code set.
+    reason = error.args[0] if type(error) in PUBLIC_CLASSES and len(error.args) == 1 \
+        and type(error.args[0]) is str else None
+    allowed_phase = {'prepare', 'setup', 'local', 'idempotent', 'hold', 'bad-receipt', 'shared', 'final', 'cleanup', 'worker'}
+    value = {'phase': phase if type(phase) is str and phase in allowed_phase else 'unknown',
+        'exceptionClass': PUBLIC_CLASSES.get(type(error), 'Exception'),
+        'reason': reason if type(reason) is str and len(reason) <= 200 and reason in codes else
+                  ('E03_AUTOMATIC_WORKER_REFUSED' if phase == 'worker' else 'E03_AUTOMATIC_NATIVE_CONTROL_FAILED'),
+        'source': public_source(error, sources, functions)}
+    if type(context) is dict:
+        value['unitBefore'] = public_unit(context.get('unitBefore'))
+        value['unitLatest'] = public_unit(context.get('unitLatest'))
+        value['diagnosticComplete'] = context.get('diagnosticComplete') is True
+        worker_failure = context.get('workerFailure')
+        if type(worker_failure) is dict:
+            value['workerFailure'] = {key: worker_failure[key] for key in ('reason', 'exceptionClass')
+                if type(worker_failure.get(key)) is str and ((key == 'reason' and worker_failure[key] in codes) or
+                   (key == 'exceptionClass' and worker_failure[key] in set(PUBLIC_CLASSES.values()) | {'Exception'}))}
+            location = worker_failure.get('source')
+            if type(location) is dict and set(location) == {'role', 'function', 'line'} \
+                    and type(location.get('role')) is str and type(location.get('function')) is str \
+                    and location['function'] in functions.get(location['role'], ()) \
+                    and type(location.get('line')) is int and 0 < location['line'] <= 20000:
+                value['workerFailure']['source'] = dict(location)
+        product_reason = context.get('productReason')
+        if type(product_reason) is str and product_reason in codes:
+            value['productReason'] = product_reason
+        last = context.get('lastSource')
+        if type(last) is dict and set(last) == {'role', 'function', 'line'} and last.get('role') == 'inventory' \
+                and type(last.get('function')) is str and last['function'] in OBSERVED \
+                and type(last.get('line')) is int and 0 < last['line'] <= 20000:
+            value['lastSource'] = dict(last)
+    return value
+
+
+def emit_failure(error, phase, sources, context=None):
+    try:
+        output = 'E03_AUTOMATIC_DIAGNOSTIC ' + json.dumps(public_failure(error, phase, sources, context),
+                                                       sort_keys=True, separators=(',', ':')) + '\n'
+        if len(output.encode('utf8')) > 4096:
+            return False
+        sys.stdout.write(output)
+        sys.stdout.flush()
+        return True
+    except BaseException:
+        return False  # Diagnostic I/O never replaces the original failure/exit.
 
 
 def check(value, code):
@@ -139,6 +286,7 @@ def observe_calls(code, tree):
             if events > 64:
                 report['complete'] = False
                 return
+            report['lastSource'] = {'role': 'inventory', 'function': name, 'line': frame.f_lineno}
             if event == 'call':
                 report['calls'][name] += 1
                 if name == 'apply_patches':
@@ -237,6 +385,7 @@ if __name__ == '__main__':
     try:
         check(len(sys.argv) == 3 and sys.argv[1] == '--scope', 'E03_AUTOMATIC_ARGUMENT_INVALID')
         raise SystemExit(main(Path(sys.argv[2])))
-    except Exception:
+    except Exception as error:
+        emit_failure(error, 'worker', {'worker': globals()})
         print('E03_AUTOMATIC_WORKER_REFUSED')
         raise SystemExit(1)

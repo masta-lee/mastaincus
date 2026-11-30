@@ -2,7 +2,7 @@
 
 本文件保留当前可用结论、未完成项及下一步。原完整版本证据已逐字节保存至 [历史台账](docs/archive/handoffs/HANDOFF-through-2a0309c0.md)，不是删除历史或改写旧发行包。
 
-新对话已读取owner要求、操作手册及原对话继续接手，目录为 `C:/payincus`，已保存源码HEAD为 `ae8624edb33c9253182724793092f4167bef99b8`。该提交CI46321245289仍在途；完整预览46321768878在全套守卫中的旧native直接调用文本断言失败，实际双首装未到，正在按原maintain／shared PG进程保持合同修守卫。内核46321766076的AMD64完整启动及前后两回滚成功，6 Linux端口控制零skip；ARM64首次simulate前仍超过59秒，继续保三fullSHA精修。Debian13完整八阶段46307797935成功保持；ARM测试入口已集成并通过97方法（5原平台skip），待同提交实机。B1 R24原停锚保持，R3检查点角色误用已准确修正；R4真实保护拒绝B_UNREVIEWED_FUTURE_FAILURE，正在单次只读取证，尚未进入netns或读取3116。安全三项、整平台恢复、最终主控交付及正式发行仍未整体完成。
+当前最近实质批次为 `54ddde146fe912f7c78fdfe95070a4b07a4ce312`（独立ACK/DROP实证）和 `5feef77d90b962257302a1144e12a4ea07195263`（完整proof复用／64KiB解析／AST兼容）。5f的内核46329997920、显式f84 ARM系统事务46330001091及54的独立隔离46331875515均在跟进；原AMD完整内核／回滚已通过，ARM59秒及完整恢复仍待。最近已成功源码CI为ae8624ed的30／30；af04完整预览15成功／双fresh失败，原自动6phase缺真实错误诊断，当前仅补安全固定诊断。B1原R24停止盘保持，SQL三层cut及旧884／1162全行已核；第3761行未解决、七组live仍待，固定原PID journal已捕获，未进namespace或读取3116。生产仍为任务68的ad2ca04安全测试版；全部20项、安全三余项及最终发行尚未整体闭环。
 
 ## 仓库与版本
 
@@ -40,6 +40,10 @@
 资金链前一批的源码、真实 PG 篡改/回调/余额/购买/续费和加密备份往返证据见[资金报告](docs/financial-audit-2026-11-22.md)。未备份的较新交易不能凭空还原，主机/应用密钥整体失陷的信任边界见[安全事件](docs/security-incident-2026-11-24.md)。
 
 ## 本轮实机进展
+
+本批最小取证与兼容修复：E03四个test-only文件补安全固定诊断，worker98d5319d…／21212B、adapter56b1d1e…／14752B、native849183f8…／15104B、controls17a62ed9…；实际codeID／受信globals／module code绑定、固定字面码与异常类型、原phase和已有unit结果，最大4KiB，不输出参数／路径／环境／locals或未知对象。原9e／GateFalse／所有argv和预算保持，21控制与cleanup2均零skip通过，Root当前注册lab105自然0（29.697秒、5原平台skip）。E04仅复用HELPER_TRACE取得kernel_payload完整span，native8198f5ea…／Lab4cb02f48…／test96f9dac3…，241方法141执行通过／100Linux skip及三独立绑定反控通过；模板8801／guestb9c原样，原59秒／真实网关55秒保持，新span仍待实机。
+
+独立隔离46331875515双架构在准备阶段拒绝：Linux7.0.0-1020-azure没有独立nft_counter模块，实际NS／POSIX未执行。完整日志AMD35922B／SHA4de79ade…、ARM36494B／SHAe035da50…私有保存。已核官方Linux7.0 Makefile（10071B／SHA1918dbd7…）将nft_counter.o编入nf_tables，Kconfig无独立NFT_COUNTER选项；新前置仅接受已加载counter或明确7.0已加载nf_tables核心，旧／未知内核缺模块仍拒绝，实际counter和DROP必须由隔离规则实证、parent模块不漂移。源码afa822eb…重新固定SHA；13控制、Bash／YAML及全lab通过。Windows测试uname／路径分隔构造失败只改fixture后通过，不放宽Linux判断。
 
 ACK/DROP实证另接入一次性无平台数据库的Linux CI环境：复用原受审NS与真实POSIX工具，仅更正文档范围，全部可执行AST原样；源码SHAe01d30e9…／8a565018…固定。parent network／modules／其他6namespace及自己的进程组保护保持，预加载模块仅属于一次性runner准备，不用于原B或生产；原B第3761行失败和全平台审计要求保留，不能由此测试替代3116恢复。已有host-kernel工作流增加显式kernel／backup-isolation／all选择，默认仍kernel，本轮只执行独立backup-isolation两架构，不重复在途的5feef77d内核运行。Bash语法、YAML选择及原110分钟／新独立15分钟预算、12架构控制与注册lab98方法自然0（27.992秒、5原平台skip）已过；真实5个POSIX／ACK-DROP及原B恢复仍待实际终态。
 

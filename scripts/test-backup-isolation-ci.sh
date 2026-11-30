@@ -8,7 +8,7 @@ umask 077
    -z ${GH_TOKEN:-} && -z ${GITHUB_TOKEN:-} ]]
 [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 source_dir="$(cd -- "$(dirname -- "$0")" && pwd)/fixtures/backup-isolation"
-native_sha=e01d30e91c8ed8e0a3158f786fc5206fe5fe75996eae262478c773e736c5e086
+native_sha=afa822ebea9b610691d97fd80c446a5967095f8a7102badeb5058ff9a41727c0
 posix_sha=8a5650181762670a0c95930f7ae756da999d2c760c865048012e31bd9fdf60d0
 [[ $(sha256sum "$source_dir/native-ack-netns.py" | cut -d' ' -f1) == "$native_sha" ]]
 [[ $(sha256sum "$source_dir/test-real-posix-lifecycle.py" | cut -d' ' -f1) == "$posix_sha" ]]

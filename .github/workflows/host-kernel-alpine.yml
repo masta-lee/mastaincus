@@ -68,8 +68,13 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends nftables conntrack iproute2
-          for module in nfnetlink nf_tables nf_conntrack nf_conntrack_netlink nft_ct nft_counter nf_defrag_ipv4; do
+          for module in nfnetlink nf_tables nf_conntrack nf_conntrack_netlink nft_ct nf_defrag_ipv4; do
             sudo modprobe "$module"
           done
+          if [[ "$(uname -r)" =~ ^7\.0\. ]]; then
+            echo 'Linux 7.0 counter is in nf_tables; the namespace test verifies actual counter behavior.'
+          else
+            sudo modprobe nft_counter
+          fi
       - name: Verify real bounded process cleanup and ACK versus dropped TCP data
         run: bash scripts/test-backup-isolation-ci.sh

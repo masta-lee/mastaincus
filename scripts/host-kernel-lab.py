@@ -146,12 +146,14 @@ def native_helper_summary(record):
     base = {'helper', 'outcome'}
     metrics = {'elapsedMs', 'selfCpuMs', 'requestExpiresAtMs', 'requestBeforeRemainingMs', 'requestAfterRemainingMs'}
     caller = {'callerFunction', 'callerLine'}
-    if type(record) is not dict or record.get('helper') != 'kernel_cache_replica' or \
+    if type(record) is not dict or type(record.get('helper')) is not str or record['helper'] not in {'kernel_cache_replica', 'kernel_payload'} or \
             type(record.get('outcome')) is not str or record['outcome'] not in {'returned', 'raised'}:
         return None
     if record.get('metricsUnavailable') is True:
         return dict(record) if set(record) == base | {'metricsUnavailable'} else None
     if set(record) not in (base | metrics, base | metrics | caller):
+        return None
+    if record['helper'] == 'kernel_payload' and (set(record) != base | metrics | caller or record.get('callerFunction') != 'source_transaction'):
         return None
     for key, lower, upper in [('elapsedMs', 0, 900000), ('selfCpuMs', 0, 900000), ('requestExpiresAtMs', 1, 2**53 - 1),
                                ('requestBeforeRemainingMs', -900000, 60000), ('requestAfterRemainingMs', -900000, 60000)]:

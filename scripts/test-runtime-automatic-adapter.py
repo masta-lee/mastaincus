@@ -6,13 +6,17 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import time
+
+_DIAGNOSTIC_MODULE_CODE = sys._getframe().f_code
 
 spec = importlib.util.spec_from_file_location('e03_automatic_worker',
     Path(__file__).with_name('test-runtime-automatic-worker.py'))
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
-WORKER_SHA256 = 'aa0972c0fc1242b9746fc64e521da943a532c304e36cfe10c644751558f862a7'
+WORKER_SHA256 = '98d5319dfda1c30808a74818bd90f433f454cf7dfc479956e54cc8954dc183ff'
+LAST_DIAGNOSTIC = {'phase': 'prepare', 'unitBefore': None, 'unitLatest': None}
 
 
 def create_file(path, raw, mode):
@@ -26,6 +30,7 @@ def create_file(path, raw, mode):
 
 class AutomaticNativeFixture:
     def __init__(self, module, root, packages):
+        LAST_DIAGNOSTIC.update(phase='setup', unitBefore=None, unitLatest=None)
         self.module, self.root, self.packages = module, root, packages
         self.gate = module.AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED
         self.records = []
@@ -34,7 +39,9 @@ class AutomaticNativeFixture:
         self.pin = Path('/etc/apt/preferences.d') / ('zz-e03-native-' + root.name[-8:])
         self.pin_raw = None
         assert type(self.gate) is bool and re.fullmatch(r'/tmp/incudal-runtime-library-native-[a-z0-9_]{8}', str(root))
-        assert module.command(['systemctl', 'show', worker.SERVICE, '--property=MainPID', '--value'], 20) == '0'
+        main_pid = module.command(['systemctl', 'show', worker.SERVICE, '--property=MainPID', '--value'], 20)
+        LAST_DIAGNOSTIC['unitBefore'] = LAST_DIAGNOSTIC['unitLatest'] = {'MainPID': main_pid}
+        assert main_pid == '0'
         assert module.command(['systemctl', 'show', worker.SERVICE, '--property=DropInPaths', '--value'], 20) == ''
         self.unit_raw = worker.read_root_file(worker.UNIT, 8192)
         assert b'ExecStart=/usr/bin/python3 -I -B ' + str(worker.SOURCE).encode() + b' --maintain\n' in self.unit_raw
@@ -47,6 +54,7 @@ class AutomaticNativeFixture:
         self.status = Path('/var/lib/incudal-system-security/status.json')
 
     def setup(self):
+        LAST_DIAGNOSTIC['phase'] = 'setup'
         # Keep this run activation-only. No fictitious package revision or
         # obsolete version is introduced to make a package-update test pass.
         assert len(self.packages) <= 20000 and not self.pin.exists() and not self.pin.is_symlink()
@@ -109,11 +117,19 @@ class AutomaticNativeFixture:
 
     def run(self, phase, natural=False, expected_exit=0):
         assert phase in ('local', 'idempotent', 'hold', 'bad-receipt', 'shared', 'final')
+        LAST_DIAGNOSTIC.update(phase=phase, unitBefore=None, unitLatest=None)
         assert worker.read_root_file(worker.UNIT, 8192) == self.unit_raw
         assert hashlib.sha256(worker.read_root_file(worker.SOURCE, worker.BASE_BYTES)).hexdigest() == self.source_sha
         before = self.unit_state()
+        LAST_DIAGNOSTIC['unitBefore'] = LAST_DIAGNOSTIC['unitLatest'] = before
         assert before['MainPID'] == '0'
         old_files = set(self.root.glob('worker-result-*.private.json'))
+        self.diagnostic_old_files = old_files
+        output = self.root / 'worker-output.private.log'
+        try:
+            self.diagnostic_output_offset = output.stat().st_size if output.exists() else 0
+        except BaseException:
+            self.diagnostic_output_offset = None
         status_before = self.status.read_bytes()
         backups_before = self.backup_receipts()
         if natural:
@@ -125,6 +141,7 @@ class AutomaticNativeFixture:
         deadline = time.monotonic() + 15 * 60
         while time.monotonic() < deadline:
             after = self.unit_state()
+            LAST_DIAGNOSTIC['unitLatest'] = after
             if (int(after['ExecMainStartTimestampMonotonic']) > int(before['ExecMainStartTimestampMonotonic'])
                     and after['MainPID'] == '0' and after['ActiveState'] in ('inactive', 'failed')):
                 break
@@ -172,6 +189,38 @@ class AutomaticNativeFixture:
         self.records.append({'phase': phase, 'naturalTimer': natural, 'expectedExit': expected_exit,
             'unitBefore': before, 'unitAfter': after, 'sourceGate': self.gate,
             'testDerivedOnlyConstant': not self.gate, 'report': report})
+        return value
+
+    def failure_snapshot(self):
+        # Read only already-produced fixture diagnostics. No new unit query,
+        # stop, retry, launch, package command or untrusted raw output is emitted.
+        value = {**LAST_DIAGNOSTIC, 'diagnosticComplete': False}
+        try:
+            raw = worker.read_root_file(self.root / 'worker-output.private.log', 1024 * 1024, private=True)
+            offset = getattr(self, 'diagnostic_output_offset', len(raw))
+            assert type(offset) is int and 0 <= offset <= len(raw)
+            for line in raw[offset:].decode('utf8').splitlines():
+                if line.startswith('E03_AUTOMATIC_DIAGNOSTIC '):
+                    candidate = json.loads(line[len('E03_AUTOMATIC_DIAGNOSTIC '):])
+                    if type(candidate) is dict:
+                        value['workerFailure'] = candidate
+                elif line.startswith('{'):
+                    candidate = json.loads(line)
+                    if type(candidate) is dict and candidate.get('patchState') == 'failed' and type(candidate.get('error')) is str:
+                        value['productReason'] = candidate['error']
+            files = set(self.root.glob('worker-result-*.private.json')) - getattr(self, 'diagnostic_old_files', set())
+            if len(files) == 1:
+                file = files.pop()
+                report = json.loads(worker.read_root_file(file, 32 * 1024, private=True))
+                latest = LAST_DIAGNOSTIC.get('unitLatest') or {}
+                if report.get('sourceSha256') == self.source_sha and report.get('productMode') == '--maintain' \
+                        and type(report.get('workerPID')) is int and str(report['workerPID']) == latest.get('ExecMainPID') \
+                        and file.name == 'worker-result-' + report.get('invocationId', '') + '.private.json' \
+                        and type(report.get('observation')) is dict:
+                    value['lastSource'] = report['observation'].get('lastSource')
+            value['diagnosticComplete'] = True
+        except BaseException:
+            pass  # Missing/changing diagnostics preserve the original exception.
         return value
 
     def close(self):

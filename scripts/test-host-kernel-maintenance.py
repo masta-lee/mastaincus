@@ -1839,6 +1839,99 @@ class KernelApkProofTraceTests(unittest.TestCase):
             self.assertEqual(lab.native_diagnostic_summaries(output),[record])
 
 
+class KernelPayloadSpanDiagnosticsTests(unittest.TestCase):
+    def namespace(self,original=None):
+        text=Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
+        tree=ast.parse(text.split("<<'PY'\n",1)[1].rsplit('\nPY\n',1)[0])
+        function=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='diagnose_kernel_payload')
+        spy=types.ModuleType('payload_span_template');spy.__file__=module.__file__
+        ticks={'wall':0,'cpu':0,'epoch':1000.0}
+        def wall():ticks['wall']+=9000000;return ticks['wall']
+        def cpu():ticks['cpu']+=4000000;return ticks['cpu']
+        def epoch():ticks['epoch']+=.001;return ticks['epoch']
+        ns={'module':spy,'sys':sys,'time':types.SimpleNamespace(monotonic_ns=wall,process_time_ns=cpu,time=epoch),
+            'json':json,'original_kernel_payload':original or (lambda *args: {'secret':'DO_NOT_EMIT'})}
+        exec(compile(ast.Module(body=[function],type_ignores=[]),'payload-span-diagnostics','exec'),ns)
+        spy.__dict__.update(callback=ns['diagnose_kernel_payload'],path=Path('/private/DO_NOT_EMIT.apk'),expiry=1050000)
+        exec(compile("def source_transaction():\n    value={'expiresAt':expiry,'secret':'DO_NOT_EMIT'}\n    return callback(path,'linux-virt','6.18.65-r0')\n",spy.__file__,'exec'),spy.__dict__)
+        return ns,spy
+
+    def observed(self,call):
+        stream=io.StringIO()
+        with contextlib.redirect_stderr(stream): result=call()
+        text=stream.getvalue();self.assertLessEqual(len(text.encode()),8192)
+        self.assertNotIn('DO_NOT_EMIT',text);self.assertNotIn('/private/',text)
+        return result,json.loads(text.split(' ',1)[1])
+
+    def test_fixed_payload_span_reads_only_real_template_expiry_and_preserves_return_identity(self):
+        result={'secret':'DO_NOT_EMIT'};calls=[]
+        def original(*args):calls.append(args);return result
+        _,spy=self.namespace(original);returned,record=self.observed(spy.source_transaction)
+        self.assertIs(returned,result);self.assertEqual(calls,[(spy.path,'linux-virt','6.18.65-r0')])
+        self.assertEqual(record,{'helper':'kernel_payload','outcome':'returned','elapsedMs':9,'selfCpuMs':4,
+            'requestExpiresAtMs':1050000,'requestBeforeRemainingMs':49999,'requestAfterRemainingMs':49998,
+            'callerFunction':'source_transaction','callerLine':3})
+
+    def test_payload_original_exception_identity_is_preserved_and_failure_span_is_bounded(self):
+        error=ValueError('DO_NOT_EMIT');stream=io.StringIO()
+        def original(*args):raise error
+        _,spy=self.namespace(original)
+        with contextlib.redirect_stderr(stream),self.assertRaises(ValueError) as caught:spy.source_transaction()
+        self.assertIs(caught.exception,error);self.assertNotIn('DO_NOT_EMIT',stream.getvalue())
+        record=json.loads(stream.getvalue().split(' ',1)[1]);self.assertEqual(record['outcome'],'raised')
+        self.assertEqual(record['elapsedMs'],9)
+
+    def test_unknown_caller_and_foreign_globals_cannot_supply_trusted_expiry(self):
+        ns,spy=self.namespace()
+        _,record=self.observed(lambda:ns['diagnose_kernel_payload'](spy.path,'linux-virt','6.18.65-r0'))
+        self.assertEqual(record,{'helper':'kernel_payload','outcome':'returned','metricsUnavailable':True})
+        foreign={'callback':ns['diagnose_kernel_payload'],'path':spy.path}
+        exec(compile("def source_transaction():\n    value={'expiresAt':1050000}\n    return callback(path,'linux-virt','6.18.65-r0')\n",spy.__file__,'exec'),foreign)
+        _,record=self.observed(foreign['source_transaction'])
+        self.assertTrue(record.get('metricsUnavailable'));self.assertNotIn('requestExpiresAtMs',record)
+        same_code=types.FunctionType(spy.source_transaction.__code__,{**spy.__dict__})
+        _,record=self.observed(same_code);self.assertTrue(record.get('metricsUnavailable'))
+        exec(compile("def other():\n    value={'expiresAt':1050000}\n    return callback(path,'linux-virt','6.18.65-r0')\n",spy.__file__,'exec'),spy.__dict__)
+        _,record=self.observed(spy.other);self.assertTrue(record.get('metricsUnavailable'))
+        spy.source_transaction.__code__=spy.source_transaction.__code__.replace(co_filename='/private/DO_NOT_EMIT.py')
+        _,record=self.observed(spy.source_transaction);self.assertTrue(record.get('metricsUnavailable'))
+
+    def test_payload_clock_or_emission_failure_does_not_replace_original_result_or_exception(self):
+        for diagnostic_error in (OSError('DO_NOT_EMIT'),SystemExit(73)):
+            for original_error in (None,ValueError('DO_NOT_EMIT')):
+                for when in ('before','after'):
+                    with self.subTest(diagnostic=type(diagnostic_error).__name__,original=bool(original_error),when=when):
+                        result=object()
+                        def failed():raise diagnostic_error
+                        def original(*args):
+                            if when=='after':ns['time'].monotonic_ns=failed
+                            if original_error:raise original_error
+                            return result
+                        ns,spy=self.namespace(original)
+                        if when=='before':ns['time'].monotonic_ns=failed
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            if original_error:
+                                with self.assertRaises(ValueError) as caught:spy.source_transaction()
+                                self.assertIs(caught.exception,original_error)
+                            else:self.assertIs(spy.source_transaction(),result)
+                        ns['json']=types.SimpleNamespace(dumps=lambda *args,**kwargs:failed())
+                        if original_error:
+                            with self.assertRaises(ValueError) as caught:spy.source_transaction()
+                            self.assertIs(caught.exception,original_error)
+                        else:self.assertIs(spy.source_transaction(),result)
+
+    def test_payload_summary_requires_exact_helper_name_fields_and_trusted_source_caller(self):
+        path=Path(__file__).with_name('host-kernel-lab.py');spec=importlib.util.spec_from_file_location('payload_span_lab',path)
+        lab=importlib.util.module_from_spec(spec);spec.loader.exec_module(lab)
+        _,spy=self.namespace();_,record=self.observed(spy.source_transaction)
+        self.assertEqual(lab.native_diagnostic_summary(record),record)
+        self.assertEqual(lab.native_diagnostic_summary({'helper':'kernel_payload','outcome':'returned','metricsUnavailable':True}),
+            {'helper':'kernel_payload','outcome':'returned','metricsUnavailable':True})
+        for changed in ({'helper':[]},{'callerFunction':'other'},{'callerLine':True},{'path':'DO_NOT_EMIT'},{'requestAfterRemainingMs':-900001}):
+            with self.subTest(changed=changed):self.assertIsNone(lab.native_diagnostic_summary({**record,**changed}))
+        self.assertIsNone(lab.native_diagnostic_summary({key:value for key,value in record.items() if key!='callerFunction'}))
+
+
 class KernelLabPortProbeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
