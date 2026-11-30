@@ -41,6 +41,8 @@
 
 ## 本轮实机进展
 
+ACK/DROP实证另接入一次性无平台数据库的Linux CI环境：复用原受审NS与真实POSIX工具，仅更正文档范围，全部可执行AST原样；源码SHAe01d30e9…／8a565018…固定。parent network／modules／其他6namespace及自己的进程组保护保持，预加载模块仅属于一次性runner准备，不用于原B或生产；原B第3761行失败和全平台审计要求保留，不能由此测试替代3116恢复。已有host-kernel工作流增加显式kernel／backup-isolation／all选择，默认仍kernel，本轮只执行独立backup-isolation两架构，不重复在途的5feef77d内核运行。Bash语法、YAML选择及原110分钟／新独立15分钟预算、12架构控制与注册lab98方法自然0（27.992秒、5原平台skip）已过；真实5个POSIX／ACK-DROP及原B恢复仍待实际终态。
+
 新最小修复批次已本地验证：宿主template130704B／SHA8801fb45…，测试d3c04262…／native0faf46f6…，Lab与guest原字节保持。fresh helper持有已完整读取临时文件的原FD跨两rename，仅复用staged/native两次冗余读取；source-before/temp/source-after及helper source-post、两simulate／最终完整cache_manifest均保持。真实41812652B APK／1279成员／372DTB的三轮轮转对照支持成员read改64KiB、tar stream仍10KiB，完整结果相同；Windows基准不当ARM加速实证。236方法自然0，136执行通过／100Linux专用skip，116其他产品函数及默认路径AST原样，三项有效负对照真实拒绝，1672／2104及128KiB保持。Root类型／安全守卫自然0；新同来源ARM59秒、双启动／回滚及更高patch事务继续待验。
 
 af04的ARM46325365234在97守卫的两条固定AST摘要失败，fetch／VM均未执行；日志24285B／SHA8e142905…私有保留。已证实Python3.14默认省空字段、CI Python3.12保留，原函数／AMD参数并未变。守卫改显式稳定empty-field布局，固定摘要从原f9 Git完整blob重算，args／observe与CI实际旧布局逐字匹配；97方法复验自然0（28.186秒、5原平台skip），不与当前实现自身比较。af04源码CI／预览失败与本批修正分列，后续ARM仍显式原f84签名候选。

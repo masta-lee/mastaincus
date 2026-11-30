@@ -24,6 +24,21 @@ def stable_ast_dump(node):
 
 
 class ArmArchitectureControls(unittest.TestCase):
+    def test_disposable_backup_isolation_keeps_the_reviewed_executable_sources(self):
+        directory = BASE / 'fixtures/backup-isolation'
+        expected = {
+            'native-ack-netns.py': 'e01d30e91c8ed8e0a3158f786fc5206fe5fe75996eae262478c773e736c5e086',
+            'test-real-posix-lifecycle.py': '8a5650181762670a0c95930f7ae756da999d2c760c865048012e31bd9fdf60d0',
+        }
+        for name, digest in expected.items():
+            self.assertEqual(hashlib.sha256((directory / name).read_bytes()).hexdigest(), digest)
+        source = (BASE / 'test-backup-isolation-ci.sh').read_text()
+        for boundary in ('github-hosted', 'refs/heads/main', '/home/runner/work/_temp',
+                         'git rev-parse HEAD', '-z ${GH_TOKEN:-}', '-z ${GITHUB_TOKEN:-}'):
+            self.assertIn(boundary, source)
+        self.assertIn('test-real-posix-lifecycle.py"', source)
+        self.assertIn('--run "$scope" "$native_sha"', source)
+
     def test_legacy_amd_defaults_keep_original_profile(self):
         self.assertEqual(lab.scope_architecture({}), 'amd64')
         profile = lab.controller_test_profile('amd64', 'amd64-kvm')
