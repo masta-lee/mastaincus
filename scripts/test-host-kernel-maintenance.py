@@ -5430,6 +5430,19 @@ class KernelSourcePrefixTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'SOURCE_CHANGED'):kernel['source_transaction'](flow.fresh())
             self.assertEqual(len(kernel['baseline_calls']),1)
 
+    def test_prepare_reuses_initial_data_only_with_a_plan_hash_and_keeps_full_final_read(self):
+        for action, plan_hash, count in [('prepare', 'a'*64, 1), ('prepare', None, 2),
+                ('prepare', 'invalid', 2), ('rollback', 'a'*64, 2), ('status', 'a'*64, 2)]:
+            with self.subTest(action=action, plan_hash=plan_hash), self.fixture()as flow:
+                self.prepare_source(flow);kernel=self.baseline_namespace(flow);value=flow.fresh()
+                value.update(action=action,expectedPlanHash=plan_hash)
+                self.assertEqual(kernel['source_transaction'](value),flow.baseline)
+                self.assertEqual(len(kernel['baseline_calls']),count)
+                kernel['baseline_calls'].clear();kernel['test_baseline']={'bootloader':'changed'}
+                if count==1:
+                    with self.assertRaisesRegex(ValueError,'SOURCE_CHANGED'):kernel['source_transaction'](value)
+                    self.assertEqual(len(kernel['baseline_calls']),1)
+
     def test_missing_or_incompatible_baseline_evidence_keeps_both_original_reads(self):
         for change in ('missing','old-request','different-boot','expired','reactivation'):
             with self.subTest(change=change),self.fixture()as flow:

@@ -685,7 +685,8 @@ def kernel_prefix_baseline_file(kernel, raw):
     return digest
 
 def kernel_prefix_bind(kernel):
-    # Reuse authenticated data only at the initial read of a new inspect.
+    # Reuse authenticated data at the initial read of a new inspect or a
+    # prepare carrying the required plan hash. All write gates stay original.
     # The original full boot baseline is still read at its final comparison.
     import sys, types
     original = kernel['boot_baseline']
@@ -696,7 +697,9 @@ def kernel_prefix_bind(kernel):
         frame = sys._getframe(1)
         value, before, branch = frame.f_locals.get('value'), frame.f_locals.get('before'), frame.f_locals.get('branch')
         if (frame.f_code is not source.__code__ or frame.f_globals is not kernel or 'baseline' in frame.f_locals
-                or type(value) is not dict or value.get('action') != 'inspect' or type(before) is not dict
+                or type(value) is not dict or (value.get('action') != 'inspect' and
+                    (value.get('action') != 'prepare' or type(value.get('expectedPlanHash')) is not str or
+                     not kernel['HASH'].fullmatch(value['expectedPlanHash']))) or type(before) is not dict
                 or branch not in ('3.22', '3.23', '3.24') or before.get(flavor) is None
                 or running != kernel['version_release'](before[flavor], flavor)):
             return original(flavor, running)

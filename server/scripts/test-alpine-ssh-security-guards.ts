@@ -52,6 +52,20 @@ assert.ok(hostRoute.includes("script.replace('# INJECT_ALPINE_SSH_SECURITY', () 
 // Exercise the same public tsx API and real preflight import as the native
 // entry without requiring Docker. Node's raw register(tsx/esm) is rejected.
 const nativeSource=readFileSync(new URL('../../scripts/test-alpine-ssh-native.mjs',import.meta.url),'utf8')
+const accountChangeStart = nativeSource.indexOf('function accountChanges(')
+const accountChangeEnd = nativeSource.indexOf('const accountSnapshot =', accountChangeStart)
+assert.ok(accountChangeStart >= 0 && accountChangeEnd > accountChangeStart)
+const accountChanges = new Function('assert', nativeSource.slice(accountChangeStart, accountChangeEnd) + '; return accountChanges')(assert)
+const beforeAccounts = { passwd: 'root:x:0:0:root:/root:/bin/sh\n', shadow: 'root:PRIVATE_OLD_HASH:1:0:99999:7:::\n', group: 'root:x:0:\n' }
+const afterAccounts = { ...beforeAccounts, shadow: 'root:PRIVATE_NEW_HASH:2:0:99999:7:::\n', group: beforeAccounts.group + 'sshd:x:22:\n' }
+// Diagnostics identify changed fields without publishing either account row.
+const changes = accountChanges(beforeAccounts, afterAccounts)
+assert.deepEqual(changes, [
+  { file: 'shadow', account: 'root', added: false, removed: false, changedFields: [1, 2] },
+  { file: 'group', account: 'sshd', added: true, removed: false, changedFields: [] }
+])
+assert.ok(!JSON.stringify(changes).includes('PRIVATE'))
+assert.deepEqual(accountChanges(beforeAccounts, beforeAccounts), [])
 const nativeBootstrap=nativeSource.split("assert.equal(process.platform, 'linux'")[0]
 const bootstrap=spawnSync(process.execPath,['--input-type=module','--eval',nativeBootstrap+
   '\nassert.ok(alpineSshPreflightScript.includes("MemAvailable"));assert.equal(readAlpineSshPreflight("INCUDAL_SSH_PREFLIGHT aarch64 262144 0 262144 1024 0 0").status,"verified")'],

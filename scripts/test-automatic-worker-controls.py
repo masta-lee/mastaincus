@@ -56,6 +56,19 @@ class SourceBindingTests(unittest.TestCase):
             with self.subTest(case=i), self.assertRaisesRegex(ValueError, '^E03_AUTOMATIC_SOURCE_UNREVIEWED$'):
                 worker.derive_code(value)
 
+    def test_native_adapter_binds_the_actual_reviewed_worker_before_setup(self):
+        spec = importlib.util.spec_from_file_location('current_worker_binding_adapter',
+            Path(__file__).with_name('test-runtime-automatic-adapter.py'))
+        adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(adapter)
+        raw = Path(__file__).with_name('test-runtime-automatic-worker.py').read_bytes()
+        self.assertEqual(adapter.WORKER_SHA256, worker.hashlib.sha256(raw).hexdigest())
+        self.assertEqual(adapter.worker.BASE_SHA256, worker.BASE_SHA256)
+        self.assertEqual(adapter.worker.BASE_BYTES, worker.BASE_BYTES)
+        for changed in (raw + b'\n', bytes([raw[0] ^ 1]) + raw[1:]):
+            with self.subTest(bytes=len(changed)):
+                self.assertNotEqual(adapter.WORKER_SHA256, worker.hashlib.sha256(changed).hexdigest())
+
 
 class ScopeControls(unittest.TestCase):
     def test_public_codes_require_the_exact_authenticated_product_source(self):

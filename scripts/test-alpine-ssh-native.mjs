@@ -25,6 +25,28 @@ const name = `incudal-alpine-ssh-${randomUUID().slice(0, 8)}`
 const docker = (args, input) => execFileSync('docker', args, { input, encoding: 'utf8', timeout: 120000, maxBuffer: 4 * 1024 * 1024 })
 const password = 'Native-Alpine-Original-Password-Only-2026!'
 let connection, echoStream, sftp, file, pump, pumpError, pumping = true, echoClosed = false, transferClosed = false
+let accountBaseline, nativePhase = 'prepare'
+function accountChanges(before, after) {
+  const result = []
+  for (const file of ['passwd', 'shadow', 'group']) {
+    const rows = text => new Map(text.trim().split('\n').filter(Boolean).map(line => {
+      const fields = line.split(':')
+      assert.match(fields[0], /^[a-z_][a-z0-9_-]{0,31}$/)
+      return [fields[0], fields]
+    }))
+    const oldRows = rows(before[file]), newRows = rows(after[file])
+    for (const account of new Set([...oldRows.keys(), ...newRows.keys()])) {
+      const old = oldRows.get(account), current = newRows.get(account)
+      if (JSON.stringify(old) === JSON.stringify(current)) continue
+      result.push({ file, account, added: !old, removed: !current,
+        changedFields: old && current ? Array.from({ length: Math.max(old.length, current.length) }, (_, index) => index)
+          .filter(index => old[index] !== current[index]) : [] })
+    }
+  }
+  return result
+}
+const accountSnapshot = () => Object.fromEntries(['passwd', 'shadow', 'group']
+  .map(file => [file, docker(['exec', name, 'cat', '/etc/' + file])]))
 const received = []
 const sent = []
 const blocks = []
@@ -107,6 +129,7 @@ fi
       hostVerifier: key => `SHA256:${createHash('sha256').update(key).digest('base64').replace(/=+$/, '')}` === fingerprint })
   })
   connection = await connect(password)
+  accountBaseline = accountSnapshot()
   echoStream = await new Promise((resolve, reject) => connection.exec('cat', (error, stream) => error ? reject(error) : resolve(stream)))
   echoStream.on('data', data => received.push(data))
   echoStream.on('close', () => { echoClosed = true })
@@ -124,6 +147,7 @@ fi
     }
   })().catch(error => { pumpError = error; pumping = false })
   // Run package update asynchronously so real SSH/SFTP traffic continues.
+  nativePhase = 'patch'
   const { execFile } = await import('node:child_process')
   await new Promise((resolve, reject) => execFile('docker', ['exec', name, 'sh', '-c', '. /opt/alpine-ssh-security.sh; alpine_ssh_security_update update'], { timeout: 90000 }, (error, stdout) => {
     if (error) { reject(error); return }
@@ -133,6 +157,7 @@ fi
   assert.equal(fixed, `openssh-server-${fixedRevision}`)
   const newConnection = await connect(password); newConnection.end()
   // Replaced libcrypto with an unchanged sshd executable must trigger reexec.
+  nativePhase = 'library-reload'
   const crypto = docker(['exec', name, 'sh', '-c', 'awk \'$2 ~ /x/ && $6 ~ /libcrypto/ { print $6; exit }\' /proc/$(cat /run/sshd.pid)/maps']).trim()
   assert.match(crypto, /^\/(?:usr\/)?lib\/libcrypto\.so\.[0-9]+$/)
   docker(['exec', name, 'sh', '-c', 'set -e; file="$1"; cp -p "$file" "$file.security-test"; mv "$file.security-test" "$file"', 'sh', crypto])
@@ -159,6 +184,7 @@ fi
   assert.equal(docker(['exec', name, 'sha256sum', '/root/continuous-transfer']).split(' ')[0], expected, 'active SFTP file remains byte-exact')
   const again = docker(['exec', name, 'sh', '-c', '. /opt/alpine-ssh-security.sh; alpine_ssh_security_update update'])
   assert.match(again, /^INCUDAL_ALPINE_SSH_ALREADY_FIXED$/m)
+  nativePhase = 'lock-recovery'
   const locks = docker(['exec','-i',name,'sh','-s'],`set -eu
 . /opt/alpine-ssh-security.sh
 # Real BusyBox timeout watcher may still hold the inherited gate after the
@@ -186,6 +212,7 @@ alpine_ssh_security_update update
   assert.match(locks,/^INCUDAL_ALPINE_SSH_ALREADY_FIXED$/m)
   // A killed reload after package install must recover on the next update,
   // rather than accepting the new package while serving the deleted old binary.
+  nativePhase = 'interrupted-reload'
   const recovery = docker(['exec', '-i', name, 'sh', '-s'], `set -eu
 . /opt/alpine-ssh-security.sh
 apk add --no-cache /opt/old-ssh/openssh-server.apk /opt/old-ssh/openssh-server-common.apk /opt/old-ssh/openssh-keygen.apk
@@ -208,6 +235,14 @@ alpine_ssh_listener_current
   assert.match(recovery, /^INCUDAL_ALPINE_SSH_ALREADY_FIXED$/m)
   const recovered = await connect(password); recovered.end()
   console.log(`PASS native Alpine ${branch} ${docker(['exec', name, 'apk', '--print-arch']).trim()}: signed ${oldRevision}→${fixedRevision} patch; original password/new login; incorrect/long/empty/unknown-user refused; live SSH/SFTP ${blocks.length * 32768} bytes preserved; idempotent check; failed reload recovered with installed patch`)
+} catch (error) {
+  try {
+    if (accountBaseline) console.error('ALPINE_SSH_NATIVE_DIAGNOSTIC ' + JSON.stringify({
+      branch, phase: nativePhase, accountChanges: accountChanges(accountBaseline, accountSnapshot()),
+      rawAccountDataPrinted: false, originalFailurePreserved: true
+    }))
+  } catch {} // Diagnostic failures preserve the original test error.
+  throw error
 } finally {
   pumping = false
   if (pump) await pump.catch(() => {})

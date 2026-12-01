@@ -2,6 +2,14 @@
 
 本文件保留当前可用结论、未完成项及下一步。原完整版本证据已逐字节保存至 [历史台账](docs/archive/handoffs/HANDOFF-through-2a0309c0.md)，不是删除历史或改写旧发行包。
 
+2026-12-01本次接续已核到0c4036f37347ce5dba9bf58283116cffd2efd552：源码CI46642634456终态30／30成功；完整预览46642636163终态15成功／双fresh失败／Release预期跳过，十个原旧worker升级场景全部成功。f413的四失败日志各一次私有保存，两个fresh都在adapter.setup第126行拒绝旧WORKER_SHA256；实际worker已为2c8debd0…而adapter仍绑定ffce15af…。本批仅把该绑定更新至实际完整SHA，并在注册lab增加绑定检查与篡改反控。f413的两个旧升级分别停在legacy-install和old-worker-upgrade，准确根因仍待；最新0c对应场景的成功与旧失败分列，不重跑旧入口。
+
+本次具名内核实机46644967259严格绑定同0c：AMD固定job142633684028成功完成原启动和两类回滚；ARM固定job142633683664失败，完整日志36889B／SHAfb5082545d23900a8cadb687746e3bd5af0f6047ea412e66d69c0e749aa7763f已一次私有保存。ARM完整inspect实际通过，随后prepare的source_transaction完整payload15809ms、两simulate3372／3420ms后，在save_before第1912行由current_request拒绝HARDENING_REQUEST_EXPIRED。本批只让受信paired初次基线数据重用覆盖带合法expectedPlanHash的新prepare；同boot、新nonce、原来源与缓存身份／SHA要求继续，末尾完整基线重读、planHash比较、备份、原APK写入／回滚与55／59／60秒保持。原kernel131066B／04de90ed…完全不改；paired56235B／SHA2e608fd69e51f048e77819fa8803ad28a9c93986c17a086c81218d1d0bae1ff1，新同提交实机仍待，不提前开放自动许可。
+
+另核0c的Alpine SSH工作流46642634603：3.22双架构在原账户文件比较拒绝，passwd／shadow／group内容变化已由脱敏diff确认，但变化主体与根因未确认；原r10／r11三包控制脚本和依赖只读取证未见相应差异，本机TLS下载不当作独立APK验签。本批仅增加一次性容器的阶段／账户名／字段编号诊断，绝不输出账户行或密码hash，也不放宽产品保护。诊断守卫第一次未给纯函数注入assert，ReferenceError；已补显式依赖并通过原完整SSH守卫与秘密不输出控制，原失败保留。
+
+本批Windows注册lab145自然0（5原平台skip）、自动入口29、内核262自然0（100原Linux专用skip）、paired25自然0（1原skip）、注册内核计划／协议、安全修复、SSH及完整更新守卫均自然0；完整更新守卫实际193个Bash配置控制通过，server类型与server构建均自然0。新同来源Linux／签名候选／完整native按实际回执续记。入口logs/security-resume-20261201-r1/。本次截图中的读取命令自然返回、未发现对应活动读取进程；截图前的API／模型延迟尚无定位证据。原3116仍未读取或恢复、原72h失败及两个OCIWorker保护目录保持，不把此次接手或本地绿算三项闭环。
+
 2026-12-01 E04第二次完整规划精修：kernel131066B／04de90ed…完全不改；paired55967B／b7d5449004ffe046a222e55b1e74948b0cc851a35edba551067db69704fb60b3。新受信paired绑定仅在原source_transaction初次baseline赋值之前、普通inspect／新nonce／相同boot身份及未过期完整来源下，读取原来源已认证基线的私有SHA数据；原末尾boot_baseline完整重读／比较及全部planHash定义保留。回滚重激活、prepare、其它调用、旧nonce／失联来源／缺文件回原完整检查，篡改文件原样拒绝。基线独立数据文件沿原MAX_JOURNAL_BYTES32MiB，来源索引仍64KiB、两模块128／64KiB、55／59／60秒及最多两inspect不变；原43 paired函数AST保持，不改原内核执行函数。
 
 本批261内核控制自然0（100原Windows专用skip）、25 paired自然0（1原skip）、maintenance能力8、server-plan、安全加固、类型与server build自然0。额外误跑Windows全gateway40方法13错误、recovery-route11方法1错误均因原POSIX O_DIRECTORY／O_NOFOLLOW及回收夹具不适用于Windows，未修改产品文件检查来让它们通过；首次加固守卫未提供测试DATABASE_URL而拒绝，补原不可连接专用测试URL后通过。本批同提交Linux CI／完整native仍待，不能将便携通过算完整网关或内核实机。冻结logs/e04-baseline-reuse-20261201-r1/SOURCE_FREEZE.json。E03缓存批次f4134946已推两分支，源码CI46639279664／具名预览46639281179在途，旧72h失败及3116未读保持。
@@ -67,10 +75,10 @@ Owner最新要求停止新增修复、详细交接给Gemini。交接入口：[�
 | 唯一维护仓库 | [masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，公开；main 与工作分支分批同步 |
 | 原正式版 | [v1.8.14](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.14)；原 tar、签名、校验及 tag 保持 |
 | 原配套 Agent | [v1.0.16](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.16) |
-| 最近已核源码 CI | d12959f0536695a7d0e0dd8594de22a80847277d 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46539458981) 已30／30成功；原48a三原生开通失败保留。本批b466 Before索引续接待新同提交CI |
-| 最近完整预览 | d12959f0的[预览](https://github.com/masta-lee/mastaincus/actions/runs/46539520432)17项必需成功／Release跳过，双fresh与10旧worker升级全过；自动运行库激活／共享PG控制的原生日志已独立核。本批新产品待新候选 |
+| 最近已核源码 CI | 0c4036f37347ce5dba9bf58283116cffd2efd552的[CI](https://github.com/masta-lee/mastaincus/actions/runs/46642634456)终态30／30成功；本次新适配器与prepare精修待新同提交CI |
+| 最近完整预览 | 0c4036f3的[预览](https://github.com/masta-lee/mastaincus/actions/runs/46642636163)15必需成功／双fresh失败／Release跳过，十个旧worker升级全过；fresh旧worker测试SHA绑定已在本地精修，尚待新同来源实机 |
 | 最近完整成功预览 | f9a9ea0d 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46310675669) 17项必需任务通过，含双首装及原worker升级／回滚；Release预期跳过，最近独立核包仍为f84 |
-| 最近独立核过的测试包 | v1.8.14-test.f84b6a7。各321源码、8个ELF、原签名及反控、权限／全部链接／完整归档通过；AMD64 221419043B／SHA2156da9c…、ARM64 220471293B／SHAae1465ac…。completion SHAdfc9c6dc…，两次证据复核通过，原双包证据保留 |
+| 最近独立核过的测试包 | v1.8.14-test.a0925fd。各321源码、8个ELF、原签名及反控、权限／全部链接／完整归档通过；AMD64 221420701B／SHA382a250e…、ARM64 220472406B／SHAefb37fbe…。completion1bcb2aae…及双报告二次复核成功，原双包证据保留 |
 | 本批产品修复 | E03 Before索引续接b466c6f7…；完整认证缓存只减少下一次原重试的索引网络读取，不改20秒或原安装权限。E04模板8801fb45…／空许可矩阵保持，完整ARM事务及内核冷准备接续继续；未新发行／部署 |
 | 已保存 CI 修复 | 47accbab：原 v1.8.14 两个固定资产下载最多 3 次、每次独立临时目录；原 SHA 保持。真实 Bash 故障控制、同提交 CI／完整预览通过；线上该轮首次下载成功，不冒称发生过真实重试 |
 | 当前安装精修 | 31b10f94已推送main和工作分支。installer 3cc6304b…、guard 221a4506…；完整包认证后续接、原配置／证书保持、真实身份残留写前拒绝及失败传播。Windows完整守卫自然0（877.934秒），同提交Linux双架构各69续接／25文件操作／7升级控制通过且无跳过；未正式发布或生产部署 |
@@ -92,7 +100,7 @@ Owner最新要求停止新增修复、详细交接给Gemini。交接入口：[�
 | --- | --- |
 | S11：低权限数据库与备份恢复 | 独立PG22、两端6个原生客户端及独立NS双架构控制已有通过证据。R25完整签名验证23.145403611秒通过，实际NFT回复的ct op为in而验收器错误要求==，隔离拒绝、3116未读；R26仅有已验证的解析候选，完整原备份恢复／B全保护／升级仍待。最新正常停止盘与累计28次启动按本文顶部记录，旧失败保持 |
 | E03：主控/网关系统补丁 | 原27个Linux/root方法与客户端自主补回已通过；产品9e17814c…保持。Debian13／glibc2.41完整八阶段46307797935实际成功，原backend／PG／配置／财务与自然关机已核。自然timer完整自动路线、ARM完整系统事务及生产生效仍待，不把底层事务成功当自动许可已开放 |
-| E04：宿主补丁及内核 | f9a9ea0d实机46310621412双失败：AMD候选启动通过，回滚前port.bind errno98；ARM副本完整verify通过后首次simulate前耗尽原59秒。新fresh复制只允许rename时ctime变化、原最终全SHA／FD核保持；测试端口SO_REUSEADDR与真实Linux控制待新同来源实机。生产许可保持关闭 |
+| E04：宿主补丁及内核 | 0c实机46644967259中AMD完整启动及两类回滚成功；ARM完整inspect后在prepare保存旧文件时过期。本批只扩展受信初次基线数据重用，原最终重读／planHash／全部权限身份、55／59／60秒保持，新的同提交实机待；生产许可关闭 |
 
 资金链前一批的源码、真实 PG 篡改/回调/余额/购买/续费和加密备份往返证据见[资金报告](docs/financial-audit-2026-11-22.md)。未备份的较新交易不能凭空还原，主机/应用密钥整体失陷的信任边界见[安全事件](docs/security-incident-2026-11-24.md)。
 
