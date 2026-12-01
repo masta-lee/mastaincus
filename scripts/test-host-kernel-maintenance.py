@@ -5935,6 +5935,46 @@ class KernelPayloadDataCacheTests(unittest.TestCase):
             self.assertEqual(len(before),32);self.assertTrue(key.is_symlink())
 
 
+class KernelRestoreBindingTests(unittest.TestCase):
+    def test_foreign_function_namespace_is_not_replaced(self):
+        foreign={};exec('def restore_module_tree(state):return state',foreign)
+        original=foreign['restore_module_tree'];namespace={'restore_module_tree':original,'module_manifest':lambda *a,**k:None}
+        apparmor_module.kernel_restore_bind(namespace)
+        self.assertIs(namespace['restore_module_tree'],original)
+
+
+@unittest.skipUnless(sys.platform=='linux' and getattr(os,'geteuid',lambda:1)()==0,'requires real Linux root original module trees')
+class KernelRestoreShortcutFilesystemTests(KernelModuleRestoreDirectoryFilesystemTests):
+    def fixture(self):
+        result=super().fixture();stack=result[0]
+        stack.enter_context(patch.object(module,'restore_module_tree',module.restore_module_tree))
+        stack.enter_context(patch.object(module,'module_manifest',module.module_manifest))
+        apparmor_module.kernel_manifest_bind(module.__dict__)
+        apparmor_module.kernel_restore_bind(module.__dict__)
+        return result
+
+    def test_complete_full_hash_match_skips_duplicate_file_walk_and_preserves_all_originals(self):
+        stack,root,state,backup,original,manifest,before=self.fixture()
+        with stack:
+            module.restore_module_tree(state)
+            live=KernelModuleBackupDirectoryFilesystemTests.source_stats(self,original)
+            with patch.object(module,'module_destination_directory',side_effect=AssertionError('unexpected repair')):
+                module.restore_module_tree(state)
+            self.assertEqual(KernelModuleBackupDirectoryFilesystemTests.source_stats(self,original),live)
+            self.assert_backup_preserved(backup,manifest,before)
+
+    def test_backup_or_live_content_change_with_restored_mtime_is_never_shortcut(self):
+        for location in ('backup','original'):
+            with self.subTest(location=location):
+                stack,root,state,backup,original,manifest,before=self.fixture()
+                with stack:
+                    module.restore_module_tree(state)
+                    path=(backup if location=='backup'else original)/'kernel/original.ko';info=path.stat()
+                    path.write_bytes(b'x'*info.st_size);os.utime(path,ns=(info.st_atime_ns,info.st_mtime_ns))
+                    with self.assertRaises(ValueError):module.restore_module_tree(state)
+                    self.assertEqual(path.read_bytes(),b'x'*info.st_size)
+
+
 @unittest.skipUnless(Path(__file__).with_name('host-kernel-lab-guest.sh').is_file(),'native readiness checked from repository guest source')
 class KernelNativeHostIdleTests(unittest.TestCase):
     @classmethod

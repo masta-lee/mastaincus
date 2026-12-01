@@ -1287,6 +1287,48 @@ class OriginalBackendReadinessTests(unittest.TestCase):
         self.assertIs(caught.exception,original);self.assertIs(self.module.command,self.original)
 
 
+class OriginalBackendWaitDiagnosticTests(unittest.TestCase):
+    def setUp(self):
+        self.reason='ORIGINAL_BACKEND_START_NOT_READY'
+        self.state={'MainPID':'42','ActiveState':'active','Result':'success'}
+
+    def test_fixed_state_query_count_and_elapsed_are_reported(self):
+        value=lab.backend_wait_state_reason(self.reason,self.state,7,100.0,120.234,False)
+        self.assertEqual(value,self.reason+'_ASACTIVE_PID42_Q7_MS20234_SH0')
+        self.assertLessEqual(len(value),199)
+
+    def test_hostile_states_counts_clocks_and_private_fields_are_not_exported(self):
+        cases=[({**self.state,'password':'PRIVATE_MARKER'},7,100,120,False),
+               ({**self.state,'MainPID':'PRIVATE_MARKER'},7,100,120,False),
+               ({**self.state,'ActiveState':['active']},7,100,120,False),
+               (self.state,True,100,120,False),(self.state,129,100,120,False),
+               (self.state,7,100,float('nan'),False),(self.state,7,100,99,False),
+               (self.state,7,100,161,False),(self.state,7,100,120,'PRIVATE_MARKER')]
+        for args in cases:
+            with self.subTest(args=args):self.assertEqual(lab.backend_wait_state_reason(self.reason,*args),self.reason)
+
+    def test_actual_original_wait_trace_preserves_the_error_and_only_adds_fixed_diagnostics(self):
+        fixture=OriginalBackendReadinessTests('test_original_startup_and_transient_shared_connection_are_observed_without_service_actions')
+        fixture.setUp();fixture.pending=200
+        source={transaction.__file__:{'label':'T'}}
+        with patch.dict(lab.FAILURE_SOURCES,source):
+            try:fixture.invoke()
+            except ValueError as error:
+                self.assertEqual(error.args,(self.reason,));value=lab.failure_reason(error)
+            else:self.fail('original deadline must reject')
+        self.assertIs(fixture.module.command,fixture.original)
+        self.assertRegex(value,'^ORIGINAL_BACKEND_START_NOT_READY_ASACTIVATING_PID0_Q[0-9]+_MS20000_SH0$')
+
+    def test_unregistered_or_unrelated_trace_never_exports_fields(self):
+        fixture=OriginalBackendReadinessTests('test_original_startup_and_transient_shared_connection_are_observed_without_service_actions')
+        fixture.setUp();fixture.pending=200
+        with patch.dict(lab.FAILURE_SOURCES,{},clear=True):
+            try:fixture.invoke()
+            except ValueError as error:self.assertEqual(lab.failure_reason(error),self.reason)
+            else:self.fail('original deadline must reject')
+        self.assertEqual(lab.failure_reason(ValueError(self.reason)),self.reason)
+
+
 class FaultCheckpointTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(transaction,'wait_original_backend_start',return_value={'readOnly':True,'serviceActions':0}))

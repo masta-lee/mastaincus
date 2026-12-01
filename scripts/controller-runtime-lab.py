@@ -185,6 +185,48 @@ def stat_is_regular_source(info, path):
     return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not path.is_symlink() and 0 < info.st_size <= 1024 * 1024
 
 
+def backend_wait_state_reason(reason, state, queries, started, current, shared):
+    if (type(state) is not dict or set(state) != {'MainPID', 'ActiveState', 'Result'}
+            or type(queries) is not int or not 0 <= queries <= 128 or type(shared) is not bool
+            or type(started) not in (int, float) or type(current) not in (int, float)
+            or not math.isfinite(started) or not math.isfinite(current) or not 0 <= started <= current <= 10**12
+            or current - started > 60 or type(state['MainPID']) is not str
+            or re.fullmatch(r'0|[1-9][0-9]{0,9}', state['MainPID']) is None or int(state['MainPID']) >= 2**31
+            or type(state['ActiveState']) is not str or type(state['Result']) is not str
+            or state['ActiveState'] not in ('inactive', 'activating', 'active') or state['Result'] != 'success'):
+        return reason
+    detail = ('_AS' + state['ActiveState'].upper() + '_PID' + state['MainPID'] + '_Q' + str(queries)
+              + '_MS' + str(round((current - started) * 1000)) + '_SH' + str(int(shared)))
+    return reason + detail if len(reason + detail) <= 199 else reason
+
+
+def backend_wait_failure_reason(error, reason):
+    try:
+        if type(error) is not ValueError or error.args != ('ORIGINAL_BACKEND_START_NOT_READY',):
+            return reason
+        trace, frame = error.__traceback__, None
+        for _ in range(64):
+            if trace is None:
+                break
+            current = trace.tb_frame
+            filename = current.f_code.co_filename
+            source = FAILURE_SOURCES.get(filename)
+            function = current.f_globals.get('wait_original_backend_start')
+            if (source is not None and source['label'] == 'T'
+                    and current.f_code.co_name == 'wait_original_backend_start'
+                    and type(function) is types.FunctionType and function.__code__ is current.f_code
+                    and function.__globals__ is current.f_globals and current.f_globals.get('__file__') == filename):
+                frame = current
+            trace = trace.tb_next
+        if trace is not None or frame is None:
+            return reason
+        values = frame.f_locals
+        return backend_wait_state_reason(reason, values.get('state'), values.get('queries'),
+                                         values.get('started'), values.get('last_clock'), values.get('last_shared') is not None)
+    except BaseException:
+        return reason
+
+
 def register_backend_drain_source(module, path):
     """Bind only the function loaded from the already checked product source."""
     global BACKEND_DRAIN_SOURCE
@@ -629,6 +671,8 @@ def failure_reason(error):
     drain_error = reason == 'SYSTEM_SECURITY_BACKEND_DRAIN_UNCONFIRMED'
     if not re.fullmatch(r'[A-Z][A-Z0-9_]{1,100}', reason):
         return type(error).__name__.upper()
+    if reason == 'ORIGINAL_BACKEND_START_NOT_READY':
+        return backend_wait_failure_reason(error, reason)
     archive_error = reason == 'SYSTEM_SECURITY_ARCHIVE_UNREVIEWED'
     query_error = reason == 'SYSTEM_SECURITY_PACKAGE_QUERY_FAILED'
     untrusted_error = reason == 'SYSTEM_SECURITY_UNTRUSTED_PATH'
