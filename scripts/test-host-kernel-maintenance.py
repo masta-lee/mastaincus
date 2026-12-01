@@ -5935,5 +5935,83 @@ class KernelPayloadDataCacheTests(unittest.TestCase):
             self.assertEqual(len(before),32);self.assertTrue(key.is_symlink())
 
 
+class KernelFdManifestFallbackTests(unittest.TestCase):
+    def test_nonlinux_binding_keeps_the_original_call_without_directory_fd_operations(self):
+        namespace=dict(module.__dict__)
+        exec("def module_manifest(path,require_modules=True,flavor=None):\n return (path,require_modules,flavor)\n",namespace)
+        namespace['sys']=types.SimpleNamespace(platform='win32')
+        apparmor_module.kernel_manifest_bind(namespace)
+        marker=object();self.assertEqual(namespace['module_manifest'](marker,False,'linux-lts'),(marker,False,'linux-lts'))
+
+
+@unittest.skipUnless(sys.platform=='linux' and getattr(os,'geteuid',lambda:1)()==0,'requires actual Linux root directory FDs')
+class KernelFdManifestTests(unittest.TestCase):
+    @contextlib.contextmanager
+    def fixture(self):
+        with tempfile.TemporaryDirectory(prefix='kernel-fd-tree-',dir='/var/lib')as name:
+            root=Path(name);root.chmod(0o700);tree=root/'tree';tree.mkdir(mode=0o755)
+            (tree/'kernel').mkdir(mode=0o755)
+            (tree/'kernel/original.ko').write_bytes(b'original module bytes'*67)
+            (tree/'kernel/second.ko').write_bytes(b'second module bytes'*41)
+            (tree/'vmlinuz').symlink_to('/boot/vmlinuz-virt')
+            yield root,tree
+
+    def scan(self,tree,require_modules=True):
+        return apparmor_module.kernel_fd_manifest(module.__dict__,tree,require_modules,'linux-virt')
+
+    def test_same_full_hash_modes_aliases_and_no_descriptor_leak(self):
+        with self.fixture()as(root,tree):
+            before=len(os.listdir('/proc/self/fd'));expected=module.module_manifest(tree,flavor='linux-virt')
+            self.assertEqual(self.scan(tree),expected)
+            self.assertEqual(self.scan(tree),expected)
+            self.assertEqual(len(os.listdir('/proc/self/fd')),before)
+            self.assertEqual(os.readlink(tree/'vmlinuz'),'/boot/vmlinuz-virt')
+
+    def test_content_change_with_restored_mtime_is_rejected(self):
+        with self.fixture()as(root,tree):
+            target=tree/'kernel/original.ko';before=target.stat();read=os.read;changed=[]
+            def mutate(fd,size):
+                data=read(fd,size)
+                if data and not changed and os.fstat(fd).st_ino==before.st_ino:
+                    target.write_bytes(b'x'*before.st_size);os.utime(target,ns=(before.st_atime_ns,before.st_mtime_ns));changed.append(True)
+                return data
+            descriptors=len(os.listdir('/proc/self/fd'))
+            with patch.object(module.os,'read',side_effect=mutate),self.assertRaises(ValueError):self.scan(tree)
+            self.assertTrue(changed);self.assertEqual(len(os.listdir('/proc/self/fd')),descriptors)
+
+    def test_parent_name_replacement_is_rejected_after_held_tree_read(self):
+        with self.fixture()as(root,tree):
+            target=tree/'kernel';inode=target.stat().st_ino;scan=os.scandir;changed=[]
+            def replace(fd):
+                if type(fd)is int and not changed and os.fstat(fd).st_ino==inode:
+                    target.rename(root/'retained-original');target.mkdir(mode=0o755);(target/'evil.ko').write_bytes(b'other bytes');changed.append(True)
+                return scan(fd)
+            descriptors=len(os.listdir('/proc/self/fd'))
+            with patch.object(module.os,'scandir',side_effect=replace),self.assertRaises(ValueError):self.scan(tree)
+            self.assertTrue(changed);self.assertEqual(len(os.listdir('/proc/self/fd')),descriptors)
+
+    def test_links_permissions_foreign_owner_and_original_capacity_limits_are_rejected(self):
+        for damage in ('symlink','hardlink','writable','owner','bytes','entries'):
+            with self.subTest(damage=damage),self.fixture()as(root,tree),ExitStack()as stack:
+                target=tree/'kernel/original.ko'
+                if damage=='symlink':target.unlink();target.symlink_to('/etc/passwd')
+                elif damage=='hardlink':os.link(target,root/'retained-hardlink')
+                elif damage=='writable':target.chmod(0o666)
+                elif damage=='owner':os.chown(target,65534,65534)
+                elif damage=='bytes':stack.enter_context(patch.object(module,'MAX_TREE_BYTES',1))
+                else:stack.enter_context(patch.object(module,'MAX_TREE_FILES',1))
+                with self.assertRaises(ValueError):self.scan(tree)
+
+    def test_large_directory_graph_closes_fds_and_uses_original_reader(self):
+        with self.fixture()as(root,tree):
+            for i in range(260):(tree/('dir-'+str(i))).mkdir(mode=0o755)
+            expected=module.module_manifest(tree,flavor='linux-virt');descriptors=len(os.listdir('/proc/self/fd'))
+            self.assertIsNone(self.scan(tree));self.assertEqual(len(os.listdir('/proc/self/fd')),descriptors)
+            with patch.object(module,'module_manifest',module.module_manifest):
+                apparmor_module.kernel_manifest_bind(module.__dict__)
+                self.assertEqual(module.module_manifest(tree,flavor='linux-virt'),expected)
+            self.assertEqual(len(os.listdir('/proc/self/fd')),descriptors)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -746,9 +746,10 @@ def kernel_prefix_bind(kernel):
     kernel['SOURCE_PLANNER'] = lambda *args: kernel_prefix_sources(kernel, *args)
     kernel['FETCH'] = lambda args, branch, candidate, policy, value: kernel_fetch_args(kernel, args, branch, candidate, policy, value)
     kernel_payload_cache_bind(kernel)
+    kernel_manifest_bind(kernel)
 
 def kernel_payload_cache_bind(kernel):
-    """Cache parsed data only; callers still verify each complete APK signature."""
+    """Cache data after full APK checks."""
     import hmac, marshal, sys, types
     original = kernel['kernel_payload']
     if type(original) is not types.FunctionType or original.__globals__ is not kernel:
@@ -841,6 +842,73 @@ def kernel_prefix_sources(kernel, value, directory, branch, flavor, before, base
     kernel['atomic'](path, payload)
     kernel['current_request'](value)
     kernel['fail']('HARDENING_KERNEL_SOURCE_PREPARED')
+
+def kernel_manifest_bind(kernel):
+    import types
+    original=kernel['module_manifest']
+    if type(original)is not types.FunctionType or original.__globals__ is not kernel:return
+    def manifest(path,require_modules=True,flavor=None):
+        if kernel['sys'].platform!='linux':return original(path,require_modules,flavor)
+        import resource
+        if resource.getrlimit(resource.RLIMIT_NOFILE)[0]<512:return original(path,require_modules,flavor)
+        value=kernel_fd_manifest(kernel,path,require_modules,flavor)
+        return original(path,require_modules,flavor)if value is None else value
+    kernel['module_manifest']=manifest
+
+def kernel_fd_manifest(kernel,path,require_modules=True,flavor=None):
+    """Bound read-only tree."""
+    from contextlib import ExitStack
+    api=kernel['os'];kind=kernel['stat'];path=kernel['Path'](path)
+    def facts(row):return(row.st_dev,row.st_ino,row.st_mode,row.st_uid,row.st_gid,row.st_nlink,row.st_size,row.st_mtime_ns,row.st_ctime_ns)
+    def refuse():kernel['fail']('HARDENING_KERNEL_SOURCE_CHANGED')
+    def untrusted():kernel['fail']('HARDENING_KERNEL_UNTRUSTED_PATH')
+    def directory(row):
+        if not kind.S_ISDIR(row.st_mode)or row.st_uid!=0 or row.st_mode&0o022:untrusted()
+    before=kernel['protected'](path,directory=True);result={};total=0
+    with ExitStack()as holds:
+        root=api.open(path,api.O_RDONLY|api.O_DIRECTORY|api.O_NOFOLLOW);holds.callback(api.close,root)
+        if facts(api.fstat(root))!=facts(before):refuse()
+        dirs=[(None,str(path),root,before)];pending=[('',root)]
+        while pending:
+            prefix,parent=pending.pop();children=[]
+            with api.scandir(parent)as entries:
+                for entry in entries:
+                    children.append(entry.name)
+                    if len(result)+len(children)>kernel['MAX_TREE_FILES']:kernel['fail']('HARDENING_KERNEL_DISK_LOW')
+            for leaf in sorted(children):
+                name=prefix+'/'+leaf if prefix else leaf;info=api.stat(leaf,dir_fd=parent,follow_symlinks=False)
+                if kind.S_ISDIR(info.st_mode):
+                    if len(dirs)==256:return None
+                    directory(info);fd=api.open(leaf,api.O_RDONLY|api.O_DIRECTORY|api.O_NOFOLLOW,dir_fd=parent);holds.callback(api.close,fd)
+                    if facts(api.fstat(fd))!=facts(info):refuse()
+                    dirs.append((parent,leaf,fd,info));pending.append((name,fd));result[name]={'directory':True,'mode':kind.S_IMODE(info.st_mode)};continue
+                if kind.S_ISLNK(info.st_mode):
+                    if prefix or leaf!='vmlinuz':untrusted()
+                    proof=kernel['module_alias_proof'](path/leaf,flavor)
+                else:
+                    if not kind.S_ISREG(info.st_mode)or info.st_uid!=0 or info.st_mode&0o022 or info.st_nlink!=1 or info.st_size>64*1024*1024:untrusted()
+                    fd=api.open(leaf,api.O_RDONLY|api.O_NOFOLLOW,dir_fd=parent)
+                    try:
+                        if facts(api.fstat(fd))!=facts(info):refuse()
+                        digest=hashlib.sha256();count=0
+                        while True:
+                            block=api.read(fd,1024*1024)
+                            if not block:break
+                            count+=len(block)
+                            if count>info.st_size:refuse()
+                            digest.update(block)
+                        if count!=info.st_size or facts(api.fstat(fd))!=facts(info)or facts(api.stat(leaf,dir_fd=parent,follow_symlinks=False))!=facts(info):refuse()
+                        proof={'sha256':digest.hexdigest(),'size':info.st_size,'mode':kind.S_IMODE(info.st_mode),'uid':info.st_uid,'gid':info.st_gid}
+                    finally:api.close(fd)
+                result[name]=proof;total+=proof['size']
+                if total>kernel['MAX_TREE_BYTES']or len(result)>kernel['MAX_TREE_FILES']:kernel['fail']('HARDENING_KERNEL_DISK_LOW')
+        for parent,leaf,fd,info in dirs:
+            named=path.lstat()if parent is None else api.stat(leaf,dir_fd=parent,follow_symlinks=False)
+            directory(named)
+            if facts(named)!=facts(info)or facts(api.fstat(fd))!=facts(info):refuse()
+        if facts(kernel['protected'](path,directory=True))!=facts(before):refuse()
+    if require_modules and(not result or not any(name.endswith(('.ko','.ko.gz','.ko.xz','.ko.zst'))for name in result)):kernel['fail']('HARDENING_KERNEL_MODULES_UNKNOWN')
+    return result
 
 def main():
     data=sys.stdin.buffer.read(8193)
