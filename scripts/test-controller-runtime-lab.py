@@ -769,6 +769,112 @@ class BackendDrainDiagnosticTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
 
 
+class SnapshotTimingDiagnosticTests(unittest.TestCase):
+    def setUp(self):
+        import lzma
+        self.raw = lzma.compress(b'Package: other\nVersion: 1\nArchitecture: arm64\n\n')
+        self.functions = {name: getattr(inventory, name) for name in
+            ('snapshot_read', 'snapshot_release_fields', 'snapshot_package_record')}
+        old_sources = dict(lab.FAILURE_SOURCES)
+        old_budget, old_timings = lab.SNAPSHOT_BUDGET_SOURCE, lab.SNAPSHOT_STAGE_TIMINGS
+        def restore():
+            for name, function in self.functions.items():
+                setattr(inventory, name, function)
+            lab.FAILURE_SOURCES.clear(); lab.FAILURE_SOURCES.update(old_sources)
+            lab.SNAPSHOT_BUDGET_SOURCE, lab.SNAPSHOT_STAGE_TIMINGS = old_budget, old_timings
+        self.addCleanup(restore)
+        self.product = Path(__file__).with_name('system-security-inventory.py')
+        self.assertTrue(lab.register_failure_source(self.product, 'P'))
+        self.assertTrue(lab.register_snapshot_budget_source(inventory, self.product))
+
+    def test_real_parser_result_and_original_function_binding_are_preserved(self):
+        self.assertTrue(lab.capture_snapshot_timings(inventory))
+        self.assertIsNone(inventory.snapshot_package_record(self.raw, {}, 'libc6', '1', 'arm64'))
+        source, rows = lab.SNAPSHOT_STAGE_TIMINGS
+        self.assertIs(source, lab.SNAPSHOT_BUDGET_SOURCE)
+        self.assertEqual(len(rows), 1); self.assertEqual(rows[0]['stage'], 'parser')
+        self.assertEqual(set(rows[0]), {'stage', 'wallMs', 'cpuMs'})
+        self.assertRegex(lab.snapshot_timing_reason('SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE'),
+                         r'_NWMS0_GWMS0_PWMS[0-9]+_PCMS[0-9]+$')
+
+    def test_original_request_refusal_occurs_before_any_network_access(self):
+        import urllib.request
+        self.assertTrue(lab.capture_snapshot_timings(inventory))
+        budget = {'requests': 12, 'started': lab.time.monotonic()}
+        with patch.object(urllib.request, 'build_opener') as opener:
+            with self.assertRaisesRegex(ValueError, '^SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE$'):
+                inventory.snapshot_read('/mr/fixed-test', 1, budget)
+        opener.assert_not_called(); self.assertEqual(budget['requests'], 12)
+        self.assertEqual(lab.SNAPSHOT_STAGE_TIMINGS[1][0]['stage'], 'network')
+
+    def test_failed_optional_cpu_clock_cannot_replace_the_real_result_or_refusal(self):
+        self.assertTrue(lab.capture_snapshot_timings(inventory))
+        with patch.object(lab.time, 'process_time', side_effect=OSError('PRIVATE_CLOCK_ERROR')):
+            self.assertIsNone(inventory.snapshot_package_record(self.raw, {}, 'libc6', '1', 'arm64'))
+            with self.assertRaisesRegex(ValueError, '^SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE$'):
+                inventory.snapshot_read('/mr/fixed-test', 1, {'requests': 12, 'started': 0})
+        self.assertEqual(lab.SNAPSHOT_STAGE_TIMINGS[1], [])
+
+    def test_nonfinite_or_backwards_observation_never_creates_public_numbers(self):
+        self.assertTrue(lab.capture_snapshot_timings(inventory))
+        for values in ([float('nan'), float('nan')], [10, 9]):
+            with patch.object(lab.time, 'monotonic', side_effect=values):
+                self.assertIsNone(inventory.snapshot_package_record(self.raw, {}, 'libc6', '1', 'arm64'))
+        self.assertEqual(lab.SNAPSHOT_STAGE_TIMINGS[1], [])
+
+    def test_unregistered_or_foreign_function_cannot_enable_partial_observation(self):
+        with patch.object(lab, 'SNAPSHOT_BUDGET_SOURCE', None):
+            self.assertFalse(lab.capture_snapshot_timings(inventory))
+        with patch.object(inventory, 'snapshot_package_record', lambda *_: None):
+            self.assertFalse(lab.capture_snapshot_timings(inventory))
+        self.assertIs(inventory.snapshot_read, self.functions['snapshot_read'])
+        self.assertIs(inventory.snapshot_release_fields, self.functions['snapshot_release_fields'])
+
+    def test_observation_count_is_bounded_and_never_retries_a_product_call(self):
+        self.assertTrue(lab.capture_snapshot_timings(inventory))
+        for _ in range(100):
+            self.assertIsNone(inventory.snapshot_package_record(self.raw, {}, 'libc6', '1', 'arm64'))
+        self.assertEqual(len(lab.SNAPSHOT_STAGE_TIMINGS[1]), 96)
+
+    def test_unknown_fields_values_or_stale_binding_cannot_export_data(self):
+        reason = 'SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE'
+        source = lab.SNAPSHOT_BUDGET_SOURCE
+        for row in ({'stage': 'PRIVATE_TOKEN', 'wallMs': 1, 'cpuMs': 1},
+                    {'stage': 'parser', 'wallMs': True, 'cpuMs': 1},
+                    {'stage': 'parser', 'wallMs': -1, 'cpuMs': 1},
+                    {'stage': 'parser', 'wallMs': 1, 'cpuMs': 1, 'private': 'PRIVATE_TOKEN'}):
+            lab.SNAPSHOT_STAGE_TIMINGS = source, [row]
+            self.assertEqual(lab.snapshot_timing_reason(reason), reason)
+        lab.SNAPSHOT_STAGE_TIMINGS = None, [{'stage': 'parser', 'wallMs': 1, 'cpuMs': 1}]
+        self.assertEqual(lab.snapshot_timing_reason(reason), reason)
+
+
+class BackendExitDiagnosticTests(unittest.TestCase):
+    def test_native_loader_database_and_unknown_causes_publish_only_fixed_labels(self):
+        state = {'ExecMainCode': '1', 'ExecMainStatus': '1', 'PRIVATE': 'PRIVATE_TOKEN'}
+        for messages, cause in ((['error while loading shared libraries: PRIVATE_TOKEN'], 'NATIVE_LOADER'),
+                                (["version GLIBC_2.41 not found: PRIVATE_TOKEN"], 'NATIVE_VERSION'),
+                                (['P1001 PRIVATE_TOKEN'], 'DATABASE_CONNECT'),
+                                (['PRIVATE_TOKEN'], 'UNKNOWN')):
+            self.assertEqual(lab.backend_exit_diagnostic(state, messages),
+                             {'code': 1, 'status': 1, 'cause': cause})
+
+    def test_malformed_unbounded_or_custom_values_are_rejected_without_export(self):
+        class ForeignString(str): pass
+        state = {'ExecMainCode': '1', 'ExecMainStatus': '1'}
+        for values in ({**state, 'ExecMainCode': '256'}, {**state, 'ExecMainStatus': '-1'},
+                       {**state, 'ExecMainCode': ForeignString('1')}):
+            self.assertIsNone(lab.backend_exit_diagnostic(values, []))
+        for messages in (['x'] * 33, ['x' * 8193], [ForeignString('P1001')], [None]):
+            self.assertIsNone(lab.backend_exit_diagnostic(state, messages))
+
+    def test_unraised_foreign_exception_or_missing_guest_never_queries_services(self):
+        with patch.object(inventory, 'command') as command:
+            self.assertIsNone(lab.capture_backend_exit(ValueError('SYSTEM_SECURITY_BACKEND_DRAIN_UNCONFIRMED')))
+            self.assertIsNone(lab.capture_backend_exit(ValueError('PRIVATE_TOKEN')))
+        command.assert_not_called()
+
+
 class SnapshotBudgetDiagnosticTests(unittest.TestCase):
     CODE = 'SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE'
 
@@ -894,9 +1000,18 @@ class SnapshotBudgetDiagnosticTests(unittest.TestCase):
 
     def test_existing_native_diagnostic_hook_registers_budget_without_new_commands(self):
         command, popen = Mock(), Mock()
-        with patch.object(inventory, 'command', command), patch.object(inventory.subprocess, 'Popen', popen):
+        functions = {name: getattr(inventory, name) for name in
+                     ('snapshot_read', 'snapshot_release_fields', 'snapshot_package_record')}
+        with ExitStack() as stack:
+            for name, function in functions.items():
+                stack.enter_context(patch.object(inventory, name, function))
+            stack.enter_context(patch.object(lab, 'SNAPSHOT_STAGE_TIMINGS', None))
+            stack.enter_context(patch.object(inventory, 'command', command))
+            stack.enter_context(patch.object(inventory.subprocess, 'Popen', popen))
             lab.capture_native_query_diagnostics(inventory, Path('/private/not-written'))
-            self.assertIs(lab.SNAPSHOT_BUDGET_SOURCE[0], inventory.snapshot_read.__code__)
+            self.assertIs(lab.SNAPSHOT_BUDGET_SOURCE[0], functions['snapshot_read'].__code__)
+            self.assertIs(lab.SNAPSHOT_STAGE_TIMINGS[0], lab.SNAPSHOT_BUDGET_SOURCE)
+            self.assertIsNot(inventory.snapshot_read, functions['snapshot_read'])
             command.assert_not_called()
             popen.assert_not_called()
         with patch.object(lab, 'register_snapshot_budget_source', side_effect=OSError('PRIVATE_REGISTRATION')):

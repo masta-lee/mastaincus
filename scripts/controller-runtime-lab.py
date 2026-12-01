@@ -30,6 +30,7 @@ PHASES = ('install', 'candidate', 'installed', 'reboot', 'database', 'client', '
 FAILURE_SOURCES = {}
 BACKEND_DRAIN_SOURCE = None
 SNAPSHOT_BUDGET_SOURCE = None
+SNAPSHOT_STAGE_TIMINGS = None
 
 
 IMAGE_PROFILES = {
@@ -326,6 +327,129 @@ def snapshot_budget_failure_reason(error, reason):
         return reason
 
 
+def capture_snapshot_timings(module):
+    """Observe the unchanged authenticated functions; never extend their budget."""
+    global SNAPSHOT_STAGE_TIMINGS
+    SNAPSHOT_STAGE_TIMINGS = None
+    source = SNAPSHOT_BUDGET_SOURCE
+    if (type(source) is not tuple or len(source) != 5 or type(module) is not types.ModuleType
+            or source[3] is not module.__dict__):
+        return False
+    functions = {}
+    for name, label in (('snapshot_read', 'network'), ('snapshot_release_fields', 'signature'),
+                        ('snapshot_package_record', 'parser')):
+        function = module.__dict__.get(name)
+        if (type(function) is not types.FunctionType or function.__globals__ is not source[3]
+                or function.__code__.co_filename != source[2] or function.__code__.co_name != name):
+            return False
+        functions[name] = function, label
+    records = []
+    def observed(function, label):
+        def call(*args, **kwargs):
+            try:
+                wall, cpu = time.monotonic(), time.process_time()
+            except BaseException:
+                wall, cpu = None, None
+            try:
+                return function(*args, **kwargs)
+            finally:
+                try:
+                    elapsed = time.monotonic() - wall, time.process_time() - cpu
+                    if len(records) < 96 and all(type(value) in (int, float) and math.isfinite(value)
+                                               and 0 <= value <= 3600 for value in elapsed):
+                        records.append({'stage': label, 'wallMs': int(elapsed[0] * 1000),
+                                        'cpuMs': int(elapsed[1] * 1000)})
+                except BaseException:
+                    pass
+        return call
+    for name, (function, label) in functions.items():
+        module.__dict__[name] = observed(function, label)
+    SNAPSHOT_STAGE_TIMINGS = source, records
+    return True
+
+
+def snapshot_timing_reason(reason):
+    try:
+        source, records = SNAPSHOT_STAGE_TIMINGS
+        if source is not SNAPSHOT_BUDGET_SOURCE or type(records) is not list or not 1 <= len(records) <= 96:
+            return reason
+        total = {stage: [0, 0] for stage in ('network', 'signature', 'parser')}
+        for row in records:
+            if (type(row) is not dict or set(row) != {'stage', 'wallMs', 'cpuMs'}
+                    or type(row['stage']) is not str or row['stage'] not in total
+                    or any(type(row[key]) is not int or not 0 <= row[key] <= 3600000 for key in ('wallMs', 'cpuMs'))):
+                return reason
+            for index, key in enumerate(('wallMs', 'cpuMs')):
+                total[row['stage']][index] += row[key]
+        suffix = '_NWMS' + str(total['network'][0]) + '_GWMS' + str(total['signature'][0])
+        suffix += '_PWMS' + str(total['parser'][0]) + '_PCMS' + str(total['parser'][1])
+        return reason + suffix if len(reason) + len(suffix) <= 199 else reason
+    except BaseException:
+        return reason
+
+
+def backend_exit_diagnostic(state, messages):
+    """Publish fixed numeric exit status and a finite cause label, never messages."""
+    if type(state) is not dict or type(messages) is not list or len(messages) > 32:
+        return None
+    values = []
+    for key in ('ExecMainCode', 'ExecMainStatus'):
+        value = state.get(key)
+        if type(value) is not str or not re.fullmatch('[0-9]{1,3}', value) or int(value) > 255:
+            return None
+        values.append(int(value))
+    cause = 'UNKNOWN'
+    for message in messages:
+        if type(message) is not str or len(message) > 8192:
+            return None
+        if 'error while loading shared libraries' in message or 'symbol lookup error' in message:
+            cause = 'NATIVE_LOADER'; break
+        if re.search(r'GLIBC_[0-9.]+.*not found', message):
+            cause = 'NATIVE_VERSION'; break
+        if 'P1001' in message or 'ECONNREFUSED' in message:
+            cause = 'DATABASE_CONNECT'
+    return {'code': values[0], 'status': values[1], 'cause': cause}
+
+
+def capture_backend_exit(error):
+    try:
+        if (os.name != 'posix' or os.geteuid() != 0 or type(error) is not ValueError
+                or error.args != ('SYSTEM_SECURITY_BACKEND_DRAIN_UNCONFIRMED',)):
+            return None
+        source = BACKEND_DRAIN_SOURCE
+        trace = error.__traceback__
+        for _ in range(64):
+            if trace is None or trace.tb_next is None:
+                break
+            trace = trace.tb_next
+        if (source is None or trace is None or trace.tb_next is not None
+                or trace.tb_frame.f_code is not source[0] or trace.tb_frame.f_globals is not source[2]):
+            return None
+        info = GUEST.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077 or GUEST.is_symlink():
+            return None
+        command = source[2]['command']
+        raw = command(['systemctl', 'show', 'incudal-backend.service',
+                       '--property=ExecMainCode,ExecMainStatus,InvocationID'], 8)
+        state = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
+        invocation = state.get('InvocationID')
+        if type(invocation) is not str or not re.fullmatch('[a-f0-9]{32}', invocation):
+            return None
+        journal = command(['journalctl', '-b', '-u', 'incudal-backend.service',
+                           '_SYSTEMD_INVOCATION_ID=' + invocation, '--no-pager', '--output=json', '-n', '32'], 8)
+        if len(journal.encode('utf-8')) > 65536:
+            return None
+        messages = [json.loads(line).get('MESSAGE') for line in journal.splitlines()]
+        result = backend_exit_diagnostic(state, messages)
+        if result is not None:
+            target = GUEST / ('backend-exit-' + str(os.getpid()) + '.private.json')
+            save(target, {'state': state, 'journal': journal, 'diagnostic': result})
+            target.chmod(0o600)
+        return result
+    except BaseException:
+        return None
+
+
 def keyerror_context(error):
     register_failure_source(Path(__file__), 'E')
     locations, trace = [], error.__traceback__
@@ -400,7 +524,13 @@ def report_guest_failure(scope, phase, error):
     except BaseException:
         pass
     try:
-        guest_event(scope, phase, 'fail', failure_reason(error))
+        reason = failure_reason(error)
+        detail = capture_backend_exit(error)
+        if detail is not None:
+            suffix = '_EC' + str(detail['code']) + '_ES' + str(detail['status']) + '_JC_' + detail['cause']
+            if len(reason) + len(suffix) <= 199:
+                reason += suffix
+        guest_event(scope, phase, 'fail', reason)
     except BaseException:
         pass
 
@@ -409,7 +539,8 @@ def capture_native_query_diagnostics(module, directory):
     global SNAPSHOT_BUDGET_SOURCE
     SNAPSHOT_BUDGET_SOURCE = None
     try:
-        register_snapshot_budget_source(module, getattr(module, '__file__', None))
+        if register_snapshot_budget_source(module, getattr(module, '__file__', None)):
+            capture_snapshot_timings(module)
     except BaseException:
         pass
     original_command, original_popen = module.command, module.subprocess.Popen
@@ -529,7 +660,8 @@ def failure_reason(error):
     if drain_error:
         return backend_drain_failure_reason(original_error, reason)
     if reason.startswith('SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE_L'):
-        return snapshot_budget_failure_reason(original_error, reason)
+        budget_reason = snapshot_budget_failure_reason(original_error, reason)
+        return snapshot_timing_reason(budget_reason) if budget_reason != reason else reason
     frame = rejected.tb_frame.f_locals
     if not archive_error and not query_error and not untrusted_error:
         return reason
