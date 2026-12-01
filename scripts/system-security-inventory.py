@@ -467,7 +467,7 @@ def snapshot_redirect_target(original,target,count,signed_index_sha256=None):
     # index, never to the release, package or discovery metadata requests.
     if (not isinstance(signed_index_sha256, str) or not re.fullmatch('[a-f0-9]{64}', signed_index_sha256)
             or target_name != signed_index_sha256 or not re.fullmatch(
-                r'https://snapshot\.debian\.org/archive/(?:debian/\d{8}T\d{6}Z/dists/trixie|'
+                r'https://snapshot\.debian\.org/archive/(?:debian/\d{8}T\d{6}Z/dists/trixie(?:-proposed-updates)?|'
                 r'debian-security/\d{8}T\d{6}Z/dists/trixie-security)/main/binary-(?:amd64|arm64)/Packages\.xz',
                 original)):
         raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
@@ -569,9 +569,11 @@ def snapshot_keyring_bytes(legacy):
     except (OSError, ValueError) as error:
         raise ValueError('SYSTEM_SECURITY_UNTRUSTED_PATH') from error
 
-def snapshot_release_fields(raw,archive,snapshot_time,directory):
+def snapshot_release_fields(raw,archive,snapshot_time,directory,historical_suite=None):
     import email.utils
     if archive not in DEBIAN_SNAPSHOT_KEYS or not raw.startswith(b'-----BEGIN PGP SIGNED MESSAGE-----\n')or len(raw)>2*1024*1024:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+    default_suite='trixie-security'if archive=='debian-security'else'trixie'
+    if historical_suite not in (None,default_suite)and not(archive=='debian'and historical_suite=='trixie-proposed-updates'):raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
     # gpgv consumes the very bytes read through the checked regular file
     # descriptor, even if a package replaces the installed keyring later.
     keyring=directory/'debian-archive-keyring.gpg'
@@ -599,9 +601,10 @@ def snapshot_release_fields(raw,archive,snapshot_time,directory):
             key,value=line.split(':',1)
             if key in fields:raise ValueError()
             fields[key]=value.strip();section=key
-        suite='trixie-security'if archive=='debian-security'else'trixie'
+        suite=historical_suite or default_suite
         date=email.utils.parsedate_to_datetime(fields['Date']).timestamp();selected=calendar.timegm(time.strptime(snapshot_time,'%Y%m%dT%H%M%SZ'))
-        if fields.get('Origin')!='Debian'or fields.get('Codename')!=suite or fields.get('Suite')not in (['stable-security','oldstable-security','testing-security']if archive=='debian-security'else['stable','oldstable','testing'])or date>selected or date>time.time()or 'main'not in fields.get('Components','').split():raise ValueError()
+        labels=['proposed-updates','oldstable-proposed-updates']if suite=='trixie-proposed-updates'else(['stable-security','oldstable-security','testing-security']if archive=='debian-security'else['stable','oldstable','testing'])
+        if fields.get('Origin')!='Debian'or fields.get('Codename')!=suite or fields.get('Suite')not in labels or date>selected or date>time.time()or 'main'not in fields.get('Components','').split():raise ValueError()
         until=email.utils.parsedate_to_datetime(fields['Valid-Until']).timestamp()if fields.get('Valid-Until')else None
         if until is not None and until<date:raise ValueError()
     except (ValueError,KeyError,UnicodeDecodeError,IndexError):raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
@@ -673,12 +676,15 @@ def complete_runtime_fixed_evidence(path,data):
     finally:os.close(fd)
     sync_runtime_evidence_directory(path.parent)
 
-def authenticated_before_index(root,archive,snapshot_time,architecture,directory,budget):
+def authenticated_before_index(root,archive,snapshot_time,architecture,directory,budget,historical_suite=None):
     # A failed Before lookup may already have authenticated the complete
     # release/index. Keep that source evidence for the next original retry;
     # it is never an Expected archive or permission to install anything.
     if archive not in DEBIAN_SNAPSHOT_KEYS or not isinstance(snapshot_time,str)or not re.fullmatch(r'\d{8}T\d{6}Z',snapshot_time)or architecture not in ['amd64','arm64','all']:
         raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+    default_suite='trixie-security'if archive=='debian-security'else'trixie'
+    if historical_suite not in (None,default_suite)and not(archive=='debian'and historical_suite=='trixie-proposed-updates'):raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+    suite=historical_suite or default_suite
     def remaining():
         elapsed=time.monotonic()-budget['started']
         if budget['requests']>=12 or not 0<=elapsed<20:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE')
@@ -690,14 +696,13 @@ def authenticated_before_index(root,archive,snapshot_time,architecture,directory
     remaining();private_directory(root)
     parent=root/'indexes';parent.mkdir(mode=0o700,exist_ok=True);private_directory(parent)
     index_architecture='amd64'if architecture=='all'else architecture
-    key=hashlib.sha256((archive+'\n'+snapshot_time+'\n'+index_architecture).encode()).hexdigest()
+    key=hashlib.sha256((archive+'\n'+snapshot_time+'\n'+index_architecture+(''if suite==default_suite else'\n'+suite)).encode()).hexdigest()
     cache=parent/key
     if runtime_path_present(cache):
         private_directory(cache)
         if {path.name for path in cache.iterdir()}-{'InRelease','Packages.xz','proof.json'}:
             raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
     cached=runtime_path_present(cache/'proof.json')
-    suite='trixie-security'if archive=='debian-security'else'trixie'
     base='/archive/'+archive+'/'+snapshot_time+'/dists/'+suite+'/'
     if cached:
         inrelease=runtime_payload_regular(cache/'InRelease',2*1024*1024,private=True,content=True)['content']
@@ -705,7 +710,7 @@ def authenticated_before_index(root,archive,snapshot_time,architecture,directory
         inrelease=snapshot_read(base+'InRelease',2*1024*1024,budget)
     # Recheck the original keyring, pinned signing fingerprints and historical
     # release on every use; the cache's JSON is not a signature authority.
-    signed=snapshot_release_fields(inrelease,archive,snapshot_time,directory)
+    signed=snapshot_release_fields(inrelease,archive,snapshot_time,directory,**({}if suite==default_suite else{'historical_suite':suite}))
     index_record=signed['sha256'].get('main/binary-'+index_architecture+'/Packages.xz')
     if not isinstance(index_record,dict)or not 0<index_record['size']<=64*1024*1024:
         raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
@@ -718,6 +723,7 @@ def authenticated_before_index(root,archive,snapshot_time,architecture,directory
     proof={'version':1,'archive':archive,'snapshotTime':snapshot_time,'architecture':index_architecture,
            'releaseSha256':hashlib.sha256(inrelease).hexdigest(),'indexSha256':index_record['sha256'],
            'indexSize':index_record['size'],'fingerprints':signed['fingerprints']}
+    if suite!=default_suite:proof['suite']=suite
     remaining()
     if cached:
         def pairs(items):
@@ -827,6 +833,16 @@ def authenticated_before_lookup(root,archive,snapshot_time,index,name,version,ar
     write_runtime_evidence_file(path,raw);sync_runtime_evidence_directory(directory)
     return match
 
+def before_snapshot_candidates(locations,installed_at,now,version):
+    # Stable updates can enter proposed-updates before their first stable
+    # point release. These are Before bytes only, never Expected authority.
+    fallback=[(archive,stamp,'trixie-security'if archive=='debian-security'else'trixie')for archive,stamp in before_snapshot_times(locations,installed_at,now)]
+    if '+deb13u'not in version:return fallback
+    proposed=before_snapshot_times([row for row in locations if isinstance(row,dict)and row.get('archive_name')=='debian'],None,now)
+    if not proposed:return fallback
+    archive,stamp=proposed[-1]
+    return [(archive,stamp,'trixie-proposed-updates'),*fallback][:2]
+
 def authenticated_before_snapshot(name,version,architecture,original=None):
     import urllib.parse
     if not re.fullmatch(r'[a-z0-9+.-]+',name)or not re.fullmatch(r'[0-9A-Za-z.+:~_\-]{1,200}',version)or architecture not in ['amd64','arm64','all']:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
@@ -847,7 +863,7 @@ def authenticated_before_snapshot(name,version,architecture,original=None):
             proof=json.loads(runtime_payload_regular(cache/'proof.json',65536,private=True,content=True)['content']);source=proof.get('source',{})
             if source.get('role')!='before'or source.get('kind')!='debian-snapshot'or source.get('cacheKey')!=cache_key or source.get('archive')not in DEBIAN_SNAPSHOT_KEYS or not re.fullmatch(r'\d{8}T\d{6}Z',source.get('snapshotTime','')):raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
             inrelease=runtime_payload_regular(cache/'InRelease',2*1024*1024,private=True,content=True)['content'];index=runtime_payload_regular(cache/'Packages.xz',64*1024*1024,private=True,content=True)['content'];archive_raw=runtime_payload_regular(cache/'archive.deb',256*1024*1024,private=True,content=True)['content']
-            candidates=[(source['archive'],source['snapshotTime'])]
+            candidates=[(source['archive'],source['snapshotTime'],source.get('suite','trixie-security'if source['archive']=='debian-security'else'trixie'))]
             cached_source=source
         else:
             metadata=json.loads(snapshot_read('/mr/binary/'+name+'/'+urllib.parse.quote(version,safe='')+'/binfiles',1024*1024,budget))
@@ -856,13 +872,16 @@ def authenticated_before_snapshot(name,version,architecture,original=None):
             if len(hashes)!=1 or not re.fullmatch(r'[a-f0-9]{40}',next(iter(hashes))or ''):raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
             identifier=next(iter(hashes));locations=json.loads(snapshot_read('/mr/file/'+identifier+'/info',1024*1024,budget))
             if locations.get('hash')!=identifier or not isinstance(locations.get('result'),list)or len(locations['result'])>64:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
-            candidates=before_snapshot_times(locations['result'],installed_file_list_time(name,architecture),time.time())
+            candidates=before_snapshot_candidates(locations['result'],installed_file_list_time(name,architecture),time.time(),version)if original is None else[(a,s,'trixie-security'if a=='debian-security'else'trixie')for a,s in before_snapshot_times(locations['result'],installed_file_list_time(name,architecture),time.time())]
             if not candidates:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE')
-        for archive,snapshot_time in candidates:
-            base='/archive/'+archive+'/'+snapshot_time+'/';suite='trixie-security'if archive=='debian-security'else'trixie'
+        for archive,snapshot_time,suite in candidates:
+            default_suite='trixie-security'if archive=='debian-security'else'trixie'
+            if not isinstance(suite,str)or suite not in (default_suite,'trixie-proposed-updates'if archive=='debian'else default_suite):raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+            options={}if suite==default_suite else{'historical_suite':suite}
+            base='/archive/'+archive+'/'+snapshot_time+'/'
             if not (cache/'proof.json').exists():
-                inrelease,signed,index=authenticated_before_index(root,archive,snapshot_time,architecture,verify_directory,budget)
-            else:signed=snapshot_release_fields(inrelease,archive,snapshot_time,verify_directory)
+                inrelease,signed,index=authenticated_before_index(root,archive,snapshot_time,architecture,verify_directory,budget,**options)
+            else:signed=snapshot_release_fields(inrelease,archive,snapshot_time,verify_directory,**options)
             index_path='main/binary-'+('amd64'if architecture=='all'else architecture)+'/Packages.xz';index_record=signed['sha256'].get(index_path)
             if not isinstance(index_record,dict)or not 0<index_record['size']<=64*1024*1024:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
             if len(index)!=index_record['size']or hashlib.sha256(index).hexdigest()!=index_record['sha256']:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')

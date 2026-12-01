@@ -3303,9 +3303,9 @@ class BeforeSnapshotIndex(unittest.TestCase):
             stack.enter_context(patch.object(module.time,'monotonic',side_effect=lambda:state.clock))
             state.network=stack.enter_context(patch.object(module,'snapshot_read',side_effect=lambda path,*args:release if path.endswith('InRelease')else index))
             state.signature=stack.enter_context(patch.object(module,'snapshot_release_fields',return_value=signed))
-            def acquire(budget=None):
+            def acquire(budget=None,historical_suite=None):
                 return module.authenticated_before_index(root,'debian','20261103T045527Z','arm64',directory,
-                    {'requests':0,'started':0}if budget is None else budget)
+                    {'requests':0,'started':0}if budget is None else budget,**({}if historical_suite is None else{'historical_suite':historical_suite}))
             state.acquire=acquire
             yield state
 
@@ -5114,5 +5114,56 @@ class NativePsqlBootRecovery(unittest.TestCase):
             self.assertGreaterEqual(len(resumed),2)
             self.assertEqual(resumed[-1],'receipt')
             self.assertTrue(all(event=='finance-running'for event in resumed[:-1]))
+
+class BeforeProposedUpdates(unittest.TestCase):
+    def epoch(self,value):
+        return module.calendar.timegm(module.time.strptime(value,'%Y%m%dT%H%M%SZ'))
+
+    def test_fixed_two_candidates_use_historical_updates_and_keep_the_stable_hint(self):
+        rows=[{'archive_name':'debian','first_seen':'20260711T202405Z'}]
+        installed=self.epoch('20261103T045527Z');now=self.epoch('20261128T000000Z')
+        self.assertEqual(module.before_snapshot_candidates(rows,installed,now,'2.41-12+deb13u4'),
+            [('debian','20260712T202405Z','trixie-proposed-updates'),('debian','20261103T045527Z','trixie')])
+        self.assertEqual(module.before_snapshot_candidates(rows,installed,now,'2.41-12'),
+            [('debian','20261103T045527Z','trixie'),('debian','20260711T202405Z','trixie')])
+        security=[{'archive_name':'debian-security','first_seen':'20260711T202405Z'}]
+        self.assertTrue(all(row[2]=='trixie-security'for row in module.before_snapshot_candidates(security,installed,now,'2.41-12+deb13u4')))
+        with self.assertRaises(ValueError):module.before_snapshot_candidates(rows,None,self.epoch('20260710T000000Z'),'2.41-12+deb13u4')
+
+    def release(self):
+        return (b'-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nOrigin: Debian\nSuite: proposed-updates\nCodename: trixie-proposed-updates\nDate: Sun, 12 Jul 2026 14:06:00 UTC\nComponents: main\nSHA256:\n '+b'a'*64+b' 12 main/binary-arm64/Packages.xz\n-----BEGIN PGP SIGNATURE-----\nsynthetic parser control only\n')
+
+    def test_proposed_release_requires_original_signer_and_explicit_before_suite(self):
+        raw=self.release();directory=pathlib.Path('/unused-proposed-control')
+        with patch.object(module,'snapshot_keyring_bytes',return_value=b'original-keyring'),patch.object(module,'write_runtime_evidence_file'),\
+             patch.object(module,'command',return_value='[GNUPG:] VALIDSIG 04B54C3CDCA79751B16BC6B5225629DF75B188BD'),\
+             patch.object(module.time,'time',return_value=self.epoch('20261128T000000Z')):
+            signed=module.snapshot_release_fields(raw,'debian','20260712T202405Z',directory,historical_suite='trixie-proposed-updates')
+            self.assertEqual(signed['suite'],'trixie-proposed-updates');self.assertIs(signed['historicalOnly'],True)
+            for archive,suite,body in [('debian',None,raw),('debian','trixie',raw),('debian-security','trixie-proposed-updates',raw),
+                ('debian','unstable',raw),('debian','trixie-proposed-updates',raw.replace(b'Codename: trixie-proposed-updates',b'Codename: trixie'))]:
+                with self.subTest(archive=archive,suite=suite),self.assertRaises(ValueError):module.snapshot_release_fields(body,archive,'20260712T202405Z',directory,historical_suite=suite)
+            with patch.object(module,'command',return_value='[GNUPG:] VALIDSIG '+ '0'*40),self.assertRaises(ValueError):
+                module.snapshot_release_fields(raw,'debian','20260712T202405Z',directory,historical_suite='trixie-proposed-updates')
+
+    def test_proposed_index_cache_cannot_alias_or_overwrite_the_original_stable_cache(self):
+        with BeforeSnapshotIndex().fixture()as flow:
+            flow.acquire();legacy=next((flow.root/'indexes').glob('*/proof.json'));before=legacy.read_bytes()
+            flow.acquire(historical_suite='trixie-proposed-updates')
+            rows=list((flow.root/'indexes').glob('*/proof.json'));self.assertEqual(len(rows),2);self.assertEqual(legacy.read_bytes(),before)
+            proposed=next(p for p in rows if p!=legacy);value=json.loads(proposed.read_bytes());self.assertEqual(value['suite'],'trixie-proposed-updates')
+            network=flow.network.call_count;flow.acquire(historical_suite='trixie-proposed-updates');self.assertEqual(flow.network.call_count,network)
+            value['suite']='trixie';proposed.write_text(json.dumps(value))
+            with self.assertRaises(ValueError):flow.acquire(historical_suite='trixie-proposed-updates')
+            self.assertEqual(legacy.read_bytes(),before)
+
+    def test_only_the_signed_main_proposed_index_may_use_the_content_redirect(self):
+        sha='a'*64;target='https://snapshot.debian.org/file/'+'b'*40+'/'+sha
+        source='https://snapshot.debian.org/archive/debian/20260712T202405Z/dists/trixie-proposed-updates/main/binary-arm64/Packages.xz'
+        self.assertEqual(module.snapshot_redirect_target(source,target,0,sha),target)
+        for bad in (source.replace('/debian/','/debian-security/'),source.replace('trixie-proposed-updates','unstable'),source.replace('Packages.xz','InRelease')):
+            with self.assertRaises(ValueError):module.snapshot_redirect_target(bad,target,0,sha)
+        with self.assertRaises(ValueError):module.snapshot_redirect_target(source,target,0,None)
+
 
 if __name__=='__main__':unittest.main()
