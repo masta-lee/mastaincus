@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { generateContainerConfig } from '../src/lib/incus-config-container.js'
 import { generateVmConfig } from '../src/lib/incus-config-vm.js'
@@ -41,6 +43,41 @@ for (const output of ['', 'apk unavailable', 'prefix INCUDAL_ALPINE_SSH_FIXED', 
   assert.throws(() => assertAlpineSshSecurityInspection(output))
 }
 assert.ok(alpineSshSecurityScript.includes('--repositories-file') && alpineSshSecurityScript.includes('openssh-server~'))
+const solverFixture = mkdtempSync(join(tmpdir(), 'incudal-ssh-targeted-solver-'))
+try {
+  const fixturePath = process.platform === 'win32'
+    ? solverFixture.replaceAll('\\', '/').replace(/^([A-Za-z]):/, (_, drive) => '/' + drive.toLowerCase())
+    : solverFixture
+  writeFileSync(join(solverFixture, 'apk'), `#!/bin/sh
+printf '%s\\n' "$*" >> "$SOLVER_TRACE"
+case " $* " in
+  *' add '*) [ "$SOLVER_CASE" != add-failed ] || exit 73 ;;
+  *' upgrade '*) [ "$SOLVER_CASE" != upgrade-failed ] || exit 74 ;;
+  *) exit 95 ;;
+esac
+`, { mode: 0o755 })
+  const atoms = ['openssh-server~10.0_p1', 'openssh-server-common~10.0_p1', 'openssh-keygen~10.0_p1']
+  for (const [scenario, requested, expectedStatus, expectedCalls] of [
+    ['ok', atoms, 0, 2], ['add-failed', atoms, 73, 1], ['upgrade-failed', atoms, 74, 2],
+    ['empty', [], 1, 0], ['unknown', ['busybox~1.37'], 1, 0], ['invalid-series', ['openssh-server~10.0_p1;unsafe'], 1, 0]
+  ] as const) {
+    const trace = join(solverFixture, scenario + '.trace')
+    const run = spawnSync(process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : '/bin/sh',
+      ['-s', '--', ...requested], { input: alpineSshSecurityScript + '\nalpine_ssh_targeted_upgrade /tmp/ssh-signed-repositories "$@"\n',
+        env: { ...process.env, PATH: fixturePath + (process.platform === 'win32' ? ';' : ':') + process.env.PATH,
+          SOLVER_TRACE: fixturePath + '/' + scenario + '.trace', SOLVER_CASE: scenario },
+        encoding: 'utf8', windowsHide: true, timeout: 10000 })
+    assert.equal(run.status, expectedStatus, run.stdout + run.stderr)
+    const calls = expectedCalls ? readFileSync(trace, 'utf8').trim().split('\n') : []
+    assert.equal(calls.length, expectedCalls)
+    if (calls[0]) assert.equal(calls[0], '--repositories-file /tmp/ssh-signed-repositories add --no-cache ' + atoms.join(' '))
+    if (calls[1]) assert.equal(calls[1], '--repositories-file /tmp/ssh-signed-repositories upgrade --no-cache openssh-server openssh-server-common openssh-keygen')
+    assert.ok(calls.every(call => !call.includes('--upgrade') && !call.includes('--available')))
+  }
+} finally {
+  assert.equal(resolve(solverFixture).startsWith(resolve(tmpdir()) + (process.platform === 'win32' ? '\\' : '/')), true)
+  rmSync(solverFixture, { recursive: true, force: true })
+}
 assert.ok(alpineSshSecurityScript.includes('rc-service sshd reload') && !alpineSshSecurityScript.includes('sshd restart'))
 assert.ok(alpineSshSecurityScript.includes('/proc/$alpine_ssh_pid/maps') && alpineSshSecurityScript.includes('(deleted)') && alpineSshSecurityScript.includes('/proc/$alpine_ssh_pid/ns/pid') && alpineSshSecurityScript.includes('/proc/$alpine_ssh_pid/root'), 'listener receipt verifies same-root executable library mappings as well as the installed binary')
 assert.ok(alpineSshSecurityScript.includes('flock -w 2 9'),'allow bounded acquisition after BusyBox watchdog exits, without releasing a live inherited lock')

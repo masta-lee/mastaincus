@@ -168,6 +168,30 @@ alpine_ssh_lock_acquire() {
   (umask 077; printf '%s\n' "$alpine_ssh_owner" > "$alpine_ssh_lock/owner")
 }
 
+alpine_ssh_targeted_upgrade() {
+  # add --upgrade inherits its solver flag into dependencies. Keep the same
+  # SSH series constraints, then upgrade only named SSH packages; both calls
+  # share the original 60-second package transaction budget.
+  timeout 60 sh -c '
+    ssh_update_repositories=$1; shift
+    [ "$#" -gt 0 ] || exit 1
+    ssh_update_names=""
+    for ssh_update_atom do
+      ssh_update_package=${ssh_update_atom%%~*}
+      [ "$ssh_update_package" != "$ssh_update_atom" ] || exit 1
+      case "$ssh_update_package" in
+        openssh|openssh-server|openssh-server-common|openssh-keygen|openssh-server-pam|openssh-server-krb5|openssh-sftp-server|openssh-client-common|openssh-client-default|openssh-client-krb5|openssh-keysign|openssh-sk-helper) ;;
+        *) exit 1 ;;
+      esac
+      case "${ssh_update_atom#*~}" in ""|*[!0-9A-Za-z_.]*) exit 1 ;; esac
+      ssh_update_names="$ssh_update_names $ssh_update_package"
+    done
+    apk --repositories-file "$ssh_update_repositories" add --no-cache "$@" || exit $?
+    IFS=" "; set -- $ssh_update_names
+    exec apk --repositories-file "$ssh_update_repositories" upgrade --no-cache "$@"
+  ' sh "$@"
+}
+
 alpine_ssh_security_update() (
   set -eu
   alpine_ssh_mode=${1:-install}
@@ -228,7 +252,7 @@ alpine_ssh_security_update() (
     for alpine_ssh_package in openssh openssh-server-pam openssh-server-krb5 openssh-sftp-server openssh-client-common openssh-client-default openssh-client-krb5 openssh-keysign openssh-sk-helper; do
       if apk info -e "$alpine_ssh_package" >/dev/null 2>&1; then set -- "$@" "$alpine_ssh_package~$alpine_ssh_base"; fi
     done
-    timeout 60 apk --repositories-file "$alpine_ssh_lock/repositories" add --no-cache --upgrade "$@" || { alpine_ssh_fail 'same-branch signed OpenSSH update failed'; exit 1; }
+    alpine_ssh_targeted_upgrade "$alpine_ssh_lock/repositories" "$@" || { alpine_ssh_fail 'same-branch signed OpenSSH update failed'; exit 1; }
     alpine_ssh_updated=true
   fi
   alpine_ssh_assert_fixed || exit 1
