@@ -5659,21 +5659,20 @@ class KernelFetchSourceSelectionTests(unittest.TestCase):
         return apparmor_module.kernel_fetch_args(self.kernel, self.args if args is None else args, self.branch,
             self.candidate if candidate is None else candidate, self.policy if policy is None else policy, self.value)
 
-    def test_confirmed_main_origin_fetches_exact_version_and_preserves_other_options(self):
+    def test_confirmed_main_origin_keeps_supported_name_query_and_other_options(self):
         original = list(self.args)
         for origin in (self.main, self.main + '/x86_64', self.main + '/x86_64/APKINDEX.tar.gz'):
             with self.subTest(origin=origin):
                 result = self.selected(policy=self.policy.replace(self.main.encode(), origin.encode()))
                 expected = list(self.args)
                 expected[4] = '/dev/null'
-                expected[-1] = 'linux-virt=' + self.candidate
                 expected[-4:-4] = ['--repository', self.main]
                 self.assertEqual(result, expected)
                 self.assertEqual(self.args, original)
 
-    def test_community_candidate_keeps_original_repositories_and_exact_version(self):
+    def test_community_candidate_keeps_original_repositories_and_name_query(self):
         result = self.selected(policy=self.policy.replace(self.main.encode(), (self.main[:-4] + 'community').encode()))
-        self.assertEqual(result, self.args[:-1] + ['linux-virt=' + self.candidate])
+        self.assertEqual(result, self.args)
         self.assertNotIn('--repository', result)
 
     def test_changed_candidate_unknown_origin_and_invalid_flavor_are_refused(self):

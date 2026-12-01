@@ -705,7 +705,6 @@ def kernel_fetch_args(kernel, args, branch, candidate, policy, value):
         elif selected == candidate and line.startswith('    ') and line[4:] in origins:
             main_present = True
     result = list(args)
-    result[-1] = flavor + '=' + candidate
     if main_present:
         result[at] = '/dev/null'
         result[-4:-4] = ['--repository', main]
