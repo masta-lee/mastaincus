@@ -103,6 +103,17 @@ except ValueError: sys.exit(1)
 sys.exit(0 if len(text)<=8192 and leaps==["Normal"] and value is not None and math.isfinite(value) and value<=5 else 1)
 '
 }
+host_idle() {
+    python3 -I -B - "$root/host-kernel-maintenance.py" <<'PY'
+import importlib.util,sys
+spec=importlib.util.spec_from_file_location('native_host_idle',sys.argv[1])
+kernel=importlib.util.module_from_spec(spec);spec.loader.exec_module(kernel)
+try:
+    kernel.empty_remote()
+except ValueError as error:
+    sys.exit(1 if str(error)=='HARDENING_KERNEL_HOST_BUSY' else 2)
+PY
+}
 host_ready() {
     [[ $(findmnt -n -o FSTYPE /boot/efi) == vfat && $(findmnt -n -o FSTYPE /) == ext4 ]]
     [[ $(cat /sys/module/apparmor/parameters/enabled) == Y ]]
@@ -112,8 +123,13 @@ host_ready() {
     rc-service lxcfs status
     [[ -e /var/lib/lxcfs/proc/meminfo && -f /usr/share/lxc/config/common.conf.d/00-lxcfs.conf ]]
     incus query 'local:/1.0/instances?recursion=1&all-projects=true' | python3 -c 'import sys,json; assert json.load(sys.stdin)==[]'
+    local idle_code
     for round in $(seq 1 45); do
-        if clock_ready; then return; fi
+        idle_code=0; host_idle || idle_code=$?
+        [[ $idle_code == 0 || $idle_code == 1 ]] || return "$idle_code"
+        if [[ $idle_code == 0 ]]; then
+            if clock_ready; then return; fi
+        fi
         sleep 2
     done
     return 1
@@ -152,7 +168,7 @@ case "$1" in
     post-rollback)
         [[ $(uname -r) == "$original" && $(cat /proc/cmdline) == "$(cat "$root/baseline-cmdline")" ]]
         [[ $(cat /proc/sys/kernel/random/boot_id) != "$(cat "$root/candidate-boot")" ]]
-        phase rollback; host_ready;cmp "$root/original-kernel" "$kernel";cmp "$root/original-initrd" "$initrd"
+        host_ready; phase rollback; host_ready;cmp "$root/original-kernel" "$kernel";cmp "$root/original-initrd" "$initrd"
         installed_kernel 6.18.66-r0
         ;;
     *) exit 2 ;;

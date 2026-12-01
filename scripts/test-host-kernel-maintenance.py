@@ -5935,6 +5935,50 @@ class KernelPayloadDataCacheTests(unittest.TestCase):
             self.assertEqual(len(before),32);self.assertTrue(key.is_symlink())
 
 
+@unittest.skipUnless(Path(__file__).with_name('host-kernel-lab-guest.sh').is_file(),'native readiness checked from repository guest source')
+class KernelNativeHostIdleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        text=Path(__file__).with_name('host-kernel-lab-guest.sh').read_text()
+        start='host_idle() {\n    python3 -I -B - "$root/host-kernel-maintenance.py" <<\'PY\'\n'
+        cls.program=text.split(start,1)[1].split('\nPY\n}',1)[0]
+        cls.guest=text
+
+    def readiness(self,inventory,operations):
+        def local(path,*args):return inventory if '/instances?' in path else operations
+        loader=types.SimpleNamespace(exec_module=lambda target:setattr(target,'empty_remote',module.empty_remote))
+        spec=types.SimpleNamespace(loader=loader)
+        with patch.object(module,'local_incus',side_effect=local),patch.object(sys,'argv',['native-idle','original-kernel-template.py']),\
+                patch.object(importlib.util,'spec_from_file_location',return_value=spec),\
+                patch.object(importlib.util,'module_from_spec',return_value=types.SimpleNamespace()):
+            try:exec(compile(self.program,'native-host-idle','exec'),{})
+            except SystemExit as result:return result.code
+        return 0
+
+    def test_actual_product_gate_keeps_terminal_operations_ready(self):
+        for value in ({},{'success':[{'status':'Success'}]},{'failure':[{'status':'Failure'}]},{'cancelled':[{'status':'Cancelled'}]}):
+            with self.subTest(value=value):self.assertEqual(self.readiness([],value),0)
+
+    def test_busy_or_malformed_operations_never_become_ready(self):
+        for value in ({'running':[{'status':'Running'}]},{'pending':[{'status':'Pending'}]},{'pending':'unknown'},
+                      {'success':[{'status':['Success']}]},{'success':[{'status':True}]}):
+            with self.subTest(value=value):self.assertEqual(self.readiness([],value),1)
+
+    def test_customer_inventory_aborts_readiness_before_operations(self):
+        self.assertEqual(self.readiness([{'name':'existing','status':'Stopped'}],{}),2)
+
+    def test_unknown_product_errors_abort_readiness(self):
+        with patch.object(module,'empty_remote',side_effect=ValueError('HARDENING_KERNEL_INCUS_UNREADY')):
+            self.assertEqual(self.readiness([],{}),2)
+
+    def test_post_boot_rollback_keeps_readiness_before_and_after_product_action(self):
+        branch=self.guest.split('    post-rollback)\n',1)[1].split('        ;;',1)[0]
+        self.assertIn('host_ready; phase rollback; host_ready;',branch)
+        self.assertIn('for round in $(seq 1 45)',self.guest)
+        self.assertIn('sleep 2',self.guest)
+        self.assertIn('[[ $idle_code == 0 || $idle_code == 1 ]] || return "$idle_code"',self.guest)
+
+
 class KernelFdManifestFallbackTests(unittest.TestCase):
     def test_nonlinux_binding_keeps_the_original_call_without_directory_fd_operations(self):
         namespace=dict(module.__dict__)

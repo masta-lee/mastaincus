@@ -389,7 +389,8 @@ class Lab:
         image = self.dir / 'alpine.qcow2'
         name = f'alpine-3.24.3-{self.arch}-cloudinit-r0.qcow2'
         url = 'https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/cloud/' + name
-        self.cmd(['curl', '--proto', '=https', '--proto-redir', '=https', '--retry', '2', '-fsSL', url, '-o', str(image)], 300)
+        self.cmd(['curl', '--proto', '=https', '--proto-redir', '=https', '--retry', '2',
+                  '--connect-timeout', '20', '--speed-time', '30', '--speed-limit', '1024', '-fsSL', url, '-o', str(image)], 300)
         expected, size = SOURCES[self.arch]
         require(image.stat().st_size == size and digest(image) == expected, 'Invalid public Alpine base')
         info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', str(image)], timeout=30))
