@@ -5418,6 +5418,9 @@ class KernelSourcePrefixTests(unittest.TestCase):
                      " baseline=boot_baseline('linux-virt','6.12.100-0-virt')\n"
                      " if boot_baseline('linux-virt','6.12.100-0-virt')!=baseline:fail('HARDENING_KERNEL_SOURCE_CHANGED')\n"
                      " return baseline\n",'bound-source-baseline-test','exec'),kernel)
+        payload_node = next(n for n in ast.parse(Path(module.__file__).read_bytes()).body
+            if isinstance(n, ast.FunctionDef) and n.name == 'kernel_payload')
+        exec(compile(ast.Module(body=[payload_node], type_ignores=[]), module.__file__, 'exec'), kernel)
         apparmor_module.kernel_prefix_bind(kernel)
         return kernel
 
@@ -5822,6 +5825,114 @@ class KernelNativePreparationResumeTests(unittest.TestCase):
                 self.assertEqual(calls[0]['expectedPlanHash'], calls[1]['expectedPlanHash'])
                 self.assertEqual(calls[0]['expiresAt'], 123000+59000)
                 self.assertEqual(stderr.getvalue().count('E04_NATIVE_PREPARATION_RESUME '), 5 if repeated else 1)
+
+
+class KernelPayloadDataCacheTests(unittest.TestCase):
+    """Actual gzip payload and MAC tampering controls; no APK signature claim."""
+    @contextlib.contextmanager
+    def fixture(self, actual_permissions=False):
+        data, expected = KernelStreamAndClockTests().package(small_members=1)
+        directory = '/root' if actual_permissions else None
+        with tempfile.TemporaryDirectory(prefix='kernel-payload-data-', dir=directory) as name, ExitStack() as stack:
+            root = Path(name); path = root/'fixture.apk'; path.write_bytes(data); path.chmod(0o600)
+            original = module.kernel_payload
+            original_open = tarfile.open
+            stack.enter_context(patch.object(module, 'ROOT', root))
+            stack.enter_context(patch.object(module, 'LOCK_FD', 7))
+            stack.enter_context(patch.object(module, 'kernel_payload', original))
+            stack.enter_context(patch.object(module.os, 'uname', return_value=types.SimpleNamespace(machine='x86_64'), create=True))
+            stack.enter_context(patch.object(module.os, 'O_NOFOLLOW', getattr(os, 'O_NOFOLLOW', 0), create=True))
+            if not actual_permissions:
+                def proof(file, private=False, limit=module.MAX_TREE_BYTES):
+                    body = Path(file).read_bytes()
+                    if len(body)>limit: module.fail('HARDENING_KERNEL_UNTRUSTED_PATH')
+                    return {'sha256':hashlib.sha256(body).hexdigest(),'size':len(body),'mode':0o600,'uid':0,'gid':0}
+                def atomic(file, body, **unused):
+                    Path(file).write_bytes(body); Path(file).chmod(0o600)
+                stack.enter_context(patch.object(module, 'file_proof', side_effect=proof))
+                stack.enter_context(patch.object(module, 'atomic', side_effect=atomic))
+            opened = stack.enter_context(patch.object(module.tarfile, 'open', wraps=original_open))
+            apparmor_module.kernel_payload_cache_bind(module.__dict__)
+            yield root, path, expected, opened
+
+    def parse(self, path):
+        return module.kernel_payload(path, 'linux-virt', '6.12.118-r0')
+
+    def memo(self, root):
+        rows=list(root.glob('kernel-payload-data-*.json'));self.assertEqual(len(rows),1);return rows[0]
+
+    def test_same_complete_archive_uses_authenticated_data_and_keeps_all_hashes(self):
+        with self.fixture() as (root,path,expected,opened):
+            self.assertEqual(self.parse(path),expected);self.assertEqual(opened.call_count,1)
+            memo=self.memo(root);before=memo.read_bytes();key=(root/'kernel-payload-data.key').read_bytes()
+            self.assertEqual(self.parse(path),expected);self.assertEqual(opened.call_count,1)
+            self.assertEqual(memo.read_bytes(),before);self.assertEqual((root/'kernel-payload-data.key').read_bytes(),key)
+            self.assertEqual({f.name for f in root.iterdir()},{path.name,memo.name,'kernel-payload-data.key'})
+            with patch.object(module,'LOCK_FD',None):self.assertEqual(self.parse(path),expected)
+            self.assertEqual(opened.call_count,2)
+
+    def test_bad_cached_body_or_mac_is_rejected_without_replacing_original_data(self):
+        for mutation in ('payload','mac','context','extra','duplicate'):
+            with self.subTest(mutation=mutation),self.fixture() as (root,path,expected,opened):
+                self.parse(path);memo=self.memo(root);row=json.loads(memo.read_bytes())
+                if mutation=='payload':row['payload']['/boot/vmlinuz-virt']['sha256']='0'*64
+                elif mutation=='mac':row['mac']='0'*64
+                elif mutation=='context':row['context']['architecture']='aarch64'
+                elif mutation=='extra':row['unexpected']=True
+                bad=module.encoded(row)
+                if mutation=='duplicate':bad=bad[:-1]+b',"mac":"'+row['mac'].encode()+b'"}'
+                memo.write_bytes(bad)
+                with self.assertRaises(ValueError):self.parse(path)
+                self.assertEqual(opened.call_count,1);self.assertEqual(memo.read_bytes(),bad)
+
+    def test_missing_wrong_or_truncated_key_never_regenerates_a_trusted_memo(self):
+        for mutation in ('missing','wrong','short','long'):
+            with self.subTest(mutation=mutation),self.fixture() as (root,path,expected,opened):
+                self.parse(path);memo=self.memo(root);before=memo.read_bytes();key=root/'kernel-payload-data.key'
+                if mutation=='missing':key.unlink()
+                else:key.write_bytes(b'x'*(31 if mutation=='short' else 33 if mutation=='long' else 32))
+                with self.assertRaises(ValueError):self.parse(path)
+                self.assertEqual(opened.call_count,1);self.assertEqual(memo.read_bytes(),before)
+                if mutation=='missing':self.assertFalse(key.exists())
+
+    def test_changed_archive_crc_and_smaller_policy_cannot_reuse_old_data(self):
+        with self.fixture() as (root,path,expected,opened):
+            self.parse(path);memo=self.memo(root);before=memo.read_bytes();key=(root/'kernel-payload-data.key').read_bytes()
+            body=bytearray(path.read_bytes());body[-8]^=1;path.write_bytes(body)
+            with self.assertRaises((ValueError,OSError,EOFError,tarfile.TarError)):self.parse(path)
+            self.assertEqual(memo.read_bytes(),before);self.assertEqual((root/'kernel-payload-data.key').read_bytes(),key)
+        with self.fixture() as (root,path,expected,opened):
+            self.parse(path);memo=self.memo(root);before=memo.read_bytes()
+            with patch.object(module,'MAX_TREE_FILES',3),self.assertRaisesRegex(ValueError,'HARDENING_KERNEL_DISK_LOW'):self.parse(path)
+            self.assertEqual(memo.read_bytes(),before)
+
+    def test_changed_compiled_parser_is_read_again_and_preserves_old_data(self):
+        with self.fixture() as (root,path,expected,opened):
+            self.parse(path);memo=self.memo(root);before=memo.read_bytes()
+            source=Path(module.__file__).read_text();node=next(n for n in ast.parse(source).body if isinstance(n,ast.FunctionDef) and n.name=='kernel_payload')
+            node.body[0].value=ast.Constant('different compiled parser fingerprint; same complete checks')
+            exec(compile(ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[])),module.__file__,'exec'),module.__dict__)
+            apparmor_module.kernel_payload_cache_bind(module.__dict__)
+            self.assertEqual(self.parse(path),expected);self.assertEqual(opened.call_count,2)
+            self.assertEqual(memo.read_bytes(),before);self.assertEqual(len(list(root.glob('kernel-payload-data-*.json'))),2)
+
+    def test_missing_key_with_another_cache_context_cannot_be_silently_recreated(self):
+        with self.fixture() as (root,path,expected,opened):
+            self.parse(path);memo=self.memo(root);before=memo.read_bytes();key=root/'kernel-payload-data.key';key.unlink()
+            with patch.object(module,'MAX_TREE_FILES',module.MAX_TREE_FILES+1),self.assertRaises(ValueError):self.parse(path)
+            self.assertFalse(key.exists());self.assertEqual(memo.read_bytes(),before)
+
+    @unittest.skipUnless(sys.platform=='linux' and getattr(os,'geteuid',lambda:1)()==0,'requires actual Linux root file ownership')
+    def test_actual_private_permissions_links_and_key_owner_are_enforced(self):
+        with self.fixture(actual_permissions=True) as (root,path,expected,opened):
+            self.assertEqual(self.parse(path),expected);self.assertEqual(self.parse(path),expected)
+            memo=self.memo(root);key=root/'kernel-payload-data.key';before=key.read_bytes()
+            key.chmod(0o640)
+            with self.assertRaises(ValueError):self.parse(path)
+            key.chmod(0o600);key.unlink();key.symlink_to(path)
+            with self.assertRaises(ValueError):self.parse(path)
+            self.assertEqual(memo.lstat().st_uid,0);self.assertEqual(memo.lstat().st_mode&0o777,0o600)
+            self.assertEqual(len(before),32);self.assertTrue(key.is_symlink())
 
 
 if __name__ == '__main__':

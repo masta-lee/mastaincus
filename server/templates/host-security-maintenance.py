@@ -745,6 +745,49 @@ def kernel_prefix_bind(kernel):
     kernel['boot_baseline'] = baseline
     kernel['SOURCE_PLANNER'] = lambda *args: kernel_prefix_sources(kernel, *args)
     kernel['FETCH'] = lambda args, branch, candidate, policy, value: kernel_fetch_args(kernel, args, branch, candidate, policy, value)
+    kernel_payload_cache_bind(kernel)
+
+def kernel_payload_cache_bind(kernel):
+    """Cache parsed data only; callers still verify each complete APK signature."""
+    import hmac, marshal, sys, types
+    original = kernel['kernel_payload']
+    if type(original) is not types.FunctionType or original.__globals__ is not kernel:
+        kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+    code = kernel['digest'](marshal.dumps((kernel_payload_cache_bind.__code__, tuple((name, fn.__code__) for name, fn in sorted(kernel.items())
+        if type(fn) is types.FunctionType and fn.__globals__ is kernel))))
+    def payload(path, flavor, version):
+        if kernel.get('LOCK_FD') is None:
+            return original(path, flavor, version)
+        proof = kernel['file_proof'](path, private=True, limit=256*1024*1024)
+        context = {'version': 1, 'parser': code, 'pythonVersion': sys.version, 'flavor': flavor, 'packageVersion': version,
+            'architecture': kernel['os'].uname().machine, 'archive': proof,
+            'maxBytes': kernel['MAX_TREE_BYTES'], 'maxFiles': kernel['MAX_TREE_FILES']}
+        memo = kernel['ROOT'] / ('kernel-payload-data-' + kernel['digest'](kernel['encoded'](context)) + '.json')
+        key_path = kernel['ROOT'] / 'kernel-payload-data.key'
+        present = kernel['journal_present'](memo)
+        if present:
+            if not kernel['journal_present'](key_path): kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+            row = kernel['exact_object'](kernel['strict_json'](kernel['read'](memo, private=True, limit=kernel['MAX_JOURNAL_BYTES'])), {'context','payload','mac'})
+        else:
+            parsed = original(path, flavor, version)
+            if kernel['file_proof'](path, private=True) != proof: kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+            row = {'context': context, 'payload': parsed}
+            if len(kernel['encoded']({**row, 'mac': '0'*64})) > kernel['MAX_JOURNAL_BYTES']: return parsed
+            if not kernel['journal_present'](key_path):
+                if any(kernel['ROOT'].glob('kernel-payload-data-*.json')): kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+                kernel['atomic'](key_path, kernel['os'].urandom(32))
+        key = kernel['read'](key_path, private=True, limit=32)
+        if len(key) != 32: kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+        content = {'context': row['context'], 'payload': row['payload']}
+        mac = hmac.new(key, kernel['encoded'](content), hashlib.sha256).hexdigest()
+        if present:
+            if row['context'] != context or type(row['payload']) is not dict or type(row['mac']) is not str or not hmac.compare_digest(row['mac'], mac):
+                kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+            if kernel['file_proof'](path, private=True) != proof: kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+        else:
+            kernel['atomic'](memo, kernel['encoded']({**content, 'mac': mac}))
+        return row['payload']
+    kernel['kernel_payload'] = payload
 
 def kernel_prefix_sources(kernel, value, directory, branch, flavor, before, base, context, baseline, repositories, receipts):
     kernel['current_request'](value)
