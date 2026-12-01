@@ -95,28 +95,46 @@ export async function inspectAutomaticHostKernelMaintenance(hostId: number, deps
   try {
     if (!['x86_64', 'aarch64'].includes(String(environment.architecture)) || typeof environment.bootId !== 'string' ||
       !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(environment.bootId)) throw Error('HARDENING_KERNEL_BOOT_UNKNOWN')
-    // Authentication is bounded and committed before the separate read-only
-    // network wait; no host row/instance lock spans index downloads.
-    await prisma.$transaction(tx => authorizeHostMaintenance(tx, host, deps.held, enrollment), { maxWait: 3000, timeout: 8000 })
-    const operation: HostKernelOperation = { action: 'inspect', requestId: randomUUID(), identityHash,
-      bootId: environment.bootId, prepareHash: zero, recipe: HOST_KERNEL_MAINTENANCE_RECIPE,
-      architecture: environment.architecture as HostKernelArchitecture, expectedPlanHash: null, customers: [] }
-    if (deps.held()) return null
-    const receipt = readHostKernelReceipt(await deps.command(host, operation))
-    if (receipt.phase !== 'inspected' || !receipt.plan || receipt.nodeId !== host.onboardingNode?.id || receipt.requestId !== operation.requestId ||
-      receipt.identityHash !== identityHash || receipt.originalBootId !== operation.bootId || receipt.recipe !== operation.recipe ||
-      receipt.architecture !== operation.architecture) throw Error('HARDENING_KERNEL_RESULT_UNKNOWN')
-    const plan = receipt.plan
-    let status: HostKernelState['status'] = plan.status, reason = plan.reason, delay = 6 * 60 * 60_000
-    if (plan.status === 'available') {
-      const occupied = await prisma.instance.count({ where: { hostId, OR: [{ status: { not: 'deleted' } },
-        { provisioningCleanupPending: true }, { deletionBillingPending: true }] } })
-      status = occupied ? 'waiting-empty' : deps.accepted(plan, receipt.architecture) ? 'available' : 'waiting-native'
-      reason = occupied ? 'HARDENING_KERNEL_HOST_OCCUPIED' : status === 'waiting-native' ? 'HARDENING_KERNEL_NATIVE_ACCEPTANCE_REQUIRED' : null
-      delay = occupied ? 5 * 60_000 : status === 'waiting-native' ? 60 * 60_000 : 1000
+    for (let sourceStep = 0; sourceStep < 2; sourceStep++) {
+      if (deps.held()) return null
+      // Authentication is bounded and committed before the separate read-only
+      // network wait; no host row/instance lock spans index downloads.
+      const target = await prisma.$transaction(async tx => {
+        const current = await tx.host.findUnique({ where: { id: host.id }, include })
+        if (!current || !enrollmentOwns(current, enrollment) || hostMaintenanceBlocked(current.securityHardening)) throw Error('HARDENING_BUSY')
+        const currentEnvironment = record(record(current.securityHardening).environment)
+        if (hardeningIdentityHash(current) !== identityHash || currentEnvironment.bootId !== environment.bootId ||
+          currentEnvironment.architecture !== environment.architecture) throw Error('HARDENING_IDENTITY_CHANGED')
+        await authorizeHostMaintenance(tx, current, deps.held, enrollment)
+        return current
+      }, { maxWait: 3000, timeout: 8000 })
+      const operation: HostKernelOperation = { action: 'inspect', requestId: randomUUID(), identityHash,
+        bootId: environment.bootId, prepareHash: zero, recipe: HOST_KERNEL_MAINTENANCE_RECIPE,
+        architecture: environment.architecture as HostKernelArchitecture, expectedPlanHash: null, customers: [] }
+      if (deps.held()) return null
+      const receipt = readHostKernelReceipt(await deps.command(target, operation))
+      if (receipt.phase !== 'inspected' || !receipt.plan || receipt.nodeId !== target.onboardingNode?.id || receipt.requestId !== operation.requestId ||
+        receipt.identityHash !== identityHash || receipt.originalBootId !== operation.bootId || receipt.recipe !== operation.recipe ||
+        receipt.architecture !== operation.architecture) throw Error('HARDENING_KERNEL_RESULT_UNKNOWN')
+      const plan = receipt.plan
+      if (plan.status === 'blocked' && plan.reason === 'HARDENING_KERNEL_SOURCE_PREPARED') {
+        await saveKernelSummary(target, kernelState(identityHash, 'retry', plan, plan.reason,
+          sourceStep === 0 ? 1000 : 5 * 60_000), deps, enrollment)
+        if (sourceStep === 0) continue
+        return receipt
+      }
+      let status: HostKernelState['status'] = plan.status, reason = plan.reason, delay = 6 * 60 * 60_000
+      if (plan.status === 'available') {
+        const occupied = await prisma.instance.count({ where: { hostId, OR: [{ status: { not: 'deleted' } },
+          { provisioningCleanupPending: true }, { deletionBillingPending: true }] } })
+        status = occupied ? 'waiting-empty' : deps.accepted(plan, receipt.architecture) ? 'available' : 'waiting-native'
+        reason = occupied ? 'HARDENING_KERNEL_HOST_OCCUPIED' : status === 'waiting-native' ? 'HARDENING_KERNEL_NATIVE_ACCEPTANCE_REQUIRED' : null
+        delay = occupied ? 5 * 60_000 : status === 'waiting-native' ? 60 * 60_000 : 1000
+      }
+      await saveKernelSummary(target, kernelState(identityHash, status, plan, reason, delay), deps, enrollment)
+      return receipt
     }
-    await saveKernelSummary(host, kernelState(identityHash, status, plan, reason, delay), deps, enrollment)
-    return receipt
+    return null
   } catch (error) {
     const reason = code(error), waitingChannel = reason === HOST_KERNEL_CHANNEL_UPGRADE_REQUIRED
     await saveKernelSummary(host, kernelState(identityHash, waitingChannel ? 'waiting-channel' : 'retry', null, reason,

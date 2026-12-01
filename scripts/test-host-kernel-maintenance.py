@@ -40,6 +40,10 @@ apparmor_source = source.with_name('host-security-maintenance.py')
 apparmor_spec = importlib.util.spec_from_file_location('host_apparmor_maintenance', apparmor_source)
 apparmor_module = importlib.util.module_from_spec(apparmor_spec)
 apparmor_spec.loader.exec_module(apparmor_module)
+module.SOURCE_PLANNER = lambda *args: apparmor_module.kernel_prefix_sources(module.__dict__, *args)
+module.kernel_prefix_sources = module.SOURCE_PLANNER
+module.kernel_prefix_record = lambda path: apparmor_module.kernel_prefix_record(module.__dict__, path)
+module.kernel_prefix_cache = lambda path: apparmor_module.kernel_prefix_cache(module.__dict__, path)
 
 
 def mock_apkindex(payload, *, signed=True, extra=()):
@@ -1539,7 +1543,7 @@ class KernelPlanTests(unittest.TestCase):
             command.assert_not_called()
 
     def deferred_transaction_control(self, refusal=None):
-        steps = []; value = base_request(); original_expiry = value['expiresAt']
+        steps = []; value = {**base_request(), 'action': 'prepare', 'expectedPlanHash': 'a'*64}; original_expiry = value['expiresAt']
         before = {'linux-virt': '6.12.100-r0'}; candidate = '6.12.118-r0'
         package = b'synthetic package bytes; no native signature trust is claimed'
         payload_proof = {'sha256': 'a'*64, 'size': 17, 'mode': 0o644, 'uid': 0, 'gid': 0}
@@ -2583,7 +2587,7 @@ class KernelFreshCacheProofTests(unittest.TestCase):
         with self.fixture() as f, ExitStack() as stack:
             names=('APKINDEX.abc.tar.gz','linux-virt-6.12.118-r0.apk','linux-virt-6.12.118-r0.d09fb3a0.apk')
             for name in names: f.put(name)
-            value=base_request(); directory=f.root/'transaction'; before={'linux-virt':'6.12.100-r0'}
+            value={**base_request(),'action':'prepare','expectedPlanHash':'a'*64}; directory=f.root/'transaction'; before={'linux-virt':'6.12.100-r0'}
             receipts_box=[]; calls=[]; masked={}; sealed=[]; original_identity=module.module_alias_identity; original_encoded=module.encoded
             def planning(actual,target,branch,flavor,inventory,base,**options):
                 self.assertIs(options['verify_payload'],False); receipts=options['receipts']; receipts_box.append(receipts)
@@ -5305,6 +5309,217 @@ class KernelDeviceTreeFilesystemTests(unittest.TestCase):
             with patch.object(module.os, 'fchmod', wraps=os.fchmod) as chmod: module.restore_dtb(state, request)
             self.assertEqual(chmod.call_count, 0); self.assertEqual(self.stats(fs / 'boot/dtbs-virt'), before)
 
+
+class KernelSourcePrefixTests(unittest.TestCase):
+    @contextlib.contextmanager
+    def fixture(self):
+        with KernelFreshCacheProofTests().fixture() as fs, ExitStack() as stack:
+            original_planner = module.signed_planning_cache
+            stack.enter_context(patch.object(module, 'ROOT', fs.root))
+            flow = types.SimpleNamespace(fs=fs, clock=500.0, before={'linux-virt': '6.12.100-r0'},
+                context={'original': 'context'}, baseline={'bootloader': 'grub'},
+                repositories=b'https://dl-cdn.alpinelinux.org/alpine/v3.22/main\n', calls=[])
+            flow.original_planner = original_planner
+            stack.enter_context(patch.object(module.time, 'time', side_effect=lambda: flow.clock))
+            flow.value = base_request()
+            flow.shared = fs.root/'kernel-planning-cache-3.22-linux-virt-x86_64'; flow.shared.mkdir()
+            flow.path = fs.root/'kernel-source-prefix-3.22-linux-virt-x86_64.json'
+            flow.names = ('APKINDEX.abc123.tar.gz', 'linux-virt-6.12.118-r0.apk', 'linux-virt-6.12.118-r0.12345678.apk')
+            def planning(value, directory, branch, flavor, before, base, **options):
+                self.assertEqual((branch, flavor, before), ('3.22', 'linux-virt', flow.before))
+                self.assertEqual(options, {'verify_payload': False, 'receipts': fs.copied, 'source_only': True})
+                self.assertEqual(set(fs.copied), {''}); self.assertEqual(list(fs.cache.iterdir()), [])
+                flow.calls.append('signed-source')
+                for name in flow.names:
+                    (flow.shared/name).write_bytes(b'synthetic index' if name.endswith('.tar.gz') else b'synthetic archive; no signature trust claimed')
+                proofs = {name: fs.proof(flow.shared/name, private=True) for name in flow.names}
+                return '6.12.118-r0', flow.names[-1], proofs[flow.names[-1]]['size'], proofs
+            flow.planning = stack.enter_context(patch.object(module, 'signed_planning_cache', side_effect=planning))
+            stack.enter_context(patch.object(module, 'installed_packages', side_effect=lambda *args: dict(flow.before)))
+            stack.enter_context(patch.object(module, 'package_context', side_effect=lambda: dict(flow.context)))
+            flow.payload = stack.enter_context(patch.object(module, 'kernel_payload'))
+            flow.command = stack.enter_context(patch.object(module, 'command'))
+            flow.journal = stack.enter_context(patch.object(module, 'save_journal'))
+            def fresh():
+                return {**flow.value, 'requestId': str(uuid.uuid4()), 'expiresAt': int(flow.clock*1000)+59000}
+            def invoke(value=None):
+                return module.kernel_prefix_sources(flow.value if value is None else value, fs.root, '3.22', 'linux-virt',
+                    flow.before, [], flow.context, flow.baseline, flow.repositories, fs.copied)
+            flow.fresh, flow.invoke = fresh, invoke
+            yield flow
+
+    def prepare_source(self, flow):
+        with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_SOURCE_PREPARED$'): flow.invoke()
+        return flow.path.read_bytes()
+
+    def test_source_only_publishes_evidence_without_payload_copy_or_journal(self):
+        with self.fixture() as flow:
+            original = dict(flow.value); self.prepare_source(flow)
+            self.assertEqual(flow.value, original); self.assertEqual(list(flow.fs.cache.iterdir()), [])
+            self.assertEqual(set(flow.fs.copied), {''}); self.assertEqual(flow.planning.call_count, 1)
+            row = module.kernel_prefix_record(flow.path)
+            self.assertEqual(row['sourceRequestId'], original['requestId'])
+            self.assertEqual(row['expiresAt']-row['createdAt'], 300000)
+            flow.payload.assert_not_called(); flow.command.assert_not_called(); flow.journal.assert_not_called()
+
+    def test_new_request_reuses_full_source_and_preserves_checked_copy_reads(self):
+        with self.fixture() as flow:
+            stored = self.prepare_source(flow); reads = len(flow.fs.reads); value = flow.fresh()
+            self.assertEqual(flow.invoke(value), '6.12.118-r0')
+            self.assertEqual(flow.planning.call_count, 1); self.assertEqual(flow.path.read_bytes(), stored)
+            self.assertEqual(set(flow.fs.copied), {''} | set(flow.names))
+            recent = flow.fs.reads[reads:]
+            for name in flow.names:
+                self.assertEqual((flow.fs.cache/name).read_bytes(), (flow.shared/name).read_bytes())
+                self.assertEqual(recent.count(flow.shared/name), 4, 'full shared checks bracket the original before/after copy SHA')
+                self.assertEqual(recent.count(flow.fs.cache/('.kernel-copy-'+name)), 1)
+            flow.payload.assert_not_called(); flow.command.assert_not_called(); flow.journal.assert_not_called()
+
+    def test_original_source_request_cannot_be_renewed_into_full_planning(self):
+        with self.fixture() as flow:
+            stored = self.prepare_source(flow)
+            with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_SOURCE_CHANGED$'):
+                flow.invoke({**flow.value, 'expiresAt': flow.value['expiresAt']+1})
+            self.assertEqual(flow.path.read_bytes(), stored); self.assertEqual(set(flow.fs.copied), {''})
+
+    def test_context_package_boot_or_repository_drift_refuses_before_copy(self):
+        for changed in ('context', 'before', 'baseline', 'repositories'):
+            with self.subTest(changed=changed), self.fixture() as flow:
+                stored = self.prepare_source(flow)
+                if changed == 'repositories': flow.repositories += b'unreviewed\n'
+                else: getattr(flow, changed)['drift'] = 'changed'
+                with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_SOURCE_CHANGED$'): flow.invoke(flow.fresh())
+                self.assertEqual(flow.path.read_bytes(), stored); self.assertEqual(set(flow.fs.copied), {''})
+
+    def test_each_complete_source_file_is_rehashed_before_copy(self):
+        for name in ('APKINDEX.abc123.tar.gz', 'linux-virt-6.12.118-r0.apk', 'linux-virt-6.12.118-r0.12345678.apk'):
+            with self.subTest(name=name), self.fixture() as flow:
+                self.prepare_source(flow); file = flow.shared/name; file.write_bytes(b'x'*file.stat().st_size)
+                with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_CACHE_CHANGED$'): flow.invoke(flow.fresh())
+                self.assertEqual(set(flow.fs.copied), {''}); self.assertEqual(flow.planning.call_count, 1)
+
+    def test_malformed_or_extended_source_evidence_has_no_fetch_or_overwrite(self):
+        for case in ('extra', 'duplicate', 'architecture', 'branch', 'path', 'version', 'expiry', 'owner', 'size'):
+            with self.subTest(case=case), self.fixture() as flow:
+                self.prepare_source(flow); row = json.loads(flow.path.read_bytes())
+                if case == 'extra': row['unreviewed'] = True
+                elif case == 'architecture': row['binding']['architecture'] = []
+                elif case == 'branch': row['branch'] = []
+                elif case == 'path': row['nativeName'] = '../unreviewed.apk'
+                elif case == 'version': row['version'] = True
+                elif case == 'expiry': row['expiresAt'] += 1
+                elif case == 'owner': row['cache'][flow.names[0]]['uid'] = 65534
+                elif case == 'size': row['cache'][flow.names[0]]['size'] = True
+                raw = module.encoded(row)
+                if case == 'duplicate': raw = raw.replace(b'{', b'{"version":1,', 1)
+                flow.path.write_bytes(raw)
+                with self.assertRaises(ValueError): flow.invoke(flow.fresh())
+                self.assertEqual(flow.path.read_bytes(), raw); self.assertEqual(flow.planning.call_count, 1)
+                self.assertEqual(set(flow.fs.copied), {''})
+
+    def test_source_freshness_and_clock_do_not_renew_an_existing_cache(self):
+        for clock in (499.0, float('nan'), float('inf')):
+            with self.subTest(clock=clock), self.fixture() as flow:
+                stored = self.prepare_source(flow); flow.clock = clock
+                with self.assertRaises(ValueError): module.kernel_prefix_record(flow.path)
+                self.assertEqual(flow.path.read_bytes(), stored)
+        with self.fixture() as flow:
+            stored = self.prepare_source(flow); flow.clock = 801.0
+            self.assertIsNone(module.kernel_prefix_record(flow.path)); self.assertEqual(flow.path.read_bytes(), stored)
+            with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_SOURCE_PREPARED$'): flow.invoke(flow.fresh())
+            self.assertEqual(flow.planning.call_count, 2)
+            self.assertEqual(module.kernel_prefix_record(flow.path)['createdAt'], 801000)
+
+    def test_legacy_prepare_without_prefix_uses_original_full_planning(self):
+        with self.fixture() as flow, patch.object(module, 'signed_planning_cache', return_value='6.12.118-r0') as original:
+            value = {**flow.value, 'action': 'prepare', 'expectedPlanHash': 'a'*64}
+            self.assertEqual(flow.invoke(value), '6.12.118-r0')
+            original.assert_called_once_with(value, flow.fs.root, '3.22', 'linux-virt', flow.before, [],
+                                            verify_payload=False, receipts=flow.fs.copied)
+            self.assertFalse(flow.path.exists())
+
+    def test_invalid_source_only_result_cannot_publish_evidence(self):
+        for result in ('6.12.118-r0', (), (True, False, 0, {})):
+            with self.subTest(result=result), self.fixture() as flow:
+                flow.planning.side_effect = None; flow.planning.return_value = result
+                with self.assertRaises(ValueError): flow.invoke()
+                self.assertFalse(flow.path.exists()); self.assertEqual(set(flow.fs.copied), {''})
+
+    def test_real_source_planner_retains_both_locators_and_skips_only_transaction_copy(self):
+        for source_only in (False, True):
+            with self.subTest(source_only=source_only), self.fixture() as flow, ExitStack() as stack:
+                body=b'candidate source fixture';locators=[]; original_locator=module.kernel_cache_locator
+                def locator(*args): locators.append(args); return original_locator(*args)
+                def command(args, **options):
+                    if args[-1]=='update':
+                        (flow.shared/'APKINDEX.abc123.tar.gz').write_bytes(mock_apkindex(mock_apkindex_record('linux-virt',size=len(body))));return b''
+                    if 'policy'in args:
+                        return b'linux-virt policy:\n  6.12.100-r0:\n    /lib/apk/db/installed\n  6.12.118-r0:\n    https://dl-cdn.alpinelinux.org/alpine/v3.22/main\n'
+                    if '--simulate'in args:return b'Upgrading linux-virt (6.12.100-r0 -> 6.12.118-r0)\n'
+                    if 'fetch'in args:(flow.shared/'linux-virt-6.12.118-r0.apk').write_bytes(body);return b''
+                    if '--no-network'in args and'verify'in args:return b''
+                    self.fail('source planning cannot run another command')
+                flow.command.side_effect=command
+                stack.enter_context(patch.object(module,'trusted_program',return_value={'path':'/sbin/apk'}))
+                stack.enter_context(patch.object(module,'resources'))
+                stack.enter_context(patch.object(module,'kernel_cache_locator',side_effect=locator))
+                result=flow.original_planner(flow.value,flow.fs.root,'3.22','linux-virt',flow.before,
+                    module.package_base(flow.fs.root),verify_payload=False,receipts=flow.fs.copied,source_only=source_only)
+                self.assertEqual(len(locators),2);flow.payload.assert_not_called();flow.journal.assert_not_called()
+                if source_only:
+                    self.assertEqual(type(result),tuple);self.assertEqual(len(result),4)
+                    self.assertEqual(result[:3],('6.12.118-r0','linux-virt-6.12.118-r0.d09fb3a0.apk',len(body)))
+                    self.assertEqual(set(result[3]),{'APKINDEX.abc123.tar.gz','linux-virt-6.12.118-r0.apk',result[1]})
+                    self.assertEqual(list(flow.fs.cache.iterdir()),[]);self.assertEqual(set(flow.fs.copied),{''})
+                else:
+                    self.assertEqual(result,'6.12.118-r0');self.assertEqual(len(flow.fs.copied),4)
+
+    def warm_transaction(self, refusal=None):
+        with self.fixture()as flow,ExitStack()as stack:
+            stored=self.prepare_source(flow);value=flow.fresh();target=flow.fs.root/'transaction';steps=[]
+            original_read=module.read;original_manifest=module.cache_manifest
+            def read(path,**options):
+                if Path(path).as_posix()=='/etc/alpine-release':return b'3.22.0\n'
+                if Path(path).as_posix()=='/etc/apk/repositories':return flow.repositories
+                return original_read(path,**options)
+            def command(args,**options):
+                if 'verify'in args:
+                    steps.append('verify')
+                    if refusal=='signature':module.fail('HARDENING_KERNEL_PREPARE_FAILED')
+                    return b''
+                self.assertIn('--no-network',args);self.assertIn('--simulate',args);steps.append('simulate')
+                if refusal=='second-simulate'and steps.count('simulate')==2:
+                    return b'Upgrading linux-virt (6.12.100-r0 -> 6.12.119-r0)\n'
+                return b'Upgrading linux-virt (6.12.100-r0 -> 6.12.118-r0)\n'
+            def payload(*args):
+                steps.append('payload')
+                if refusal=='payload':module.fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+                return {}
+            flow.command.side_effect=command;flow.payload.side_effect=payload
+            stack.enter_context(patch.object(module,'read',side_effect=read))
+            stack.enter_context(patch.object(module,'boot_baseline',return_value=flow.baseline))
+            stack.enter_context(patch.object(module,'trusted_program',return_value={'path':'/sbin/apk'}))
+            stack.enter_context(patch.object(module,'expected_dtb_tree'))
+            manifest=stack.enter_context(patch.object(module,'cache_manifest',wraps=original_manifest))
+            stack.enter_context(patch.object(module.os,'uname',return_value=types.SimpleNamespace(release='6.12.100-0-virt',machine='x86_64'),create=True))
+            if refusal:
+                with self.assertRaises(ValueError):module.source_transaction(value,target)
+            else:
+                plan,transaction=module.source_transaction(value,target)
+                self.assertEqual(plan['status'],'available');self.assertEqual(plan['candidateVersion'],'6.12.118-r0')
+                self.assertEqual(set(transaction['cache']),set(flow.names))
+                manifest.assert_called_once_with(target/'cache')
+            self.assertEqual(flow.path.read_bytes(),stored);self.assertEqual(flow.planning.call_count,1)
+            flow.journal.assert_not_called();self.assertEqual(value['expiresAt'],flow.value['expiresAt'])
+            return steps
+
+    def test_warm_transaction_keeps_native_verify_complete_payload_both_simulations_and_final_sha(self):
+        self.assertEqual(self.warm_transaction(),['verify','payload','simulate','simulate'])
+
+    def test_warm_transaction_signature_payload_or_second_simulation_failure_keeps_journal_closed(self):
+        self.assertEqual(self.warm_transaction('signature'),['verify'])
+        self.assertEqual(self.warm_transaction('payload'),['verify','payload'])
+        self.assertEqual(self.warm_transaction('second-simulate'),['verify','payload','simulate','simulate'])
 
 if __name__ == '__main__':
     unittest.main()

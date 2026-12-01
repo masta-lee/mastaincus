@@ -200,6 +200,64 @@ try {
   assert.equal(channelDispatches, 1, 'the same healthy host automatically leaves waiting-channel after trusted helper refresh')
   assert.equal((await state(arm.id)).status, 'verified'); assert.equal((await state(arm.id)).kernel.status, 'waiting-native')
   assert.equal((await state(arm.id)).maintenance, undefined); assert.equal(hostMaintenanceBlocked(await state(arm.id)), false)
+  const sourcePrepared: HostKernelInspection = { status: 'blocked', branch: null, flavor: null, bootloader: null,
+    runningRelease: null, installedVersion: null, candidateVersion: null, candidateRelease: null,
+    planHash: null, reason: 'HARDENING_KERNEL_SOURCE_PREPARED' }
+  for (const repeat of [false, true]) {
+    const sourceRequests: string[] = []
+    const sourceDeps = { ...deps, accepted: () => false, command: async (host: any, operation: any) => {
+      sourceRequests.push(operation.requestId)
+      if (sourceRequests.length === 2) {
+        const saved = await state(host.id)
+        assert.equal(saved.kernel.reason, 'HARDENING_KERNEL_SOURCE_PREPARED')
+        assert.equal(saved.maintenance, undefined, 'source completion cannot create maintenance authority')
+      }
+      const receipt = await deps.command(host, operation)
+      return sourceRequests.length === 1 || repeat ? { ...receipt, plan: sourcePrepared } : receipt
+    } }
+    const receipt = await inspectAutomaticHostKernelMaintenance(arm.id, sourceDeps)
+    assert.equal(sourceRequests.length, 2); assert.notEqual(sourceRequests[0], sourceRequests[1])
+    const saved = await state(arm.id)
+    assert.equal(saved.maintenance, undefined); assert.equal(hostMaintenanceBlocked(saved), false)
+    assert.equal(remotes.get(arm.id)!.reboots, 0)
+    if (repeat) {
+      assert.equal(receipt?.plan?.status, 'blocked'); assert.equal(saved.kernel.status, 'retry')
+      assert.equal(Date.parse(saved.kernel.nextCheckAt) - Date.parse(saved.kernel.checkedAt), 5 * 60_000)
+    } else {
+      assert.equal(receipt?.plan?.status, 'available'); assert.equal(saved.kernel.status, 'waiting-native')
+    }
+  }
+  for (const change of ['admin', 'disabled', 'boot', 'held', 'bad-receipt'] as const) {
+    let sourceCalls = 0
+    const sourceDeps = { ...deps, command: async (host: any, operation: any) => {
+      sourceCalls++
+      const receipt = await deps.command(host, operation)
+      if (sourceCalls === 1) {
+        if (change === 'admin') await prisma.user.update({ where: { id: admin!.id }, data: { role: 'user' } })
+        if (change === 'disabled') await prisma.systemConfig.update({ where: { key: SECURITY_HARDENING_ENABLED_KEY }, data: { value: 'false' } })
+        if (change === 'boot') {
+          const saved = await state(host.id)
+          await prisma.host.update({ where: { id: host.id }, data: { securityHardening: { ...saved,
+            environment: { ...saved.environment, bootId: randomUUID() } } } })
+        }
+        if (change === 'held') held = true
+      }
+      return { ...receipt, requestId: change === 'bad-receipt' ? randomUUID() : receipt.requestId, plan: sourcePrepared }
+    } }
+    try {
+      assert.equal(await inspectAutomaticHostKernelMaintenance(arm.id, sourceDeps), null)
+      assert.equal(sourceCalls, 1, 'a changed current authorization, boot or receipt prevents the second source request')
+      assert.equal((await state(arm.id)).maintenance, undefined)
+    } finally {
+      held = false
+      await prisma.user.update({ where: { id: admin.id }, data: { role: 'admin', status: 'active' } })
+      await prisma.systemConfig.update({ where: { key: SECURITY_HARDENING_ENABLED_KEY }, data: { value: 'true' } })
+      if (change === 'boot') {
+        const saved = await state(arm.id)
+        await prisma.host.update({ where: { id: arm.id }, data: { securityHardening: { ...saved, environment: originalHealthy.environment } } })
+      }
+    }
+  }
   for (const delta of [{ role: 'user' as const }, { status: 'banned' as const }]) {
     await prisma.user.update({ where: { id: admin.id }, data: delta })
     const before = calls.length

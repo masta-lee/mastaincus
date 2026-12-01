@@ -69,6 +69,7 @@ if not callable(getattr(apparmor, 'assert_apparmor_idle', None)) or not callable
     module.fail('HARDENING_KERNEL_OTHER_JOURNAL_UNKNOWN')
 module.APPARMOR_JOURNAL_GUARD = apparmor.assert_apparmor_idle
 apparmor.KERNEL_JOURNAL_GUARD = module.assert_kernel_idle
+module.SOURCE_PLANNER = lambda *args: apparmor.kernel_prefix_sources(module.__dict__, *args)
 
 # Keep the original command and cleanup implementation. Its public error code
 # intentionally hides subprocess output, so retain a bounded diagnostic while
@@ -500,15 +501,19 @@ try:
                 module.atomic(archive, module.read(state_path, private=True, limit=32768))
                 state = None
         if state is None:
-            wire = {'action': 'inspect', 'nodeId': Path('/etc/incudal-onboarding-id').read_text().strip(), 'requestId': str(uuid.uuid4()),
-                    'identityHash': module.digest(module.encoded(module.runtime_identity())), 'bootId': module.boot(),
-                    'prepareHash': module.ZERO, 'recipe': module.RECIPE, 'architecture': os.uname().machine,
-                    'expiresAt': int(time.time() * 1000) + 59000, 'customers': [], 'expectedPlanHash': None}
-            inspected = module.execute(wire)
-            if inspected['phase'] == 'inspected' and inspected['plan']['status'] == 'blocked':
-                reason = inspected['plan'].get('reason')
-                if isinstance(reason, str) and re.fullmatch(r'HARDENING_[A-Z_]{1,90}', reason):
-                    module.fail(reason)
+            for source_step in range(2):
+                wire = {'action': 'inspect', 'nodeId': Path('/etc/incudal-onboarding-id').read_text().strip(), 'requestId': str(uuid.uuid4()),
+                        'identityHash': module.digest(module.encoded(module.runtime_identity())), 'bootId': module.boot(),
+                        'prepareHash': module.ZERO, 'recipe': module.RECIPE, 'architecture': os.uname().machine,
+                        'expiresAt': int(time.time() * 1000) + 59000, 'customers': [], 'expectedPlanHash': None}
+                inspected = module.execute(wire)
+                if inspected['phase'] == 'inspected' and inspected['plan']['status'] == 'blocked':
+                    reason = inspected['plan'].get('reason')
+                    if reason == 'HARDENING_KERNEL_SOURCE_PREPARED' and source_step == 0:
+                        continue
+                    if isinstance(reason, str) and re.fullmatch(r'HARDENING_[A-Z_]{1,90}', reason):
+                        module.fail(reason)
+                break
             if inspected['phase'] != 'inspected' or inspected['plan']['status'] != 'available' or inspected['plan']['candidateVersion'] != expected:
                 module.fail('HARDENING_KERNEL_NATIVE_PLAN_UNAVAILABLE')
             wire.update(action='prepare', expectedPlanHash=inspected['plan']['planHash'])

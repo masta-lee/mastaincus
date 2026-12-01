@@ -632,6 +632,96 @@ def execute(raw):
         subprocess.Popen(['/sbin/reboot'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,pass_fds=(fd,))
         return receipt(value,state)
     finally:os.close(fd)
+def kernel_prefix_cache(kernel, path):
+    kernel['protected'](path, directory=True, private=True)
+    files = sorted(path.iterdir())
+    if not 2 <= len(files) <= 32:
+        kernel['fail']('HARDENING_KERNEL_CACHE_UNKNOWN')
+    total = 0
+    for entry in files:
+        if not re.fullmatch('APKINDEX\\.[a-f0-9]+\\.tar\\.gz|linux-(?:virt|lts)-[0-9][a-zA-Z0-9+_.~-]*\\.apk', entry.name):
+            kernel['fail']('HARDENING_KERNEL_CACHE_UNKNOWN')
+        total += kernel['protected'](entry, private=True, limit=256 * 1024 * 1024).st_size
+        if total > kernel['MAX_TREE_BYTES']:
+            kernel['fail']('HARDENING_KERNEL_CACHE_UNKNOWN')
+    return {entry.name: kernel['file_proof'](entry, private=True, limit=256 * 1024 * 1024) for entry in files}
+
+def kernel_prefix_record(kernel, path):
+    if not journal_present(path):
+        return None
+    row = kernel['exact_object'](kernel['strict_json'](kernel['read'](path, private=True, limit=65536)), {'version', 'binding', 'sourceRequestId', 'sourceExpiresAt', 'createdAt', 'expiresAt', 'branch', 'flavor', 'candidateVersion', 'nativeName', 'contextHash', 'packagesHash', 'baselineHash', 'repositoriesSha256', 'cache'})
+    binding = kernel['exact_object'](row['binding'], {'nodeId', 'identityHash', 'bootId', 'recipe', 'architecture'})
+    if type(row['version']) is not int or row['version'] != 1 or any((not isinstance(binding[key], str) or not kernel['UUID'].fullmatch(binding[key]) for key in ('nodeId', 'bootId'))) or (not isinstance(binding['identityHash'], str)) or (not kernel['HASH'].fullmatch(binding['identityHash'])) or (binding['recipe'] != kernel['RECIPE']) or (not isinstance(binding['architecture'], str)) or (binding['architecture'] not in {'x86_64', 'aarch64'}) or (not isinstance(row['sourceRequestId'], str)) or (not kernel['UUID'].fullmatch(row['sourceRequestId'])) or any((type(row[key]) is not int for key in ('createdAt', 'expiresAt', 'sourceExpiresAt'))) or (not 0 < row['createdAt'] < row['sourceExpiresAt'] <= row['createdAt'] + 60000) or (row['expiresAt'] != row['createdAt'] + 300000):
+        kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+    if not isinstance(row['branch'], str) or row['branch'] not in {'3.22', '3.23', '3.24'} or (not isinstance(row['flavor'], str)) or (row['flavor'] not in {'linux-virt', 'linux-lts'}) or (not isinstance(row['candidateVersion'], str)) or (not kernel['VERSION'].fullmatch(row['candidateVersion'])) or any((not isinstance(row[key], str) or not kernel['HASH'].fullmatch(row[key]) for key in ('contextHash', 'packagesHash', 'baselineHash', 'repositoriesSha256'))) or (not isinstance(row['nativeName'], str)) or (not re.fullmatch(re.escape(row['flavor'] + '-' + row['candidateVersion']) + '\\.[a-f0-9]{8}\\.apk', row['nativeName'])) or (type(row['cache']) is not dict) or (not 2 <= len(row['cache']) <= 32):
+        kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+    total = 0
+    for name, proof in row['cache'].items():
+        if not re.fullmatch('APKINDEX\\.[a-f0-9]+\\.tar\\.gz|linux-(?:virt|lts)-[0-9][a-zA-Z0-9+_.~-]*\\.apk', name):
+            kernel['fail']('HARDENING_KERNEL_CACHE_UNKNOWN')
+        kernel['valid_proof'](proof)
+        if (proof['mode'], proof['uid'], proof['gid']) != (384, 0, 0) or proof['size'] > 256 * 1024 * 1024:
+            kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+        total += proof['size']
+    canonical = row['flavor'] + '-' + row['candidateVersion'] + '.apk'
+    indices = [name for name in row['cache'] if name.endswith('.tar.gz')]
+    if not 1 <= len(indices) <= 8 or total > kernel['MAX_TREE_BYTES'] or canonical not in row['cache'] or (row['nativeName'] not in row['cache']) or (row['cache'][canonical] != row['cache'][row['nativeName']]):
+        kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+    now = time.time() * 1000
+    if not row['createdAt'] <= now < 2 ** 53:
+        kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+    return None if now >= row['expiresAt'] else row
+
+def kernel_prefix_sources(kernel, value, directory, branch, flavor, before, base, context, baseline, repositories, receipts):
+    kernel['current_request'](value)
+    shared = kernel['ROOT'] / ('kernel-planning-cache-' + branch + '-' + flavor + '-' + value['architecture'])
+    path = kernel['ROOT'] / ('kernel-source-prefix-' + branch + '-' + flavor + '-' + value['architecture'] + '.json')
+    binding = {key: value[key] for key in ('nodeId', 'identityHash', 'bootId', 'recipe', 'architecture')}
+    hashes = {'contextHash': kernel['digest'](kernel['encoded'](context)), 'packagesHash': kernel['digest'](kernel['encoded'](before)), 'baselineHash': kernel['digest'](kernel['encoded'](baseline)), 'repositoriesSha256': kernel['digest'](repositories)}
+    prefix = kernel_prefix_record(kernel, path)
+    if prefix is not None and prefix['binding'] == binding:
+        if prefix['branch'] != branch or prefix['flavor'] != flavor or any((prefix[key] != expected for key, expected in hashes.items())) or (prefix['sourceRequestId'] == value['requestId']):
+            kernel['fail']('HARDENING_KERNEL_SOURCE_CHANGED')
+        candidate = prefix['candidateVersion']
+        if not kernel['same_series'](before[flavor], candidate) or tuple(map(int, kernel['VERSION'].fullmatch(candidate).groups())) <= tuple(map(int, kernel['VERSION'].fullmatch(before[flavor]).groups())):
+            kernel['fail']('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
+        if kernel_prefix_cache(kernel, shared) != prefix['cache']:
+            kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+        canonical = flavor + '-' + candidate + '.apk'
+        selected = sorted({canonical, prefix['nativeName']} | {name for name in prefix['cache'] if name.endswith('.tar.gz')})
+        for name in selected:
+            kernel['copy_checked'](shared / name, directory / 'cache' / name, prefix['cache'][name], receipts=receipts)
+        if kernel_prefix_cache(kernel, shared) != prefix['cache']:
+            kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+        kernel['current_request'](value)
+        return candidate
+    if value['action'] != 'inspect':
+        return kernel['signed_planning_cache'](value, directory, branch, flavor, before, base, verify_payload=False, receipts=receipts)
+    prepared = kernel['signed_planning_cache'](value, directory, branch, flavor, before, base, verify_payload=False, receipts=receipts, source_only=True)
+    if prepared is None:
+        return None
+    if type(prepared) is not tuple or len(prepared) != 4:
+        kernel['fail']('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
+    candidate, native_name, size, wanted = prepared
+    cached = kernel_prefix_cache(kernel, shared)
+    if not isinstance(candidate, str) or not kernel['VERSION'].fullmatch(candidate) or (not isinstance(native_name, str)) or (type(size) is not int) or (type(wanted) is not dict):
+        kernel['fail']('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
+    canonical = flavor + '-' + candidate + '.apk'
+    selected = {canonical, native_name} | {name for name in cached if name.endswith('.tar.gz')}
+    if set(wanted) != selected or any((cached.get(name) != proof for name, proof in wanted.items())) or canonical not in cached or (native_name not in cached) or (cached[canonical] != cached[native_name]) or (cached[canonical]['size'] != size):
+        kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+    if kernel['installed_packages'](value) != before or kernel['package_context']() != context:
+        kernel['fail']('HARDENING_KERNEL_SOURCE_CHANGED')
+    kernel['current_request'](value)
+    created = int(time.time() * 1000)
+    row = {'version': 1, 'binding': binding, 'sourceRequestId': value['requestId'], 'sourceExpiresAt': value['expiresAt'], 'createdAt': created, 'expiresAt': created + 300000, 'branch': branch, 'flavor': flavor, 'candidateVersion': candidate, 'nativeName': native_name, **hashes, 'cache': cached}
+    payload = kernel['encoded'](row)
+    if len(payload) > 65536:
+        kernel['fail']('HARDENING_KERNEL_CACHE_UNKNOWN')
+    kernel['atomic'](path, payload)
+    kernel['current_request'](value)
+    kernel['fail']('HARDENING_KERNEL_SOURCE_PREPARED')
+
 def main():
     data=sys.stdin.buffer.read(8193)
     if len(data)>8192:fail()

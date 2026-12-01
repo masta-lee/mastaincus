@@ -65,7 +65,7 @@ class SecurityTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.transport(route=False)
         self.assertEqual(self.calls, [])
 
-    def maintenance_transport(self,operation):
+    def maintenance_transport(self,operation,paired_prefix=False):
         request={key:self.request[key] for key in ['managementIp','sshPort','sshFingerprint','nodePublicKey']}
         request['operation']=operation
         def execute(command,**options):
@@ -77,9 +77,13 @@ class SecurityTests(unittest.TestCase):
         def source(path,*_,complete=False):
             if path.name=='host-security-maintenance.py':
                 self.assertTrue(complete, 'fixed AppArmor execution must read every protected source byte')
+                if paired_prefix:
+                    return b"def assert_apparmor_idle(value):\n assert value['recipe']=='alpine-kernel-patch-v1'\ndef kernel_prefix_sources(kernel,value):\n assert kernel['__name__']=='incudal_kernel_fixed'\n assert callable(kernel['assert_kernel_idle'])\n return {'phase':'inspected','recipe':value['recipe']}\n"
                 return b"def assert_apparmor_idle(value):\n assert value['recipe']=='alpine-kernel-patch-v1'\ndef execute(value):\n assert len(value)==10\n KERNEL_JOURNAL_GUARD(value)\n return {'phase':'customers-restored','recipe':value['recipe']}\nif __name__=='__main__':raise AssertionError('legacy main ran')\n"
             if path.name=='host-kernel-maintenance.py':
                 self.assertTrue(complete, 'fixed kernel execution must read every protected source byte')
+                if paired_prefix:
+                    return b"def assert_kernel_idle(value):\n pass\ndef execute(value):\n APPARMOR_JOURNAL_GUARD(value)\n return SOURCE_PLANNER(value)\n"
                 return b"def assert_kernel_idle(value):\n assert value['recipe'].startswith('alpine-apparmor-')\ndef execute(value):\n assert len(value)==11\n APPARMOR_JOURNAL_GUARD(value)\n return {'phase':'inspected','recipe':value['recipe']}\nif __name__=='__main__':raise AssertionError('kernel main ran')\n"
             return json.dumps({'managementIp':'10.253.240.2','nodePublicKey':self.peer}).encode()
         with tempfile.TemporaryDirectory() as directory,patch.object(gateway.sys,'stdin',types.SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode()))), \
@@ -111,6 +115,14 @@ class SecurityTests(unittest.TestCase):
             with self.assertRaises(ValueError):self.maintenance_transport({**operation,**delta})
             self.assertEqual(self.calls,[])
 
+    def test_kernel_source_prefix_is_bound_to_the_same_verified_paired_namespace(self):
+        operation={'action':'inspect','nodeId':self.job,'requestId':self.job,'identityHash':'a'*64,'bootId':self.job,
+            'prepareHash':'0'*64,'recipe':'alpine-kernel-patch-v1','architecture':'aarch64','expiresAt':59000,'customers':[],
+            'expectedPlanHash':None}
+        self.assertEqual(self.maintenance_transport(operation,paired_prefix=True)['phase'],'inspected')
+        self.assertEqual(len(self.calls),2)
+        self.assertEqual(self.calls[-1][1]['timeout'],55)
+        self.assertIn(b"kernel_scope['SOURCE_PLANNER']",self.calls[-1][1]['input'])
     def test_fixed_kernel_protocol_stays_separate_from_legacy_customers(self):
         operation={'action':'inspect','nodeId':self.job,'requestId':self.job,'identityHash':'a'*64,'bootId':self.job,
             'prepareHash':'0'*64,'recipe':'alpine-kernel-patch-v1','architecture':'aarch64','expiresAt':59000,'customers':[],

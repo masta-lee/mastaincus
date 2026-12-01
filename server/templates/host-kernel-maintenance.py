@@ -40,7 +40,7 @@ MAX_TREE_BYTES = 768 * 1024 * 1024
 MAX_TREE_FILES = 20000
 MAX_JOURNAL_BYTES = 32 * 1024 * 1024
 LOCK_FD = None
-APPARMOR_JOURNAL_GUARD = None
+APPARMOR_JOURNAL_GUARD = None; SOURCE_PLANNER = None
 
 
 def fail(code='HARDENING_KERNEL_JOURNAL_CONFLICT'):
@@ -1443,8 +1443,8 @@ def signed_policy_candidate(output, flavor, branch, architecture, installed):
     if candidate != installed and not same_series(installed, candidate):
         fail('HARDENING_KERNEL_PACKAGE_DOWNGRADE_REFUSED')
     return candidate
-def signed_planning_cache(value, directory, branch, flavor, expected, base, *, verify_payload=True, receipts=None):
-    if type(verify_payload) is not bool: fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
+def signed_planning_cache(value, directory, branch, flavor, expected, base, *, verify_payload=True, receipts=None, source_only=False):
+    if type(verify_payload) is not bool or type(source_only) is not bool or source_only and (verify_payload or receipts is None): fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
     if receipts is not None and (verify_payload is not False or type(receipts) is not dict or set(receipts) != {''} or receipts[''] != cache_stat(directory / 'cache', True) or any((directory / 'cache').iterdir())): fail(CACHE_CHANGED)
     shared = ROOT / ('kernel-planning-cache-' + branch + '-' + flavor + '-' + value['architecture'])
     shared.mkdir(mode=0o700, exist_ok=True)
@@ -1473,7 +1473,7 @@ def signed_planning_cache(value, directory, branch, flavor, expected, base, *, v
     index_bytes = sum(file_proof(path, private=True)['size'] for path in index_files)
     archive = shared / (flavor + '-' + candidate + '.apk')
     native = shared / native_name
-    verified = False
+    verified=False; sources={}
     if journal_present(archive):
         before = file_proof(archive, private=True, limit=256 * 1024 * 1024)
         try:
@@ -1504,8 +1504,7 @@ def signed_planning_cache(value, directory, branch, flavor, expected, base, *, v
         command([trusted_program('apk')['path'], '--no-network', 'verify', str(archive)], timeout=8, value=value)
         if verify_payload: kernel_payload(archive, flavor, candidate)
     canonical = file_proof(archive, private=True, limit=256 * 1024 * 1024)
-    if canonical['size'] != package_size:
-        fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
+    if canonical['size'] != package_size: fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
     replica_ready = journal_present(native) and file_proof(native, private=True) == canonical
     resources(kernel_cache_space(package_size, index_bytes, True, replica_ready), 16 * 1024 * 1024)
     kernel_cache_replica(archive, native, value, fresh=receipts is not None)
@@ -1513,8 +1512,9 @@ def signed_planning_cache(value, directory, branch, flavor, expected, base, *, v
         fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
     for source in [*index_files, archive, native]:
         proof = canonical if source in (archive, native) else file_proof(source, private=True)
-        copy_checked(source, directory / 'cache' / source.name, proof, **({} if receipts is None else {'receipts': receipts}))
-    return candidate
+        if source_only: sources[source.name] = proof
+        else: copy_checked(source, directory / 'cache' / source.name, proof, **({} if receipts is None else {'receipts': receipts}))
+    return (candidate,native_name,package_size,sources) if source_only else candidate
 def fixed_context(context):
     return {path: proof for path, proof in context.items() if path != '/lib/apk/db/installed'}
 def simulate_original(transaction, directory, value, current, reinstall=False):
@@ -1569,7 +1569,7 @@ def source_transaction(value, directory, previous=None):
             copy_checked(old_directory / 'cache' / name, cache / name, proof)
         expected = before[flavor]
     else:
-        expected = signed_planning_cache(value, directory, branch, flavor, before, base, verify_payload=False, receipts=receipts)
+        expected=SOURCE_PLANNER(value,directory,branch,flavor,before,base,context,baseline,source,receipts) if SOURCE_PLANNER else signed_planning_cache(value,directory,branch,flavor,before,base,verify_payload=False,receipts=receipts)
         if expected is None:
             if package_context() != context or installed_packages(value) != before:
                 fail('HARDENING_KERNEL_SOURCE_CHANGED')
