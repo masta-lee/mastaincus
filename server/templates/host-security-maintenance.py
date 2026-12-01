@@ -672,12 +672,57 @@ def kernel_prefix_record(kernel, path):
         kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
     return None if now >= row['expiresAt'] else row
 
+def kernel_prefix_baseline_file(kernel, raw):
+    if type(raw) is not bytes or len(raw) > kernel['MAX_JOURNAL_BYTES']:
+        kernel['fail']('HARDENING_KERNEL_CACHE_UNKNOWN')
+    digest = kernel['digest'](raw)
+    path = kernel['ROOT'] / ('kernel-source-baseline-' + digest + '.json')
+    if journal_present(path):
+        if kernel['read'](path, private=True, limit=kernel['MAX_JOURNAL_BYTES']) != raw:
+            kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+    else:
+        kernel['atomic'](path, raw)
+    return digest
+
+def kernel_prefix_bind(kernel):
+    # Reuse authenticated data only at the initial read of a new inspect.
+    # The original full boot baseline is still read at its final comparison.
+    import sys, types
+    original = kernel['boot_baseline']
+    source = kernel['source_transaction']
+    if type(original) is not types.FunctionType or original.__globals__ is not kernel or type(source) is not types.FunctionType or source.__globals__ is not kernel:
+        kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+    def baseline(flavor, running):
+        frame = sys._getframe(1)
+        value, before, branch = frame.f_locals.get('value'), frame.f_locals.get('before'), frame.f_locals.get('branch')
+        if (frame.f_code is not source.__code__ or frame.f_globals is not kernel or 'baseline' in frame.f_locals
+                or type(value) is not dict or value.get('action') != 'inspect' or type(before) is not dict
+                or branch not in ('3.22', '3.23', '3.24') or before.get(flavor) is None
+                or running != kernel['version_release'](before[flavor], flavor)):
+            return original(flavor, running)
+        path = kernel['ROOT'] / ('kernel-source-prefix-' + branch + '-' + flavor + '-' + value['architecture'] + '.json')
+        prefix = kernel_prefix_record(kernel, path)
+        binding = {key: value[key] for key in ('nodeId', 'identityHash', 'bootId', 'recipe', 'architecture')}
+        if prefix is None or prefix['binding'] != binding or prefix['sourceRequestId'] == value['requestId']:
+            return original(flavor, running)
+        saved = kernel['ROOT'] / ('kernel-source-baseline-' + prefix['baselineHash'] + '.json')
+        if not journal_present(saved):
+            return original(flavor, running)
+        raw = kernel['read'](saved, private=True, limit=kernel['MAX_JOURNAL_BYTES'])
+        if kernel['digest'](raw) != prefix['baselineHash']:
+            kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
+        kernel['current_request'](value)
+        return kernel['strict_json'](raw)
+    kernel['boot_baseline'] = baseline
+    kernel['SOURCE_PLANNER'] = lambda *args: kernel_prefix_sources(kernel, *args)
+
 def kernel_prefix_sources(kernel, value, directory, branch, flavor, before, base, context, baseline, repositories, receipts):
     kernel['current_request'](value)
     shared = kernel['ROOT'] / ('kernel-planning-cache-' + branch + '-' + flavor + '-' + value['architecture'])
     path = kernel['ROOT'] / ('kernel-source-prefix-' + branch + '-' + flavor + '-' + value['architecture'] + '.json')
     binding = {key: value[key] for key in ('nodeId', 'identityHash', 'bootId', 'recipe', 'architecture')}
-    hashes = {'contextHash': kernel['digest'](kernel['encoded'](context)), 'packagesHash': kernel['digest'](kernel['encoded'](before)), 'baselineHash': kernel['digest'](kernel['encoded'](baseline)), 'repositoriesSha256': kernel['digest'](repositories)}
+    baseline_raw = kernel['encoded'](baseline)
+    hashes = {'contextHash': kernel['digest'](kernel['encoded'](context)), 'packagesHash': kernel['digest'](kernel['encoded'](before)), 'baselineHash': kernel['digest'](baseline_raw), 'repositoriesSha256': kernel['digest'](repositories)}
     prefix = kernel_prefix_record(kernel, path)
     if prefix is not None and prefix['binding'] == binding:
         if prefix['branch'] != branch or prefix['flavor'] != flavor or any((prefix[key] != expected for key, expected in hashes.items())) or (prefix['sourceRequestId'] == value['requestId']):
@@ -718,6 +763,8 @@ def kernel_prefix_sources(kernel, value, directory, branch, flavor, before, base
     payload = kernel['encoded'](row)
     if len(payload) > 65536:
         kernel['fail']('HARDENING_KERNEL_CACHE_UNKNOWN')
+    kernel_prefix_baseline_file(kernel, baseline_raw)
+    kernel['current_request'](value)
     kernel['atomic'](path, payload)
     kernel['current_request'](value)
     kernel['fail']('HARDENING_KERNEL_SOURCE_PREPARED')

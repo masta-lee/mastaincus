@@ -70,6 +70,7 @@ if not callable(getattr(apparmor, 'assert_apparmor_idle', None)) or not callable
 module.APPARMOR_JOURNAL_GUARD = apparmor.assert_apparmor_idle
 apparmor.KERNEL_JOURNAL_GUARD = module.assert_kernel_idle
 module.SOURCE_PLANNER = lambda *args: apparmor.kernel_prefix_sources(module.__dict__, *args)
+apparmor.kernel_prefix_bind(module.__dict__)
 
 # Keep the original command and cleanup implementation. Its public error code
 # intentionally hides subprocess output, so retain a bounded diagnostic while

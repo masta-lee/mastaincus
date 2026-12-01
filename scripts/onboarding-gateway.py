@@ -419,6 +419,7 @@ def maintain_host(job, control):
           " apparmor_scope['KERNEL_JOURNAL_GUARD']=kernel_scope['assert_kernel_idle']\n"
           " kernel_scope['APPARMOR_JOURNAL_GUARD']=apparmor_scope['assert_apparmor_idle']\n"
           " if callable(apparmor_scope.get('kernel_prefix_sources')):kernel_scope['SOURCE_PLANNER']=lambda *args:apparmor_scope['kernel_prefix_sources'](kernel_scope,*args)\n"
+          " if callable(apparmor_scope.get('kernel_prefix_bind')):apparmor_scope['kernel_prefix_bind'](kernel_scope)\n"
           " scope=kernel_scope if REQUEST['recipe']=='alpine-kernel-patch-v1' else apparmor_scope\n"
           " print(json.dumps(scope['execute'](REQUEST)))\n"
           "except Exception as error:\n code=str(error);print(json.dumps({'error':code if re.fullmatch('HARDENING_[A-Z_]{1,90}',code) else 'HARDENING_PREPARE_FAILED'}));raise SystemExit(1)\n")

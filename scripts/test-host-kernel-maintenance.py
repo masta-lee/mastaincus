@@ -5408,6 +5408,58 @@ class KernelSourcePrefixTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_SOURCE_PREPARED$'): flow.invoke()
         return flow.path.read_bytes()
 
+    def baseline_namespace(self, flow):
+        kernel=dict(module.__dict__)
+        kernel.update(test_before=dict(flow.before),test_baseline=dict(flow.baseline),baseline_calls=[])
+        exec(compile("def boot_baseline(flavor,running):\n"
+                     " baseline_calls.append((flavor,running));return dict(test_baseline)\n"
+                     "def source_transaction(value):\n"
+                     " branch='3.22';before=dict(test_before)\n"
+                     " baseline=boot_baseline('linux-virt','6.12.100-0-virt')\n"
+                     " if boot_baseline('linux-virt','6.12.100-0-virt')!=baseline:fail('HARDENING_KERNEL_SOURCE_CHANGED')\n"
+                     " return baseline\n",'bound-source-baseline-test','exec'),kernel)
+        apparmor_module.kernel_prefix_bind(kernel)
+        return kernel
+
+    def test_cached_initial_baseline_still_performs_original_final_complete_read(self):
+        with self.fixture()as flow:
+            self.prepare_source(flow);kernel=self.baseline_namespace(flow)
+            result=kernel['source_transaction'](flow.fresh())
+            self.assertEqual(result,flow.baseline);self.assertEqual(len(kernel['baseline_calls']),1)
+            kernel['baseline_calls'].clear();kernel['test_baseline']={'bootloader':'changed'}
+            with self.assertRaisesRegex(ValueError,'SOURCE_CHANGED'):kernel['source_transaction'](flow.fresh())
+            self.assertEqual(len(kernel['baseline_calls']),1)
+
+    def test_missing_or_incompatible_baseline_evidence_keeps_both_original_reads(self):
+        for change in ('missing','old-request','different-boot','expired','reactivation'):
+            with self.subTest(change=change),self.fixture()as flow:
+                self.prepare_source(flow);kernel=self.baseline_namespace(flow);value=flow.fresh()
+                if change=='missing':next(flow.fs.root.glob('kernel-source-baseline-*.json')).unlink()
+                elif change=='old-request':value=dict(flow.value)
+                elif change=='different-boot':value['bootId']=str(uuid.uuid4())
+                elif change=='expired':flow.clock+=301;value=flow.fresh()
+                else:kernel['test_before']['linux-virt']='6.12.118-r0'
+                self.assertEqual(kernel['source_transaction'](value),flow.baseline)
+                self.assertEqual(len(kernel['baseline_calls']),2)
+
+    def test_tampered_cached_baseline_is_refused_without_repair_or_action(self):
+        with self.fixture()as flow:
+            self.prepare_source(flow);path=next(flow.fs.root.glob('kernel-source-baseline-*.json'))
+            path.write_bytes(b'{"bootloader":"tampered"}');raw=path.read_bytes();kernel=self.baseline_namespace(flow)
+            with self.assertRaisesRegex(ValueError,'CACHE_CHANGED'):kernel['source_transaction'](flow.fresh())
+            self.assertEqual(path.read_bytes(),raw);self.assertEqual(kernel['baseline_calls'],[])
+            flow.command.assert_not_called();flow.journal.assert_not_called()
+
+    def test_unbound_caller_cannot_use_baseline_data_or_skip_current_checks(self):
+        with self.fixture()as flow:
+            self.prepare_source(flow);kernel=self.baseline_namespace(flow)
+            self.assertEqual(kernel['boot_baseline']('linux-virt','6.12.100-0-virt'),flow.baseline)
+            self.assertEqual(len(kernel['baseline_calls']),1)
+            foreign=dict(kernel)
+            exec("def source_transaction(value):\n return boot_baseline('linux-virt','6.12.100-0-virt')\n",foreign)
+            self.assertEqual(foreign['source_transaction'](flow.fresh()),flow.baseline)
+            self.assertEqual(len(kernel['baseline_calls']),2)
+
     def test_source_only_publishes_evidence_without_payload_copy_or_journal(self):
         with self.fixture() as flow:
             original = dict(flow.value); self.prepare_source(flow)

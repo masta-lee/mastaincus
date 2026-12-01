@@ -2,6 +2,10 @@
 
 本文件保留当前可用结论、未完成项及下一步。原完整版本证据已逐字节保存至 [历史台账](docs/archive/handoffs/HANDOFF-through-2a0309c0.md)，不是删除历史或改写旧发行包。
 
+2026-12-01 E04第二次完整规划精修：kernel131066B／04de90ed…完全不改；paired55967B／b7d5449004ffe046a222e55b1e74948b0cc851a35edba551067db69704fb60b3。新受信paired绑定仅在原source_transaction初次baseline赋值之前、普通inspect／新nonce／相同boot身份及未过期完整来源下，读取原来源已认证基线的私有SHA数据；原末尾boot_baseline完整重读／比较及全部planHash定义保留。回滚重激活、prepare、其它调用、旧nonce／失联来源／缺文件回原完整检查，篡改文件原样拒绝。基线独立数据文件沿原MAX_JOURNAL_BYTES32MiB，来源索引仍64KiB、两模块128／64KiB、55／59／60秒及最多两inspect不变；原43 paired函数AST保持，不改原内核执行函数。
+
+本批261内核控制自然0（100原Windows专用skip）、25 paired自然0（1原skip）、maintenance能力8、server-plan、安全加固、类型与server build自然0。额外误跑Windows全gateway40方法13错误、recovery-route11方法1错误均因原POSIX O_DIRECTORY／O_NOFOLLOW及回收夹具不适用于Windows，未修改产品文件检查来让它们通过；首次加固守卫未提供测试DATABASE_URL而拒绝，补原不可连接专用测试URL后通过。本批同提交Linux CI／完整native仍待，不能将便携通过算完整网关或内核实机。冻结logs/e04-baseline-reuse-20261201-r1/SOURCE_FREEZE.json。E03缓存批次f4134946已推两分支，源码CI46639279664／具名预览46639281179在途，旧72h失败及3116未读保持。
+
 2026-12-01 E03新批次：product435450B／SHA3d7d681a2034623c86946ae8b09c7f71cfe4ed8b6a4be25981fc65ea0226994e。原完整解析器、spend的12请求／20秒及207个其它原函数／全部非函数AST不改；只接入已认证索引解析结果的私有MAC数据缓存。MAC绑定完整压缩索引SHA、原包／版本／架构／archive／snapshot及当前已加载原解析器与缓存函数代码指纹；重用前仍走原keyring／InRelease签名指纹和完整索引SHA，之后核私有32B数据MAC key及精确memo结构、权限和MAC。该key仅保护源数据缓存，不替换平台／WG／SSH／发行身份，不赋予Expected或维护权限。未知／坏key、MAC、字段、上下文与文件拒绝且不重建标绿，memo容量或尺寸超过缓存上限仍走原完整解析。原晚解析耗尽预算的请求继续拒绝，缓存其已完成数据供下一独立准备复核。
 
 新一次性native源准备仅在新增有效MAC memo后最多3次，各次保留原预算并重核原boot、后端／PG进程、代码、配置、包基线、完整性、健康和资金；旧无进展／坏证据／新journal／漂移／第三次失败原样拒绝。故障前增加原boot后端启动完成及PG无共享只读资格，最多20秒／128读，无服务动作；真实启动失败、共享、漂移、回退时钟、晚成功及原query错误均拒绝。原故障SIGKILL8秒、确认20秒、恢复步骤和八阶段／原PG启动20秒保持。300 planner自然0（79原平台skip，含新增2个真实Linux文件控制待CI）、142完整lab自然0（5原skip），末次新进展／资格／vendor15控制自然0；server类型、安全修复、平台备份及中断守卫自然0。源码冻结logs/e03-authenticated-lookup-20261201-r1/SOURCE_FREEZE.json；新同来源CI／签名候选／ARM实际续接尚待，E03未完成。
