@@ -188,7 +188,32 @@ def native_apk_proof_summary(record):
     return record
 
 
+def native_inspection_summary(diagnostic):
+    if (type(diagnostic) is not dict or set(diagnostic) != {'reason', 'function', 'line', 'inspection'}
+            or type(diagnostic['reason']) is not str or diagnostic['reason'] != 'HARDENING_KERNEL_NATIVE_PLAN_UNAVAILABLE'
+            or type(diagnostic['function']) is not str or diagnostic['function'] != 'native_prepare' or type(diagnostic['line']) is not int
+            or not 0 < diagnostic['line'] < 100000):
+        return None
+    row = diagnostic['inspection']
+    if (type(row) is not dict or set(row) != {'phase', 'status', 'candidateVersion', 'expectedVersion', 'reason', 'sourceStep'}
+            or type(row['phase']) is not str or row['phase'] != 'inspected'
+            or type(row['status']) is not str or row['status'] not in {'available', 'blocked', 'up-to-date'}
+            or type(row['sourceStep']) is not int or row['sourceStep'] not in (0, 1)):
+        return None
+    for key in ('candidateVersion', 'expectedVersion'):
+        value = row[key]
+        if value is None and key == 'candidateVersion':
+            continue
+        if type(value) is not str or len(value) > 64 or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+', value):
+            return None
+    if row['reason'] is not None and (type(row['reason']) is not str or not re.fullmatch(r'HARDENING_[A-Z_]{1,90}', row['reason'])):
+        return None
+    return {'reason': diagnostic['reason'], 'function': diagnostic['function'], 'line': diagnostic['line'], 'inspection': dict(row)}
+
+
 def native_diagnostic_summary(diagnostic):
+    if type(diagnostic) is dict and 'inspection' in diagnostic:
+        return native_inspection_summary(diagnostic)
     if isinstance(diagnostic, dict) and 'apkProofs' in diagnostic:
         return native_apk_proof_summary(diagnostic)
     if isinstance(diagnostic, dict) and 'helper' in diagnostic:

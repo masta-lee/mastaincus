@@ -515,6 +515,17 @@ try:
                         module.fail(reason)
                 break
             if inspected['phase'] != 'inspected' or inspected['plan']['status'] != 'available' or inspected['plan']['candidateVersion'] != expected:
+                # Preserve the actual bounded plan that triggered this refusal.
+                # No identities, hashes, paths or transport data are published.
+                try:
+                    print('E04_NATIVE_PRODUCT_FAILURE ' + json.dumps({'reason': 'HARDENING_KERNEL_NATIVE_PLAN_UNAVAILABLE',
+                        'function': 'native_prepare', 'line': sys._getframe().f_lineno,
+                        'inspection': {'phase': inspected['phase'], 'status': inspected['plan']['status'],
+                            'candidateVersion': inspected['plan']['candidateVersion'], 'expectedVersion': expected,
+                            'reason': inspected['plan']['reason'], 'sourceStep': source_step}}, separators=(',', ':')),
+                        file=sys.stderr, flush=True)
+                except BaseException:
+                    pass
                 module.fail('HARDENING_KERNEL_NATIVE_PLAN_UNAVAILABLE')
             wire.update(action='prepare', expectedPlanHash=inspected['plan']['planHash'])
             state = {'version': 1, 'wire': wire, 'receipt': inspected, 'beforeKernel': os.uname().release, 'identity': module.runtime_identity()}

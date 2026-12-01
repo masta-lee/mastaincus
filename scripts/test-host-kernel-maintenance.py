@@ -585,6 +585,62 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
                 self.assertEqual(self.lab.native_diagnostic_summaries(fake_path, first=True), [])
                 self.assertEqual(self.lab.native_diagnostic_summaries(fake_path), [])
 
+    def inspection_diagnostic(self):
+        return {'reason': 'HARDENING_KERNEL_NATIVE_PLAN_UNAVAILABLE', 'function': 'native_prepare', 'line': 518,
+                'inspection': {'phase': 'inspected', 'status': 'available', 'candidateVersion': '6.12.119-r0',
+                               'expectedVersion': '6.12.118-r0', 'reason': None, 'sourceStep': 1}}
+
+    def test_native_unavailable_plan_preserves_actual_candidate_and_source_step(self):
+        row = self.inspection_diagnostic()
+        self.assertEqual(self.lab.native_diagnostic_summary(row), row)
+        for status, candidate, reason in [('blocked', None, 'HARDENING_KERNEL_SOURCE_PREPARED'),
+                                          ('up-to-date', None, None)]:
+            current = {**row, 'inspection': {**row['inspection'], 'status': status,
+                                            'candidateVersion': candidate, 'reason': reason}}
+            self.assertEqual(self.lab.native_diagnostic_summary(current), current)
+
+    def test_native_unavailable_plan_rejects_unknown_unbounded_or_custom_fields(self):
+        row = self.inspection_diagnostic()
+        class ForeignString(str): pass
+        changes = [('phase', []), ('phase', ForeignString('inspected')), ('status', {}), ('status', 'PRIVATE'),
+                   ('candidateVersion', 'PRIVATE'), ('candidateVersion', '1'*65+'.1.1-r0'),
+                   ('expectedVersion', None), ('reason', 'PRIVATE_TOKEN'), ('sourceStep', True), ('sourceStep', 2)]
+        invalid = [{**row, 'private': 'PRIVATE'}, {**row, 'inspection': {**row['inspection'], 'private': 'PRIVATE'}}]
+        invalid += [{**row, 'inspection': {**row['inspection'], key: value}} for key, value in changes]
+        for current in invalid:
+            with self.subTest(current=current): self.assertIsNone(self.lab.native_diagnostic_summary(current))
+
+    def test_native_unavailable_plan_reader_preserves_private_source_bytes(self):
+        row = self.inspection_diagnostic()
+        raw = b'E04_NATIVE_PRODUCT_FAILURE ' + json.dumps(row).encode() + b'\n'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'private.log'; path.write_bytes(raw)
+            self.assertEqual(self.lab.native_diagnostic_summaries(path), [row])
+            self.assertEqual(path.read_bytes(), raw)
+
+    def test_failed_native_plan_publication_preserves_original_refusal(self):
+        source = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
+        body = source.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+        nodes = [node for node in ast.walk(ast.parse(body)) if isinstance(node, ast.If) and
+                 any(isinstance(item, ast.Expr) and isinstance(item.value, ast.Call) and
+                     isinstance(item.value.func, ast.Attribute) and item.value.func.attr == 'fail' and
+                     item.value.args and isinstance(item.value.args[0], ast.Constant) and
+                     item.value.args[0].value == 'HARDENING_KERNEL_NATIVE_PLAN_UNAVAILABLE' for item in node.body)]
+        self.assertEqual(len(nodes), 1)
+        original = ValueError('HARDENING_KERNEL_NATIVE_PLAN_UNAVAILABLE')
+        def refused(code):
+            self.assertEqual(code, str(original)); raise original
+        def failed(*args, **kwargs): raise OSError('PRIVATE_DIAGNOSTIC_ERROR')
+        for target in ('json', 'print'):
+            scope = {'inspected': {'phase': 'inspected', 'plan': {'status': 'available',
+                'candidateVersion': '6.12.119-r0', 'reason': None}}, 'expected': '6.12.118-r0', 'source_step': 1,
+                'module': types.SimpleNamespace(fail=refused), 'sys': sys, 'json': json, 'print': lambda *args, **kwargs: None}
+            if target == 'json': scope['json'] = types.SimpleNamespace(dumps=failed)
+            else: scope['print'] = failed
+            try: exec(compile(ast.Module(body=nodes, type_ignores=[]), 'native-plan-guard', 'exec'), scope)
+            except ValueError as error: self.assertIs(error, original)
+            else: self.fail('Expected original native refusal')
+
     def metadata_native_namespace(self):
         source = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
         body = source.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
