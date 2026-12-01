@@ -3103,6 +3103,165 @@ class BeforeSnapshot(unittest.TestCase):
         for invalid in [body+body.replace(b'a'*64,b'b'*64),body.replace(b'pool/main/g/glibc/',b'pool/main/../../opt/'),body.replace(b'Size: 100',b'Size: 999999999999'),body.replace(b'Architecture: amd64',b'Architecture: amd64\nArchitecture: arm64')]:
             with self.assertRaisesRegex(ValueError,'SOURCE_REJECTED'):module.snapshot_package_record(lzma.compress(invalid),{},'libc6','2.41-12+deb13u4','amd64')
 
+class BeforeSnapshotIndex(unittest.TestCase):
+    @contextlib.contextmanager
+    def fixture(self):
+        import hashlib,json,stat
+        real_lstat=pathlib.Path.lstat
+        with tempfile.TemporaryDirectory()as name,contextlib.ExitStack()as stack:
+            temporary=pathlib.Path(name).resolve()
+            root=temporary/'before';root.mkdir();directory=temporary/'verify';directory.mkdir()
+            index=b'complete authenticated index';release=b'original signed InRelease'
+            signed={'sha256':{'main/binary-arm64/Packages.xz':{'sha256':hashlib.sha256(index).hexdigest(),'size':len(index)}},
+                    'fingerprints':['41587F7DB8C774BCCF131416762F67A0B2C39DE4']}
+            state=types.SimpleNamespace(root=root,directory=directory,index=index,release=release,signed=signed,clock=0,unsafe_directory=None)
+            def lstat(path):
+                info=real_lstat(path)
+                if stat.S_ISDIR(info.st_mode):
+                    return types.SimpleNamespace(st_mode=0o40777 if path==state.unsafe_directory else 0o40700,st_uid=0)
+                return info
+            def read(path,limit,private=False,content=False):
+                self.assertTrue(private and content);raw=path.read_bytes();self.assertLessEqual(len(raw),limit)
+                return {'content':raw}
+            def write(path,raw):
+                if path.exists():
+                    if path.read_bytes()!=raw:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+                else:
+                    with path.open('xb')as output:output.write(raw)
+            stack.enter_context(patch.object(pathlib.Path,'lstat',lstat))
+            stack.enter_context(patch.object(module,'runtime_payload_parents'))
+            stack.enter_context(patch.object(module,'runtime_payload_regular',side_effect=read))
+            stack.enter_context(patch.object(module,'write_runtime_evidence_file',side_effect=write))
+            stack.enter_context(patch.object(module,'sync_runtime_evidence_directory'))
+            stack.enter_context(patch.object(module.time,'monotonic',side_effect=lambda:state.clock))
+            state.network=stack.enter_context(patch.object(module,'snapshot_read',side_effect=lambda path,*args:release if path.endswith('InRelease')else index))
+            state.signature=stack.enter_context(patch.object(module,'snapshot_release_fields',return_value=signed))
+            def acquire(budget=None):
+                return module.authenticated_before_index(root,'debian','20261103T045527Z','arm64',directory,
+                    {'requests':0,'started':0}if budget is None else budget)
+            state.acquire=acquire
+            yield state
+
+    def test_complete_index_is_reauthenticated_without_new_network_on_retry(self):
+        with self.fixture()as flow:
+            first=flow.acquire();self.assertEqual(flow.network.call_count,2)
+            proof=next((flow.root/'indexes').glob('*/proof.json'));original=proof.read_bytes()
+            flow.network.reset_mock();second=flow.acquire()
+            self.assertEqual(second,first);flow.network.assert_not_called();self.assertEqual(flow.signature.call_count,2)
+            self.assertEqual(proof.read_bytes(),original)
+
+    def test_retry_does_not_reset_the_original_budget_or_accept_late_source(self):
+        with self.fixture()as flow:
+            flow.acquire();flow.network.reset_mock()
+            for budget,clock in [({'requests':12,'started':0},0),({'requests':0,'started':0},20),({'requests':0,'started':1},0)]:
+                flow.clock=clock;old=dict(budget)
+                with self.assertRaisesRegex(ValueError,'SOURCE_UNAVAILABLE'):flow.acquire(budget)
+                self.assertEqual(budget,old);flow.network.assert_not_called()
+        with self.fixture()as flow:
+            def late(*args):flow.clock=20;return flow.signed
+            flow.signature.side_effect=late
+            with self.assertRaisesRegex(ValueError,'SOURCE_UNAVAILABLE'):flow.acquire()
+            self.assertEqual(list((flow.root/'indexes').glob('*/proof.json')),[])
+
+    def test_bad_complete_index_has_no_published_proof(self):
+        for invalid in ('digest','size'):
+            with self.subTest(invalid=invalid),self.fixture()as flow:
+                record=flow.signed['sha256']['main/binary-arm64/Packages.xz']
+                record['sha256'if invalid=='digest'else'size']='0'*64 if invalid=='digest'else len(flow.index)+1
+                with self.assertRaisesRegex(ValueError,'SOURCE_REJECTED'):flow.acquire()
+                self.assertEqual(list((flow.root/'indexes').glob('*/proof.json')),[])
+
+    def test_cached_signature_or_archive_binding_change_stays_refused(self):
+        import json
+        for invalid in ('signature','index','architecture','snapshot','extra','boolean-version','duplicate'):
+            with self.subTest(invalid=invalid),self.fixture()as flow:
+                flow.acquire();flow.network.reset_mock()
+                proof=next((flow.root/'indexes').glob('*/proof.json'));row=json.loads(proof.read_bytes())
+                if invalid=='signature':flow.signature.side_effect=ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+                elif invalid=='index':(proof.parent/'Packages.xz').write_bytes(b'x'*len(flow.index))
+                elif invalid=='architecture':row['architecture']='amd64'
+                elif invalid=='snapshot':row['snapshotTime']='20261104T045527Z'
+                elif invalid=='extra':row['unreviewed']=True
+                elif invalid=='boolean-version':row['version']=True
+                if invalid=='duplicate':proof.write_bytes(proof.read_bytes().replace(b'{',b'{"version":1,',1))
+                elif invalid not in ('signature','index'):proof.write_text(json.dumps(row))
+                before={file.name:file.read_bytes()for file in proof.parent.iterdir()}
+                with self.assertRaisesRegex(ValueError,'SOURCE_REJECTED'):flow.acquire()
+                flow.network.assert_not_called();self.assertEqual(before,{file.name:file.read_bytes()for file in proof.parent.iterdir()})
+
+    def test_unknown_or_unsafe_cache_directory_refused(self):
+        with self.fixture()as flow:
+            flow.unsafe_directory=flow.root
+            with self.assertRaisesRegex(ValueError,'UNTRUSTED_PATH'):flow.acquire()
+            flow.network.assert_not_called()
+        with self.fixture()as flow:
+            flow.acquire();flow.network.reset_mock()
+            proof=next((flow.root/'indexes').glob('*/proof.json'));(proof.parent/'unknown').write_bytes(b'untouched')
+            with self.assertRaisesRegex(ValueError,'SOURCE_REJECTED'):flow.acquire()
+            flow.network.assert_not_called();self.assertEqual((proof.parent/'unknown').read_bytes(),b'untouched')
+
+    def test_partial_conflicting_evidence_is_not_overwritten(self):
+        with self.fixture()as flow:
+            flow.acquire();proof=next((flow.root/'indexes').glob('*/proof.json'));proof.unlink()
+            (proof.parent/'Packages.xz').write_bytes(b'original partial failure evidence')
+            with self.assertRaisesRegex(ValueError,'SOURCE_REJECTED'):flow.acquire()
+            self.assertFalse(proof.exists());self.assertEqual((proof.parent/'Packages.xz').read_bytes(),b'original partial failure evidence')
+
+@unittest.skipUnless(hasattr(os,'geteuid')and os.geteuid()==0,'Linux/root cache filesystem controls')
+class BeforeSnapshotIndexNative(unittest.TestCase):
+    @contextlib.contextmanager
+    def fixture(self):
+        import hashlib
+        with tempfile.TemporaryDirectory(prefix='e03-before-index-native-',dir='/root')as name,contextlib.ExitStack()as stack:
+            root=pathlib.Path(name).resolve()/'before';root.mkdir(mode=0o700)
+            directory=root.parent/'verify';directory.mkdir(mode=0o700)
+            index=b'complete native index';release=b'signed source fixture'
+            signed={'sha256':{'main/binary-arm64/Packages.xz':{'sha256':hashlib.sha256(index).hexdigest(),'size':len(index)}},
+                    'fingerprints':['41587F7DB8C774BCCF131416762F67A0B2C39DE4']}
+            state=types.SimpleNamespace(root=root,index=index)
+            state.network=stack.enter_context(patch.object(module,'snapshot_read',side_effect=lambda path,*args:release if path.endswith('InRelease')else index))
+            state.signature=stack.enter_context(patch.object(module,'snapshot_release_fields',return_value=signed))
+            stack.enter_context(patch.object(module.time,'monotonic',return_value=0))
+            state.acquire=lambda:module.authenticated_before_index(root,'debian','20261103T045527Z','arm64',directory,{'requests':0,'started':0})
+            yield state
+
+    def test_real_private_files_are_immutable_and_rechecked(self):
+        import stat
+        with self.fixture()as flow:
+            first=flow.acquire();proof=next((flow.root/'indexes').glob('*/proof.json'))
+            before={p.name:(p.read_bytes(),p.stat())for p in proof.parent.iterdir()}
+            self.assertEqual(set(before),{'InRelease','Packages.xz','proof.json'})
+            for name,(raw,info)in before.items():
+                self.assertEqual(stat.S_IMODE(info.st_mode),0o600);self.assertEqual(info.st_uid,0);self.assertEqual(info.st_nlink,1)
+            flow.network.reset_mock();self.assertEqual(flow.acquire(),first);flow.network.assert_not_called()
+            self.assertEqual(flow.signature.call_count,2)
+            for name,(raw,info)in before.items():
+                current=proof.parent/name;self.assertEqual(current.read_bytes(),raw)
+                after=current.stat();self.assertEqual((after.st_ino,after.st_mtime_ns,after.st_ctime_ns),(info.st_ino,info.st_mtime_ns,info.st_ctime_ns))
+
+    def test_real_unsafe_cache_files_are_refused_without_repair(self):
+        for case in ('mode','directory','symlink','hardlink','owner','content','extra'):
+            with self.subTest(case=case),self.fixture()as flow:
+                flow.acquire();proof=next((flow.root/'indexes').glob('*/proof.json'));index=proof.parent/'Packages.xz'
+                if case=='mode':index.chmod(0o666)
+                elif case=='directory':proof.parent.chmod(0o777)
+                elif case=='symlink':
+                    actual=flow.root/'original-index';index.rename(actual);index.symlink_to(actual)
+                elif case=='hardlink':os.link(index,flow.root/'original-index')
+                elif case=='owner':os.chown(index,65534,65534)
+                elif case=='content':index.write_bytes(b'x'*len(flow.index))
+                else:(proof.parent/'unknown').write_bytes(b'evidence')
+                retained=proof.read_bytes();flow.network.reset_mock()
+                with self.assertRaises((ValueError,OSError)):flow.acquire()
+                flow.network.assert_not_called();self.assertEqual(proof.read_bytes(),retained)
+
+    def test_real_conflicting_partial_cache_cannot_be_completed(self):
+        with self.fixture()as flow:
+            flow.acquire();proof=next((flow.root/'indexes').glob('*/proof.json'));proof.unlink()
+            index=proof.parent/'Packages.xz';index.write_bytes(b'original incomplete evidence')
+            with self.assertRaisesRegex(ValueError,'SOURCE_REJECTED'):flow.acquire()
+            self.assertFalse(proof.exists());self.assertEqual(index.read_bytes(),b'original incomplete evidence')
+
 class RuntimePayload(unittest.TestCase):
     @staticmethod
     def fixture():

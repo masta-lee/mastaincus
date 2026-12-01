@@ -4,6 +4,14 @@
 
 2026-12-01 owner要求“看交接本和代码情况，接着做”，已恢复原20项安全整改及S11／E03／E04验收。Gemini保存起点为1f553a7361d78f9c9a9fb4110154e2dd0e892726；三个备份隔离测试修复的源码CI46394939246已30／30成功，独立NS46394942485的AMD64／ARM64通过，完整内核任务预期跳过。本轮接续阶段按下列实际冻结和CI回执继续保存，未新发行或部署；原72小时终点2026-11-30T09:05:07.355Z已过且未完成，不能重置或宣布通过。下文11月30日“停止新增”与327源码状态是转交时历史快照，由本条恢复授权和最新证据取代。
 
+最近已核完整阶段为 d12959f0536695a7d0e0dd8594de22a80847277d：[源码CI46539458981](https://github.com/masta-lee/mastaincus/actions/runs/46539458981)已30／30成功；[具名完整预览46539520432](https://github.com/masta-lee/mastaincus/actions/runs/46539520432)17项必需成功／Release预期跳过，双fresh及10旧worker升级均通过。两架构完整fresh日志已一次私有保存并核原job／headSha，均实际报告fullActivation、幂等、自然timer与重复、两份核验dump、配置身份资金保持、恢复hold／坏回执零launch、共享PG零重启。sourceGate仍False，只翻测试编译常量，nativePackageUpdates仍False；这证明运行库自动激活路线，不代表自动包升级或生产已生效。安全摘要：logs/e03-before-index-resume-20261201-r1/D129_NATIVE_PREVIEW.json。
+
+本批E03新增已认证Before索引续接：product429373B／SHAb466c6f72b4fee340fb3b4214aa7633c33d35b920d92e1fad3f0fef277addf54。仅原authenticated_before_snapshot接线及新authenticated_before_index，206个其它原顶层函数、所有非函数AST、原12请求／20秒、gpgv／签名指纹／历史日期、包全SHA／版本架构／控制脚本、原complete包proof及GateFalse保持。完整签名与索引SHA通过后才在root私有目录保存固定archive／snapshot／架构索引证据；每次重用仍重新验原keyring、InRelease与全索引SHA，proof最后发布，缺失／冲突／篡改／链接／属主权限／未知文件／超时仍拒绝，不赋予Expected或安装权限。旧9e记录保留，新worker／adapter完整pin已同步；lab只增加该已审完整sourceSHA，原spend闭包不改。
+
+本批本地planner287方法自然0（210执行／77原平台或新增Linux专用skip），controller lab122自然0（5原平台skip）、28自动控制、server类型、安全修复、平台备份及中断守卫均自然0；新增3个真实Linux/root文件控制将由既有sudo全量CI执行。首次便携测试误用Windows短路径别名，严格目录检查正确拒绝，已让夹具先resolve真实路径，产品检查不放宽。新同提交源码CI、签名候选与ARM完整事务待实际终态；不能把索引续接实现或本地通过当原ARM超时已修复。
+
+B当前只读取证r2已自然0／42.055822秒，原reader及远端collector字节不变；2份数据库完整catalog及2273074B输出私有保存，前／dump／后三个序列同为4349，未写DB／服务、未建accepted checkpoint、未启动VM或读取3116。r1在本机把超过1MiB的结果一次交给原NTFS WriteFile块守卫而拒绝；r2按原1MiB分块且核最终长度／私有身份，4MiB输出／3读／300秒不变，3个写入控制通过。4349超过旧3572接续上限4084，原72h已过且未完成，旧规则继续拒绝，当前七组保护与历史专项仍待审。入口：logs/security-b-current-capture-20261201-r2/。
+
 48a5d58a942a4d36396394559753519a0d6eb984 已推送 main 和 codex/financial-integrity-audit。同提交[源码 CI 46524305789](https://github.com/masta-lee/mastaincus/actions/runs/46524305789)终态为27成功／3失败（30项）；[完整预览 46524307934](https://github.com/masta-lee/mastaincus/actions/runs/46524307934)为15成功／双fresh失败／Release预期跳过。10个原旧worker升级场景全部成功，包含此前失败的ARM rollback/current，新启动回执验证已有实机证据。源码三失败均为原产品远端写入前的POOL_DISK_OPERATIONS_PENDING；双fresh分别为首次timer尚未生成status.json、共享PG测试错误要求databaseActivation字段不存在。原完整失败日志与固定job来源保存在仓库外，安全摘要入口为logs/security-ci-48a-20261201-r1/及logs/e03-preview-48a-20261201-r1/。
 
 本批仅修测试入口：原prepareEmptyPoolDisk每次全门禁调用，最多原90秒单调期限内等待明确忙状态或false，未知错误／非法结果／时钟回退／晚成功仍拒绝；真正缺少status时通过原完整inventory／persist生成并重新核私有文件，现有失败或观测到的链接／竞态不覆盖；共享PG必须准确留下pending／SYSTEM_SECURITY_DATABASE_UNREVIEWED，同时保原PG PID/start、maps、业务数据与备份receipt.database为None。产品库存脚本9e17814c…及自动许可False保持。当前host-pool守卫、server类型、28个自动入口控制均自然0；本轮完整system-update守卫session91334已自然0，193个真实Bash控制通过。注册controller lab122方法自然0（5个原Windows平台skip）的接续证据保持。新提交的同来源源码CI与完整预览仍待，不能把本地修复当完整恢复／ARM系统事务／内核通过。
@@ -29,11 +37,11 @@ Owner最新要求停止新增修复、详细交接给Gemini。交接入口：[�
 | 唯一维护仓库 | [masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，公开；main 与工作分支分批同步 |
 | 原正式版 | [v1.8.14](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.14)；原 tar、签名、校验及 tag 保持 |
 | 原配套 Agent | [v1.0.16](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.16) |
-| 最近已核源码 CI | 48a5d58a942a4d36396394559753519a0d6eb984 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46524305789) 已终态27成功／3个原生开通失败；本批测试入口修复待新同提交CI。Gemini起点1f553a73的30／30及独立NS双架构通过仍按原来源保留 |
-| 最近完整预览 | 48a5d58a的[预览](https://github.com/masta-lee/mastaincus/actions/runs/46524307934)15成功／双fresh失败／Release跳过；10个旧worker升级全部成功。双fresh测试修复待新同来源实机 |
+| 最近已核源码 CI | d12959f0536695a7d0e0dd8594de22a80847277d 的 [CI](https://github.com/masta-lee/mastaincus/actions/runs/46539458981) 已30／30成功；原48a三原生开通失败保留。本批b466 Before索引续接待新同提交CI |
+| 最近完整预览 | d12959f0的[预览](https://github.com/masta-lee/mastaincus/actions/runs/46539520432)17项必需成功／Release跳过，双fresh与10旧worker升级全过；自动运行库激活／共享PG控制的原生日志已独立核。本批新产品待新候选 |
 | 最近完整成功预览 | f9a9ea0d 的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/46310675669) 17项必需任务通过，含双首装及原worker升级／回滚；Release预期跳过，最近独立核包仍为f84 |
 | 最近独立核过的测试包 | v1.8.14-test.f84b6a7。各321源码、8个ELF、原签名及反控、权限／全部链接／完整归档通过；AMD64 221419043B／SHA2156da9c…、ARM64 220471293B／SHAae1465ac…。completion SHAdfc9c6dc…，两次证据复核通过，原双包证据保留 |
-| 最新已保存产品修复 | f9a9ea0d保留完整最终cache SHA并修正内核时钟等待顺序；E03客户端自动恢复及旧夹具修复已保存并通过后续CI。当前四份E04精修仍未提交，原59秒、完整签名及管理身份保持；未新发行／部署 |
+| 本批产品修复 | E03 Before索引续接b466c6f7…；完整认证缓存只减少下一次原重试的索引网络读取，不改20秒或原安装权限。E04模板8801fb45…／空许可矩阵保持，完整ARM事务及内核冷准备接续继续；未新发行／部署 |
 | 已保存 CI 修复 | 47accbab：原 v1.8.14 两个固定资产下载最多 3 次、每次独立临时目录；原 SHA 保持。真实 Bash 故障控制、同提交 CI／完整预览通过；线上该轮首次下载成功，不冒称发生过真实重试 |
 | 当前安装精修 | 31b10f94已推送main和工作分支。installer 3cc6304b…、guard 221a4506…；完整包认证后续接、原配置／证书保持、真实身份残留写前拒绝及失败传播。Windows完整守卫自然0（877.934秒），同提交Linux双架构各69续接／25文件操作／7升级控制通过且无跳过；未正式发布或生产部署 |
 | 本批实质修复 | 库存读取 template 87f84759…；测试 8a88d4a6…，Linux 89/89、零跳过、原环境保持；已随当前31b10f94通过源码CI及完整双架构预览 |

@@ -673,6 +673,77 @@ def complete_runtime_fixed_evidence(path,data):
     finally:os.close(fd)
     sync_runtime_evidence_directory(path.parent)
 
+def authenticated_before_index(root,archive,snapshot_time,architecture,directory,budget):
+    # A failed Before lookup may already have authenticated the complete
+    # release/index. Keep that source evidence for the next original retry;
+    # it is never an Expected archive or permission to install anything.
+    if archive not in DEBIAN_SNAPSHOT_KEYS or not isinstance(snapshot_time,str)or not re.fullmatch(r'\d{8}T\d{6}Z',snapshot_time)or architecture not in ['amd64','arm64','all']:
+        raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+    def remaining():
+        elapsed=time.monotonic()-budget['started']
+        if budget['requests']>=12 or not 0<=elapsed<20:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE')
+    def private_directory(path):
+        runtime_payload_parents(path)
+        info=path.lstat()
+        if not stat.S_ISDIR(info.st_mode)or info.st_uid!=0 or info.st_mode&0o077 or path.resolve()!=path:
+            raise ValueError('SYSTEM_SECURITY_UNTRUSTED_PATH')
+    remaining();private_directory(root)
+    parent=root/'indexes';parent.mkdir(mode=0o700,exist_ok=True);private_directory(parent)
+    index_architecture='amd64'if architecture=='all'else architecture
+    key=hashlib.sha256((archive+'\n'+snapshot_time+'\n'+index_architecture).encode()).hexdigest()
+    cache=parent/key
+    if runtime_path_present(cache):
+        private_directory(cache)
+        if {path.name for path in cache.iterdir()}-{'InRelease','Packages.xz','proof.json'}:
+            raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+    cached=runtime_path_present(cache/'proof.json')
+    suite='trixie-security'if archive=='debian-security'else'trixie'
+    base='/archive/'+archive+'/'+snapshot_time+'/dists/'+suite+'/'
+    if cached:
+        inrelease=runtime_payload_regular(cache/'InRelease',2*1024*1024,private=True,content=True)['content']
+    else:
+        inrelease=snapshot_read(base+'InRelease',2*1024*1024,budget)
+    # Recheck the original keyring, pinned signing fingerprints and historical
+    # release on every use; the cache's JSON is not a signature authority.
+    signed=snapshot_release_fields(inrelease,archive,snapshot_time,directory)
+    index_record=signed['sha256'].get('main/binary-'+index_architecture+'/Packages.xz')
+    if not isinstance(index_record,dict)or not 0<index_record['size']<=64*1024*1024:
+        raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+    if cached:
+        index=runtime_payload_regular(cache/'Packages.xz',64*1024*1024,private=True,content=True)['content']
+    else:
+        index=snapshot_read(base+'main/binary-'+index_architecture+'/Packages.xz',64*1024*1024,budget,index_record['sha256'])
+    if len(index)!=index_record['size']or hashlib.sha256(index).hexdigest()!=index_record['sha256']:
+        raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+    proof={'version':1,'archive':archive,'snapshotTime':snapshot_time,'architecture':index_architecture,
+           'releaseSha256':hashlib.sha256(inrelease).hexdigest(),'indexSha256':index_record['sha256'],
+           'indexSize':index_record['size'],'fingerprints':signed['fingerprints']}
+    remaining()
+    if cached:
+        def pairs(items):
+            value={}
+            for name,item in items:
+                if name in value:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+                value[name]=item
+            return value
+        stored=json.loads(runtime_payload_regular(cache/'proof.json',65536,private=True,content=True)['content'],object_pairs_hook=pairs)
+        if type(stored)is not dict or type(stored.get('version'))is not int or stored!=proof:
+            raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+    else:
+        cache.mkdir(mode=0o700,exist_ok=True);private_directory(cache)
+        if {path.name for path in cache.iterdir()}-{'InRelease','Packages.xz','proof.json'}:
+            raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+        # Publish proof last. Partial or conflicting files remain evidence and
+        # cannot be reused without a fresh complete authentication above.
+        for name,raw in [('InRelease',inrelease),('Packages.xz',index),('proof.json',json.dumps(proof,sort_keys=True,separators=(',',':')).encode())]:
+            write_runtime_evidence_file(cache/name,raw)
+        sync_runtime_evidence_directory(cache);sync_runtime_evidence_directory(parent);sync_runtime_evidence_directory(root)
+    private_directory(root);private_directory(parent);private_directory(cache)
+    if {path.name for path in cache.iterdir()}!={'InRelease','Packages.xz','proof.json'}:
+        raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+    remaining()
+    return inrelease,signed,index
+
 def authenticated_before_snapshot(name,version,architecture,original=None):
     import urllib.parse
     if not re.fullmatch(r'[a-z0-9+.-]+',name)or not re.fullmatch(r'[0-9A-Za-z.+:~_\-]{1,200}',version)or architecture not in ['amd64','arm64','all']:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
@@ -706,10 +777,11 @@ def authenticated_before_snapshot(name,version,architecture,original=None):
             if not candidates:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE')
         for archive,snapshot_time in candidates:
             base='/archive/'+archive+'/'+snapshot_time+'/';suite='trixie-security'if archive=='debian-security'else'trixie'
-            if not (cache/'proof.json').exists():inrelease=snapshot_read(base+'dists/'+suite+'/InRelease',2*1024*1024,budget)
-            signed=snapshot_release_fields(inrelease,archive,snapshot_time,verify_directory);index_path='main/binary-'+('amd64'if architecture=='all'else architecture)+'/Packages.xz';index_record=signed['sha256'].get(index_path)
+            if not (cache/'proof.json').exists():
+                inrelease,signed,index=authenticated_before_index(root,archive,snapshot_time,architecture,verify_directory,budget)
+            else:signed=snapshot_release_fields(inrelease,archive,snapshot_time,verify_directory)
+            index_path='main/binary-'+('amd64'if architecture=='all'else architecture)+'/Packages.xz';index_record=signed['sha256'].get(index_path)
             if not isinstance(index_record,dict)or not 0<index_record['size']<=64*1024*1024:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
-            if not (cache/'proof.json').exists():index=snapshot_read(base+'dists/'+suite+'/'+index_path,64*1024*1024,budget,index_record['sha256'])
             if len(index)!=index_record['size']or hashlib.sha256(index).hexdigest()!=index_record['sha256']:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
             match=snapshot_package_record(index,signed,name,version,architecture)
             if match is None:

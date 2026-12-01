@@ -253,14 +253,14 @@ def backend_drain_failure_reason(error, reason):
 
 
 def register_snapshot_budget_source(module, path):
-    """Bind the unchanged 9e snapshot reader and its actual budget closure."""
+    """Bind reviewed inventory sources and the unchanged snapshot budget closure."""
     global SNAPSHOT_BUDGET_SOURCE
     SNAPSHOT_BUDGET_SOURCE = None
     try:
         filename = str(path)
         source = FAILURE_SOURCES.get(filename)
         if (type(module) is not types.ModuleType or source is None or source['label'] != 'P'
-                or source['sourceSha256'] != '9e17814cafdf4a20cc72fdd7ed54c5589bc2b30c8f827eddb493c7212bb0a432'):
+                or source['sourceSha256'] not in {'9e17814cafdf4a20cc72fdd7ed54c5589bc2b30c8f827eddb493c7212bb0a432', 'b466c6f72b4fee340fb3b4214aa7633c33d35b920d92e1fad3f0fef277addf54'}):
             return False
         reader = module.__dict__.get('snapshot_read')
         if (type(reader) is not types.FunctionType or reader.__globals__ is not module.__dict__
