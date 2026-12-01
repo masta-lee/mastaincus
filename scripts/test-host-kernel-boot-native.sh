@@ -496,7 +496,8 @@ def owned_preparation_retry(wire, error):
         if (saved['phase'] != 'prepared-artifacts' or saved['prepareHash'] != module.ZERO or
                 saved['identity'] != module.identity_fields(wire) or saved['plan']['planHash'] != wire['expectedPlanHash']):
             return False
-        journal = module.optional_journal()
+        journal_path = module.ROOT / 'kernel-maintenance.json'
+        journal = module.validate_journal(module.strict_json(module.read(journal_path, private=True, limit=module.MAX_JOURNAL_BYTES))) if module.journal_present(journal_path) else None
         if journal is not None and (journal['phase'] not in {'activated', 'rolled-back'} or
                 journal['identity']['requestId'] == wire['requestId'] or any(journal['identity'][key] != wire[key]
                     for key in ('nodeId', 'identityHash', 'recipe', 'architecture'))):

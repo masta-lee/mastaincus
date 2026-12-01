@@ -5650,10 +5650,14 @@ class KernelNativePreparationResumeTests(unittest.TestCase):
         self.wire = {**base_request(), 'action': 'prepare', 'expectedPlanHash': 'a'*64}
         self.saved = {'phase': 'prepared-artifacts', 'prepareHash': module.ZERO,
             'identity': module.identity_fields(self.wire), 'plan': {'planHash': self.wire['expectedPlanHash']}}
+        self.prior = None
         self.subject = types.SimpleNamespace(ROOT=Path('/owned-test-root'), ZERO=module.ZERO,
             MAX_JOURNAL_BYTES=module.MAX_JOURNAL_BYTES, identity_fields=module.identity_fields,
-            journal_present=lambda path: True, read=lambda *args, **kwargs: b'{}',
-            strict_json=lambda raw: {}, validate_journal=lambda raw: copy.deepcopy(self.saved), optional_journal=lambda: None)
+            journal_present=lambda path: path.name == 'preparation.json' or self.prior is not None,
+            read=lambda path, **kwargs: b'prepared' if path.name == 'preparation.json' else b'journal',
+            strict_json=lambda raw: raw,
+            validate_journal=lambda raw: copy.deepcopy(self.saved if raw == b'prepared' else self.prior))
+        self.helper_node = node
         namespace = {'module': self.subject}
         exec(compile(ast.Module(body=[node], type_ignores=[]), 'original-native-preparation-helper', 'exec'), namespace)
         self.retry = namespace['owned_preparation_retry']
@@ -5691,14 +5695,21 @@ class KernelNativePreparationResumeTests(unittest.TestCase):
 
     def test_only_a_different_matching_terminal_journal_can_remain(self):
         prior = {'phase': 'rolled-back', 'identity': {**self.saved['identity'], 'requestId': str(uuid.uuid4())}}
-        self.subject.optional_journal = lambda: prior
+        self.prior = prior
         self.assertTrue(self.retry(self.wire, self.error))
         for journal in [{**prior, 'phase': 'prepared-artifacts'},
                 {**prior, 'identity': self.saved['identity']},
                 {**prior, 'identity': {**prior['identity'], 'identityHash': 'c'*64}}]:
             with self.subTest(phase=journal['phase']):
-                self.subject.optional_journal = lambda journal=journal: journal
+                self.prior = journal
                 self.assertFalse(self.retry(self.wire, self.error))
+
+    def test_helper_uses_only_existing_product_module_readers(self):
+        referenced = {node.attr for node in ast.walk(self.helper_node) if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name) and node.value.id == 'module'}
+        self.assertTrue(referenced)
+        for name in referenced:
+            with self.subTest(name=name): self.assertTrue(hasattr(module, name))
 
     def test_native_loop_counts_expired_calls_and_allows_only_one_owned_retry(self):
         raw = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()

@@ -1259,7 +1259,7 @@ install_postgresql() {
     local pg_key
     pg_key=$(mktemp) || return "$?"
     if ! curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 15 --max-time 60 \
-        https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$pg_key" ||
+        https://apt.postgresql.org/pub/repos/apt/ACCC4CF8.asc -o "$pg_key" ||
        [[ $(sha256sum "$pg_key" | awk '{print $1}') != 0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76 ]]; then
         rm -f "$pg_key"; error 'PostgreSQL 软件源签名身份校验失败'; return 1
     fi
