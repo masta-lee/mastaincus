@@ -744,6 +744,89 @@ def authenticated_before_index(root,archive,snapshot_time,architecture,directory
     remaining()
     return inrelease,signed,index
 
+def before_lookup_source():
+    import marshal,types
+    fingerprints=[]
+    for function in (snapshot_package_record,before_lookup_cache,authenticated_before_lookup,before_lookup_source):
+        for depth in range(8):
+            if type(function)is not types.FunctionType:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+            fingerprints.append(marshal.dumps(function.__code__))
+            wrapped=getattr(function,'__wrapped__',None)
+            if wrapped is None:break
+            function=wrapped
+        else:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+    return hashlib.sha256(b'\0'.join(fingerprints)).hexdigest()
+
+def before_lookup_cache(root):
+    import secrets
+    def private(path):
+        runtime_payload_parents(path);info=path.lstat()
+        if not stat.S_ISDIR(info.st_mode)or info.st_uid!=0 or info.st_mode&0o077 or path.resolve()!=path:
+            raise ValueError('SYSTEM_SECURITY_UNTRUSTED_PATH')
+    private(root);directory=root/'lookups';directory.mkdir(mode=0o700,exist_ok=True);private(directory)
+    entries=list(directory.iterdir())
+    if len(entries)>512 or any(not re.fullmatch('[a-f0-9]{64}\\.json',path.name)for path in entries):
+        raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+    key_path=root/'lookup-auth.key'
+    if not runtime_path_present(key_path):
+        if entries:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+        write_runtime_evidence_file(key_path,secrets.token_bytes(32));sync_runtime_evidence_directory(root)
+    key=runtime_payload_regular(key_path,32,private=True,content=True)
+    if key['mode']!=0o600 or type(key['size'])is not int or key['size']!=32 or type(key['content'])is not bytes or len(key['content'])!=32:
+        raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+    return directory,key['content'],len(entries)
+
+def authenticated_before_lookup(root,archive,snapshot_time,index,name,version,architecture):
+    # This memo authenticates data derived by our original complete parser.
+    # It grants neither Expected package authority nor a maintenance action.
+    # Its random MAC key belongs only to this private source-data cache;
+    # platform, gateway, SSH and release identities are never changed.
+    import hmac
+    if type(archive)is not str or archive not in DEBIAN_SNAPSHOT_KEYS or type(snapshot_time)is not str or not re.fullmatch(r'\d{8}T\d{6}Z',snapshot_time)or type(index)is not bytes or not 0<len(index)<=64*1024*1024 or type(name)is not str or not re.fullmatch(r'[a-z0-9+.-]+',name)or type(version)is not str or not re.fullmatch(r'[0-9A-Za-z.+:~_\-]{1,200}',version)or type(architecture)is not str or architecture not in ['amd64','arm64','all']:
+        raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+    source_sha256=before_lookup_source()
+    directory,key,count=before_lookup_cache(root)
+    scope={'kind':'debian-before-lookup','archive':archive,'snapshotTime':snapshot_time,
+           'indexSha256':hashlib.sha256(index).hexdigest(),'package':name,'version':version,
+           'architecture':architecture,'sourceSha256':source_sha256}
+    def encoded(value):return json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+    path=directory/(hashlib.sha256(encoded(scope)).hexdigest()+'.json')
+    def valid_result(value):
+        if value is None:return None
+        if type(value)is not dict or set(value)!={'record','filename'}:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+        record,filename=value['record'],value['filename']
+        if type(record)is not dict or set(record)!={'package','version','architecture','sha256','size'}or any(record.get(field)!=scope[field]for field in ['package','version','architecture']):raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+        if type(record['sha256'])is not str or not re.fullmatch('[a-f0-9]{64}',record['sha256'])or type(record['size'])is not int or not 8<record['size']<=256*1024*1024 or type(filename)is not str or not re.fullmatch(r'pool/main/[A-Za-z0-9_+./:~\-]+\.deb',filename)or '..'in filename.split('/'):
+            raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+        return record,filename
+    if runtime_path_present(path):
+        def pairs(items):
+            value={}
+            for field,item in items:
+                if field in value:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+                value[field]=item
+            return value
+        def constant(_):raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+        proof=runtime_payload_regular(path,65536,private=True,content=True)
+        if proof['mode']!=0o600:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+        row=json.loads(proof['content'],object_pairs_hook=pairs,parse_constant=constant)
+        if type(row)is not dict or set(row)!={'version','scope','result','mac'}or type(row['version'])is not int or row['version']!=1 or type(row['scope'])is not dict or row['scope']!=scope or type(row['mac'])is not str or not re.fullmatch('[a-f0-9]{64}',row['mac']):
+            raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+        body={field:row[field]for field in ('version','scope','result')}
+        if not hmac.compare_digest(row['mac'],hmac.new(key,b'PayIncus-before-lookup-v1\n'+encoded(body),hashlib.sha256).hexdigest()):
+            raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+        return valid_result(row['result'])
+    if count>=512:return snapshot_package_record(index,{},name,version,architecture)
+    match=snapshot_package_record(index,{},name,version,architecture)
+    result=None if match is None else {'record':match[0],'filename':match[1]}
+    valid_result(result)
+    body={'version':1,'scope':scope,'result':result}
+    row={**body,'mac':hmac.new(key,b'PayIncus-before-lookup-v1\n'+encoded(body),hashlib.sha256).hexdigest()}
+    raw=encoded(row)
+    if len(raw)>65536:return match
+    write_runtime_evidence_file(path,raw);sync_runtime_evidence_directory(directory)
+    return match
+
 def authenticated_before_snapshot(name,version,architecture,original=None):
     import urllib.parse
     if not re.fullmatch(r'[a-z0-9+.-]+',name)or not re.fullmatch(r'[0-9A-Za-z.+:~_\-]{1,200}',version)or architecture not in ['amd64','arm64','all']:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
@@ -783,7 +866,7 @@ def authenticated_before_snapshot(name,version,architecture,original=None):
             index_path='main/binary-'+('amd64'if architecture=='all'else architecture)+'/Packages.xz';index_record=signed['sha256'].get(index_path)
             if not isinstance(index_record,dict)or not 0<index_record['size']<=64*1024*1024:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
             if len(index)!=index_record['size']or hashlib.sha256(index).hexdigest()!=index_record['sha256']:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
-            match=snapshot_package_record(index,signed,name,version,architecture)
+            match=authenticated_before_lookup(root,archive,snapshot_time,index,name,version,architecture)
             if match is None:
                 if (verify_directory/'InRelease').exists():(verify_directory/'InRelease').unlink()
                 continue

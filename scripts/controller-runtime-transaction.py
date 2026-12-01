@@ -48,6 +48,61 @@ def simulate(module, targets, before):
     return sorted(changes)
 
 
+def prepared_lookup_ids(module):
+    import hashlib,hmac
+    root=Path('/var/lib/incudal-system-security/before-sources')
+    if not module.runtime_path_present(root/'lookups'):return frozenset()
+    directory,key,count=module.before_lookup_cache(root)
+    source=module.before_lookup_source();seen=set()
+    for path in directory.iterdir():
+        proof=module.runtime_payload_regular(path,65536,private=True,content=True)
+        check(proof['mode']==0o600,'SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+        def pairs(items):
+            value={}
+            for field,item in items:
+                check(field not in value,'SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED');value[field]=item
+            return value
+        row=json.loads(proof['content'],object_pairs_hook=pairs)
+        check(type(row)is dict and set(row)=={'version','scope','result','mac'}and type(row['version'])is int and row['version']==1,
+              'SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+        scope=row['scope']
+        check(type(scope)is dict and set(scope)=={'kind','archive','snapshotTime','indexSha256','package','version','architecture','sourceSha256'}and
+              scope.get('kind')=='debian-before-lookup','SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+        expected_name=hashlib.sha256(json.dumps(scope,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()+'.json'
+        check(path.name==expected_name,'SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+        body={field:row[field]for field in ('version','scope','result')}
+        raw=json.dumps(body,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+        check(type(row['mac'])is str and re.fullmatch('[a-f0-9]{64}',row['mac'])and
+              hmac.compare_digest(row['mac'],hmac.new(key,b'PayIncus-before-lookup-v1\n'+raw,hashlib.sha256).hexdigest()),
+              'SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+        if scope.get('sourceSha256')==source:
+            seen.add(path.name)
+    return frozenset(seen)
+
+
+def prepare_authenticated_source(module, operation, backend, database, baseline, identity, events):
+    # Only a new authenticated data memo permits a fresh source preparation.
+    # Every operation retains its original 12 requests / 20 seconds; there is
+    # no install, service action or fourth attempt in this fixture helper.
+    for attempt in range(3):
+        seen=prepared_lookup_ids(module)
+        try:return operation()
+        except ValueError as error:
+            if str(error)!='SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE':raise
+            after=prepared_lookup_ids(module)
+            if attempt==2 or not after-seen:raise
+            check(not module.runtime_path_present(JOURNAL),'EXISTING_RUNTIME_TRANSACTION')
+            check(Path('/proc/sys/kernel/random/boot_id').read_text().strip()==identity['boot'],'SOURCE_PREPARATION_BOOT_CHANGED')
+            module.verify_runtime_integrity();module.verify_runtime_health()
+            check(module.backend_runtime_proof()==backend,'SOURCE_PREPARATION_BACKEND_CHANGED')
+            current=module.database_runtime_proof();module.verify_runtime_database_configuration(current,database)
+            check(all(current.get(key)==database.get(key)for key in ('pid','start')),'SOURCE_PREPARATION_DATABASE_CHANGED')
+            check(module.debian_installed_packages()==baseline,'SOURCE_PREPARATION_PACKAGES_CHANGED')
+            module.verify_runtime_financial_integrity(backend['app'])
+            events.append({'attempt':attempt+1,'error':'SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE',
+                           'memoCountBefore':len(seen),'memoCountAfter':len(after),'readOnly':True})
+
+
 def prepare(module, identity):
     check(not JOURNAL.exists(), 'EXISTING_RUNTIME_TRANSACTION')
     module.verify_runtime_integrity()
@@ -67,7 +122,9 @@ def prepare(module, identity):
         check(len(keys) == 1 and baseline[keys[0]] == installed[name] != candidate, 'BASELINE_VERSION_CHANGED')
         expected[keys[0]] = candidate
     # Both the running executables and the retained packages must be genuine.
-    policy = module.prepare_runtime_systemd_policy(changes, baseline)
+    source_events=[]
+    policy = prepare_authenticated_source(module,lambda:module.prepare_runtime_systemd_policy(changes, baseline),
+                                          backend,database,baseline,identity,source_events)
     check(policy and policy['qualification']['manager']['pid'] == 1 and
           policy['qualification']['journald']['pid'] > 1, 'SYSTEMD_QUALIFICATION_REQUIRED')
     vendors = {}
@@ -75,7 +132,9 @@ def prepare(module, identity):
     for name, path in [('nodejs', 'usr/bin/node'), ('postgresql-16', 'usr/lib/postgresql/16/bin/postgres'),
                        ('postgresql-client-16', 'usr/lib/postgresql/16/bin/psql')]:
         key, = [k for k in baseline if k.split(':')[0] == name]
-        _, archive, _ = module.acquire_runtime_debian_archive(name, baseline[key], key.split(':')[1], role='before')
+        _, archive, _ = prepare_authenticated_source(module,
+            lambda:module.acquire_runtime_debian_archive(name, baseline[key], key.split(':')[1], role='before'),
+            backend,database,baseline,identity,source_events)
         # Node's genuine data archive exceeds the small-file reader's total
         # cap. The existing full manifest parser retains its 256 MiB archive
         # and 128 MiB file caps and authenticates every member's metadata.
@@ -89,7 +148,7 @@ def prepare(module, identity):
         vendors[name] = program['sha256']
     return {'identity': identity, 'backend': backend, 'database': database, 'changes': changes,
             'baseline': baseline, 'expected': expected, 'vendors': vendors,
-            'qualification': policy['qualification'], 'programs': policy['programs']}
+            'qualification': policy['qualification'], 'programs': policy['programs'],'sourceResumes':source_events}
 
 
 def verify_cut(module, before, journal):
@@ -129,6 +188,68 @@ def install_cut(module, before, saved):
         module.write_runtime_maintenance = original
 
 
+def wait_original_backend_start(module, before, identity):
+    """Observe the original boot's startup and unshared PG; issue no actions."""
+    import math
+    started=time.monotonic();last_clock=started
+    check(type(started)in (int,float)and math.isfinite(started)and 0<=started<=10**12,'ORIGINAL_BACKEND_CLOCK_CHANGED')
+    deadline=started+20;queries=0;states=[];last_shared=None
+    def clock():
+        nonlocal last_clock
+        value=time.monotonic()
+        check(type(value)in (int,float)and math.isfinite(value)and last_clock<=value<=10**12,'ORIGINAL_BACKEND_CLOCK_CHANGED')
+        last_clock=value;return value
+    original_command=module.command
+    def bounded(args,timeout=90,**kwargs):
+        nonlocal queries
+        remaining=deadline-clock()
+        if (remaining<=0 or queries>=128)and last_shared is not None:raise last_shared
+        check(remaining>0 and queries<128,'ORIGINAL_BACKEND_START_NOT_READY')
+        queries+=1
+        return original_command(args,min(timeout,remaining),**kwargs)
+    module.command=bounded
+    try:
+        for attempt in range(128):
+            check(Path('/proc/sys/kernel/random/boot_id').read_text().strip()==identity['boot'],'ORIGINAL_BACKEND_BOOT_CHANGED')
+            raw=bounded(['systemctl','show','incudal-backend.service','--property=MainPID,ActiveState,Result'],20)
+            fields=[line.split('=',1)for line in raw.splitlines()if '='in line]
+            check(len(fields)==3 and len({key for key,value in fields})==3,'ORIGINAL_BACKEND_STATE_CHANGED')
+            state=dict(fields)
+            check(set(state)=={'MainPID','ActiveState','Result'}and re.fullmatch(r'0|[1-9][0-9]{0,9}',state['MainPID'])and
+                  int(state['MainPID'])<2**31 and state['ActiveState']in ('inactive','activating','active')and state['Result']=='success',
+                  'ORIGINAL_BACKEND_START_FAILED')
+            if not states or states[-1]!=state['ActiveState']:states.append(state['ActiveState'])
+            if state['ActiveState']=='active':
+                backend=module.backend_runtime_proof()
+                check(type(backend)is dict and backend.get('pid')==int(state['MainPID'])and backend['pid']>1 and
+                      all(backend.get(key)==before['backend'].get(key)for key in
+                          ('app','environmentHash','codeHash','serviceHash','unitHashes')),'ORIGINAL_BACKEND_CONFIGURATION_CHANGED')
+                try:database=module.database_runtime_proof()
+                except ValueError as error:
+                    if str(error)!='SYSTEM_SECURITY_DATABASE_SHARED_OR_REPLICATED':raise
+                    last_shared=error
+                else:
+                    last_shared=None
+                    module.verify_runtime_database_configuration(database,before['database'])
+                    check(database.get('sharedReadOnly')is not True,'SYSTEM_SECURITY_DATABASE_SHARED_OR_REPLICATED')
+                    final=bounded(['systemctl','show','incudal-backend.service','--property=MainPID,ActiveState,Result'],20)
+                    check(final==raw,'ORIGINAL_BACKEND_STATE_CHANGED')
+                    check(Path('/proc/sys/kernel/random/boot_id').read_text().strip()==identity['boot'],'ORIGINAL_BACKEND_BOOT_CHANGED')
+                    now=clock()
+                    check(started<=now<deadline,'ORIGINAL_BACKEND_START_NOT_READY')
+                    return {'version':1,'bootId':identity['boot'],'pid':backend['pid'],'states':states,
+                            'queries':queries,'windowSeconds':20,'readOnly':True,'serviceActions':0}
+            remaining=deadline-clock()
+            if remaining<=0:
+                if last_shared is not None:raise last_shared
+                raise ValueError('ORIGINAL_BACKEND_START_NOT_READY')
+            time.sleep(min(.2,remaining))
+        if last_shared is not None:raise last_shared
+        raise ValueError('ORIGINAL_BACKEND_START_NOT_READY')
+    finally:
+        module.command=original_command
+
+
 def fault(module, before, cut, identity, saved, report=None):
     events = []
 
@@ -149,6 +270,8 @@ def fault(module, before, cut, identity, saved, report=None):
             except BaseException:
                 pass
 
+    readiness=wait_original_backend_start(module,before,identity)
+    saved(ROOT/'backend-readiness.private.json',readiness)
     progress('journal', 'before')
     journal = read(JOURNAL)
     check(journal == cut and identity['boot'] != cut['systemdPolicy']['bootId'], 'NEW_BOOT_JOURNAL_CHANGED')

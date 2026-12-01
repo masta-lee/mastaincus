@@ -338,6 +338,7 @@ class VendorBeforeTests(unittest.TestCase):
             next(name for name, expected in self.paths.items() if path == expected)])
         self.small_reader = Mock(side_effect=AssertionError('Small-file reader cannot inspect Node'))
         self.module = SimpleNamespace(
+            runtime_path_present=Mock(return_value=False),
             verify_runtime_integrity=Mock(), verify_runtime_health=Mock(),
             backend_runtime_proof=Mock(return_value={'app': '/opt/incudal'}),
             database_runtime_proof=Mock(return_value={'major': 16}),
@@ -1123,8 +1124,172 @@ class KeyErrorDiagnosticTests(unittest.TestCase):
             self.assertNotIn('PRIVATE_VALUE',lab.failure_reason(error))
 
 
+class PreparedLookupProgressTests(unittest.TestCase):
+    def setUp(self):
+        import hmac
+        self.key=b'test-only-cache-key-not-a-secret!'
+        self.scope={'kind':'debian-before-lookup','archive':'debian','snapshotTime':'20261103T045527Z','indexSha256':'a'*64,
+                    'package':'libc6','version':'2.41-12+deb13u4','architecture':'arm64','sourceSha256':'f'*64}
+        self.body={'version':1,'scope':self.scope,'result':None}
+        encoded=json.dumps(self.body,sort_keys=True,separators=(',',':')).encode()
+        self.row={**self.body,'mac':hmac.new(self.key,b'PayIncus-before-lookup-v1\n'+encoded,hashlib.sha256).hexdigest()}
+        self.path=SimpleNamespace(name=hashlib.sha256(json.dumps(self.scope,sort_keys=True,separators=(',',':')).encode()).hexdigest()+'.json')
+        self.directory=SimpleNamespace(iterdir=lambda:[self.path])
+        self.module=SimpleNamespace(runtime_path_present=lambda _:True,before_lookup_cache=lambda _:(self.directory,self.key,1),
+            before_lookup_source=lambda:'f'*64,runtime_payload_regular=lambda *args,**kwargs:
+                {'mode':0o600,'content':json.dumps(self.row).encode()})
+
+    def test_only_a_valid_bound_mac_memo_is_progress(self):
+        self.assertEqual(transaction.prepared_lookup_ids(self.module),frozenset({self.path.name}))
+        self.module.before_lookup_source=lambda:'b'*64
+        self.assertEqual(transaction.prepared_lookup_ids(self.module),frozenset())
+
+    def test_copied_tampered_or_duplicate_evidence_never_permits_retry(self):
+        for damage in ('name','mac','scope','duplicate'):
+            self.setUp()
+            if damage=='name':self.path.name='0'*64+'.json'
+            elif damage=='mac':self.row['mac']='0'*64
+            elif damage=='scope':self.scope['unknown']='PRIVATE_TOKEN'
+            else:
+                raw=json.dumps(self.row).encode().replace(b'"version": 1',b'"version": 1, "version": 1',1)
+                self.module.runtime_payload_regular=lambda *args,**kwargs:{'mode':0o600,'content':raw}
+            with self.subTest(damage=damage),self.assertRaises(ValueError):transaction.prepared_lookup_ids(self.module)
+
+
+class AuthenticatedSourceResumeTests(unittest.TestCase):
+    def setUp(self):
+        self.boot='00000000-0000-0000-0000-000000000001';self.ids=set();self.events=[];self.calls=0
+        self.backend={'app':'/opt/incudal','pid':42,'start':'100'};self.database={'pid':43,'start':'200'}
+        self.baseline={'libc6:arm64':'2.41-12+deb13u4'}
+        self.module=SimpleNamespace(runtime_path_present=Mock(return_value=False),verify_runtime_integrity=Mock(),
+            verify_runtime_health=Mock(),backend_runtime_proof=Mock(side_effect=lambda:dict(self.backend)),
+            database_runtime_proof=Mock(side_effect=lambda:dict(self.database)),verify_runtime_database_configuration=Mock(),
+            debian_installed_packages=Mock(side_effect=lambda:dict(self.baseline)),verify_runtime_financial_integrity=Mock())
+        self.enterContext(patch.object(transaction,'prepared_lookup_ids',side_effect=lambda _:frozenset(self.ids)))
+        self.enterContext(patch.object(transaction,'Path',return_value=SimpleNamespace(read_text=lambda:self.boot)))
+
+    def operation(self):
+        self.calls+=1
+        if self.calls<3:
+            self.ids.add(str(self.calls));raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE')
+        return 'complete-original-preparation'
+
+    def invoke(self,operation=None):
+        return transaction.prepare_authenticated_source(self.module,operation or self.operation,self.backend,
+            self.database,self.baseline,{'boot':'00000000-0000-0000-0000-000000000001'},self.events)
+
+    def test_two_data_completions_allow_only_three_fresh_authorized_preparations(self):
+        self.assertEqual(self.invoke(),'complete-original-preparation');self.assertEqual(self.calls,3)
+        self.assertEqual(len(self.events),2);self.assertTrue(all(event['readOnly'] for event in self.events))
+        for method in ('verify_runtime_integrity','verify_runtime_health','backend_runtime_proof',
+                       'database_runtime_proof','debian_installed_packages','verify_runtime_financial_integrity'):
+            self.assertEqual(getattr(self.module,method).call_count,2)
+
+    def test_no_new_authenticated_data_never_retries_an_original_timeout(self):
+        original=ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE');operation=Mock(side_effect=original)
+        with self.assertRaises(ValueError)as caught:self.invoke(operation)
+        self.assertIs(caught.exception,original);self.assertEqual(operation.call_count,1);self.assertEqual(self.events,[])
+
+    def test_original_source_refusal_and_failed_third_attempt_are_preserved(self):
+        original=ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED');operation=Mock(side_effect=original)
+        with self.assertRaises(ValueError)as caught:self.invoke(operation)
+        self.assertIs(caught.exception,original);self.assertEqual(operation.call_count,1)
+        original=ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE')
+        def unavailable():
+            self.calls+=1;self.ids.add(str(self.calls));raise original
+        with self.assertRaises(ValueError)as caught:self.invoke(unavailable)
+        self.assertIs(caught.exception,original);self.assertEqual(self.calls,3)
+
+    def test_changed_boot_backend_database_packages_or_new_journal_prevents_retry(self):
+        for change in ('boot','backend','database','packages','journal'):
+            self.setUp()
+            def changed():
+                self.calls+=1;self.ids.add('new-memo')
+                if change=='boot':self.boot='00000000-0000-0000-0000-000000000002'
+                if change=='backend':self.module.backend_runtime_proof.side_effect=lambda:{'pid':99}
+                if change=='database':self.module.database_runtime_proof.side_effect=lambda:{'pid':99}
+                if change=='packages':self.module.debian_installed_packages.side_effect=lambda:{'other':'1'}
+                if change=='journal':self.module.runtime_path_present.return_value=True
+                raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_UNAVAILABLE')
+            with self.subTest(change=change),self.assertRaises(ValueError):self.invoke(changed)
+            self.assertEqual(self.calls,1);self.assertEqual(self.events,[])
+
+
+class OriginalBackendReadinessTests(unittest.TestCase):
+    def setUp(self):
+        self.identity={'boot':'00000000-0000-0000-0000-000000000002'}
+        self.backend={'pid':42,'start':'100','app':'/opt/incudal','environmentHash':'a'*64,
+                      'codeHash':'b'*64,'serviceHash':'c'*64,'unitHashes':{'unit':'d'*64}}
+        self.before={'backend':dict(self.backend),'database':{'major':16}}
+        self.elapsed=100.0;self.pending=0;self.shared=0;self.commands=[]
+        self.raw='MainPID=42\nActiveState=active\nResult=success'
+        def command(args,timeout,**kwargs):
+            self.commands.append((args,timeout));self.assertGreater(timeout,0);self.assertLessEqual(timeout,20)
+            self.assertEqual(args,['systemctl','show','incudal-backend.service','--property=MainPID,ActiveState,Result'])
+            if self.pending:
+                self.pending-=1;return 'MainPID=0\nActiveState=activating\nResult=success'
+            return self.raw
+        def database():
+            if self.shared:
+                self.shared-=1;raise ValueError('SYSTEM_SECURITY_DATABASE_SHARED_OR_REPLICATED')
+            return {'major':16}
+        self.module=SimpleNamespace(command=command,backend_runtime_proof=Mock(side_effect=lambda:dict(self.backend)),
+            database_runtime_proof=Mock(side_effect=database),verify_runtime_database_configuration=Mock())
+        self.original=command
+
+    def invoke(self):
+        def sleep(value):self.elapsed+=value
+        with patch.object(transaction,'Path',return_value=SimpleNamespace(read_text=lambda:self.identity['boot'])),\
+             patch.object(transaction.time,'monotonic',side_effect=lambda:self.elapsed),patch.object(transaction.time,'sleep',side_effect=sleep):
+            return transaction.wait_original_backend_start(self.module,self.before,self.identity)
+
+    def test_original_startup_and_transient_shared_connection_are_observed_without_service_actions(self):
+        self.pending=1;self.shared=1
+        result=self.invoke()
+        self.assertEqual(result['states'],['activating','active']);self.assertEqual(result['windowSeconds'],20)
+        self.assertTrue(result['readOnly']);self.assertEqual(result['serviceActions'],0)
+        self.assertIs(self.module.command,self.original);self.assertGreater(len(self.commands),3)
+        self.module.verify_runtime_database_configuration.assert_called_once_with({'major':16},self.before['database'])
+
+    def test_failed_or_changed_backend_never_reaches_database_or_fault_actions(self):
+        for raw in ['MainPID=0\nActiveState=failed\nResult=exit-code',
+                    'MainPID=0\nActiveState=inactive\nResult=exit-code',
+                    'MainPID=42\nActiveState=active\nResult=success\nResult=success']:
+            self.raw=raw
+            with self.assertRaises(ValueError):self.invoke()
+            self.module.database_runtime_proof.assert_not_called();self.assertIs(self.module.command,self.original)
+        self.raw='MainPID=42\nActiveState=active\nResult=success';self.backend['codeHash']='e'*64
+        with self.assertRaisesRegex(ValueError,'CONFIGURATION_CHANGED'):self.invoke()
+        self.module.database_runtime_proof.assert_not_called()
+
+    def test_permanent_sharing_is_rejected_after_a_bounded_read_only_wait(self):
+        self.shared=100
+        with self.assertRaisesRegex(ValueError,'SYSTEM_SECURITY_DATABASE_SHARED_OR_REPLICATED'):self.invoke()
+        self.assertLessEqual(len(self.commands),128);self.assertLessEqual(self.elapsed-100,20)
+        self.assertIs(self.module.command,self.original)
+
+    def test_late_success_backwards_and_nonfinite_clock_never_qualify(self):
+        def late():self.elapsed=120.0;return {'major':16}
+        self.module.database_runtime_proof.side_effect=late
+        with self.assertRaisesRegex(ValueError,'START_NOT_READY'):self.invoke()
+        self.assertIs(self.module.command,self.original)
+        for sequence in ([100.0,99.0],[100.0,float('nan')]):
+            with patch.object(transaction.time,'monotonic',side_effect=sequence),\
+                 patch.object(transaction,'Path',return_value=SimpleNamespace(read_text=lambda:self.identity['boot'])),\
+                 self.assertRaisesRegex(ValueError,'CLOCK_CHANGED'):
+                transaction.wait_original_backend_start(self.module,self.before,self.identity)
+            self.assertIs(self.module.command,self.original)
+
+    def test_real_product_query_failure_is_preserved_and_command_always_restored(self):
+        original=ValueError('SYSTEM_SECURITY_DATABASE_CLIENT_UNCONFIRMED')
+        self.module.database_runtime_proof.side_effect=original
+        with self.assertRaises(ValueError)as caught:self.invoke()
+        self.assertIs(caught.exception,original);self.assertIs(self.module.command,self.original)
+
+
 class FaultCheckpointTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(transaction,'wait_original_backend_start',return_value={'readOnly':True,'serviceActions':0}))
         self.boot='00000000-0000-0000-0000-000000000002'
         self.before={'backend':{'app':'/opt/incudal'},'vendors':{'postgresql-client-16':'a'*64}}
         self.cut={'systemdPolicy':{'bootId':'00000000-0000-0000-0000-000000000001'},
@@ -1177,6 +1342,12 @@ class FaultCheckpointTests(unittest.TestCase):
         self.assertEqual(self.events,[(step,position) for step in transaction.FAULT_STEPS for position in ('before','after')])
         self.assertTrue(all(set(value)=={'version','sequence','events'} for name,value in self.saved if name.startswith('fault-progress-')))
 
+    def test_unqualified_backend_never_injects_a_fault_or_writes_a_recovery_receipt(self):
+        original=ValueError('ORIGINAL_BACKEND_START_FAILED')
+        with patch.object(transaction,'wait_original_backend_start',side_effect=original),self.assertRaises(ValueError)as caught:
+            self.invoke()
+        self.assertIs(caught.exception,original);self.assertEqual(self.commands,[]);self.assertEqual(self.saved,[])
+
     def test_kill_confirmation_keeps_original_twenty_seconds_and_quarter_second_poll(self):
         self.module.runtime_boot_database_execution.side_effect = None
         self.module.runtime_boot_database_execution.return_value = {
@@ -1213,7 +1384,7 @@ class FaultCheckpointTests(unittest.TestCase):
         result=self.invoke(saved=saved,report=Mock(side_effect=OSError('PRIVATE_SERIAL_ERROR')))
         self.assertEqual(result,(self.client,self.retained))
         self.assertEqual(len(self.commands),1)
-        self.assertEqual([name for name,value in self.saved],['injected-client.json'])
+        self.assertEqual([name for name,value in self.saved],['backend-readiness.private.json','injected-client.json'])
 
     def test_missing_actual_recovery_row_remains_keyerror_with_last_fixed_checkpoint(self):
         def no_receipt(path):self.restored=True

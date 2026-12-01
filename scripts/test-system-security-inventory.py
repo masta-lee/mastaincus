@@ -3103,6 +3103,173 @@ class BeforeSnapshot(unittest.TestCase):
         for invalid in [body+body.replace(b'a'*64,b'b'*64),body.replace(b'pool/main/g/glibc/',b'pool/main/../../opt/'),body.replace(b'Size: 100',b'Size: 999999999999'),body.replace(b'Architecture: amd64',b'Architecture: amd64\nArchitecture: arm64')]:
             with self.assertRaisesRegex(ValueError,'SOURCE_REJECTED'):module.snapshot_package_record(lzma.compress(invalid),{},'libc6','2.41-12+deb13u4','amd64')
 
+class BeforeSnapshotLookup(unittest.TestCase):
+    @contextlib.contextmanager
+    def fixture(self):
+        import stat
+        real_lstat=pathlib.Path.lstat
+        with tempfile.TemporaryDirectory()as name,contextlib.ExitStack()as stack:
+            root=pathlib.Path(name).resolve()/'before';root.mkdir()
+            state=types.SimpleNamespace(root=root,index=b'complete index authenticated by the parent',bad_mode=None,unsafe=None,
+                source='f'*64,result=({'package':'libc6','version':'2.41-12+deb13u4','architecture':'arm64',
+                    'sha256':'a'*64,'size':100},'pool/main/g/glibc/libc6.deb'))
+            def lstat(path):
+                info=real_lstat(path)
+                return types.SimpleNamespace(st_mode=0o40777 if path==state.unsafe else 0o40700,st_uid=0)if stat.S_ISDIR(info.st_mode)else info
+            def read(path,limit,private=False,content=False):
+                self.assertTrue(private and content);raw=path.read_bytes();self.assertLessEqual(len(raw),limit)
+                return {'content':raw,'size':len(raw),'mode':0o644 if path==state.bad_mode else 0o600}
+            def write(path,raw):
+                if path.exists():
+                    if path.read_bytes()!=raw:raise ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+                else:path.write_bytes(raw)
+            stack.enter_context(patch.object(pathlib.Path,'lstat',lstat))
+            stack.enter_context(patch.object(module,'runtime_payload_parents'))
+            stack.enter_context(patch.object(module,'runtime_payload_regular',side_effect=read))
+            stack.enter_context(patch.object(module,'write_runtime_evidence_file',side_effect=write))
+            stack.enter_context(patch.object(module,'sync_runtime_evidence_directory'))
+            stack.enter_context(patch.object(module,'before_lookup_source',side_effect=lambda:state.source))
+            state.parser=stack.enter_context(patch.object(module,'snapshot_package_record',side_effect=lambda *args:state.result))
+            state.lookup=lambda:module.authenticated_before_lookup(root,'debian','20261103T045527Z',state.index,
+                'libc6','2.41-12+deb13u4','arm64')
+            yield state
+
+    def memo(self,flow):return next((flow.root/'lookups').glob('*.json'))
+
+    def signed_write(self,flow,path,row):
+        import hmac,hashlib,json
+        body={field:row[field]for field in ('version','scope','result')}
+        raw=json.dumps(body,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+        row['mac']=hmac.new((flow.root/'lookup-auth.key').read_bytes(),b'PayIncus-before-lookup-v1\n'+raw,hashlib.sha256).hexdigest()
+        path.write_text(json.dumps(row),encoding='utf-8')
+
+    def test_complete_result_is_authenticated_without_reparsing_or_key_replacement(self):
+        with self.fixture()as flow:
+            first=flow.lookup();key=(flow.root/'lookup-auth.key').read_bytes();path=self.memo(flow);raw=path.read_bytes()
+            self.assertEqual(flow.lookup(),first);self.assertEqual(flow.parser.call_count,1)
+            self.assertEqual((flow.root/'lookup-auth.key').read_bytes(),key);self.assertEqual(len(key),32)
+            self.assertEqual(path.read_bytes(),raw)
+            self.assertNotIn('source',first[0]);self.assertFalse((flow.root/'runtime-maintenance.json').exists())
+
+    def test_source_fingerprint_binds_loaded_code_and_observed_original_parser(self):
+        first=module.before_lookup_source();self.assertEqual(module.before_lookup_source(),first)
+        original=module.snapshot_package_record
+        def wrapped(*args):return original(*args)
+        wrapped.__wrapped__=original
+        with patch.object(module,'snapshot_package_record',wrapped):
+            observed=module.before_lookup_source();self.assertNotEqual(observed,first)
+            self.assertEqual(module.before_lookup_source(),observed)
+            def foreign(*args):return None
+            wrapped.__wrapped__=foreign
+            self.assertNotEqual(module.before_lookup_source(),observed)
+
+    def test_negative_lookup_is_authenticated_and_does_not_become_a_package(self):
+        with self.fixture()as flow:
+            flow.result=None;self.assertIsNone(flow.lookup());self.assertIsNone(flow.lookup())
+            self.assertEqual(flow.parser.call_count,1)
+
+    def test_changed_index_or_source_is_never_reused_as_the_same_derived_result(self):
+        for change in ('index','source'):
+            with self.subTest(change=change),self.fixture()as flow:
+                flow.lookup();old=self.memo(flow).read_bytes()
+                if change=='index':flow.index=b'different separately authenticated index'
+                else:flow.source='b'*64
+                flow.lookup();self.assertEqual(flow.parser.call_count,2)
+                self.assertEqual(len(list((flow.root/'lookups').glob('*.json'))),2)
+                self.assertIn(old,[path.read_bytes()for path in (flow.root/'lookups').glob('*.json')])
+
+    def test_tampered_result_mac_or_source_binding_stays_rejected(self):
+        import json
+        for change in ('result','mac','scope','unknown','duplicate','nonfinite','boolean-version'):
+            with self.subTest(change=change),self.fixture()as flow:
+                flow.lookup();path=self.memo(flow);row=json.loads(path.read_bytes())
+                if change=='result':row['result']['record']['sha256']='b'*64
+                elif change=='mac':row['mac']='0'*64
+                elif change=='scope':row['scope']['architecture']='amd64'
+                elif change=='unknown':row['private']='PRIVATE_TOKEN'
+                elif change=='boolean-version':row['version']=True
+                if change=='duplicate':path.write_bytes(path.read_bytes().replace(b'"version":1',b'"version":1,"version":1',1))
+                elif change=='nonfinite':path.write_bytes(path.read_bytes().replace(b'"size":100',b'"size":NaN',1))
+                else:path.write_text(json.dumps(row),encoding='utf-8')
+                retained=path.read_bytes()
+                with self.assertRaisesRegex(ValueError,'SOURCE_REJECTED'):flow.lookup()
+                self.assertEqual(path.read_bytes(),retained);self.assertEqual(flow.parser.call_count,1)
+
+    def test_even_authenticated_malformed_results_cannot_bypass_original_package_limits(self):
+        import json
+        for field,value in [('size',True),('size',256*1024*1024+1),('sha256','A'*64),('architecture','amd64')]:
+            with self.subTest(field=field),self.fixture()as flow:
+                flow.lookup();path=self.memo(flow);row=json.loads(path.read_bytes())
+                row['result']['record'][field]=value;self.signed_write(flow,path,row)
+                with self.assertRaisesRegex(ValueError,'SOURCE_REJECTED'):flow.lookup()
+        with self.fixture()as flow:
+            flow.lookup();path=self.memo(flow);row=json.loads(path.read_bytes())
+            row['result']['filename']='pool/main/../../opt/payload.deb';self.signed_write(flow,path,row)
+            with self.assertRaisesRegex(ValueError,'SOURCE_REJECTED'):flow.lookup()
+
+    def test_missing_truncated_or_unprivate_key_cannot_be_reseeded_over_old_evidence(self):
+        for change in ('missing','short','mode','memo-mode','directory','unknown-file'):
+            with self.subTest(change=change),self.fixture()as flow:
+                flow.lookup();path=self.memo(flow);raw=path.read_bytes();key=flow.root/'lookup-auth.key'
+                if change=='missing':key.unlink()
+                elif change=='short':key.write_bytes(b'x'*31)
+                elif change=='mode':flow.bad_mode=key
+                elif change=='memo-mode':flow.bad_mode=path
+                elif change=='directory':flow.unsafe=flow.root/'lookups'
+                else:(flow.root/'lookups'/'unknown').write_bytes(b'keep')
+                with self.assertRaises((ValueError,AssertionError)):flow.lookup()
+                self.assertEqual(path.read_bytes(),raw);self.assertEqual(flow.parser.call_count,1)
+                if change=='missing':self.assertFalse(key.exists())
+
+    def test_original_parser_error_has_no_memo_and_is_never_changed_into_success(self):
+        with self.fixture()as flow:
+            original=ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED');flow.parser.side_effect=original
+            with self.assertRaises(ValueError)as caught:flow.lookup()
+            self.assertIs(caught.exception,original);self.assertEqual(list((flow.root/'lookups').glob('*.json')),[])
+
+    def test_exhausted_memo_capacity_uses_original_parser_without_overwriting_evidence(self):
+        with self.fixture()as flow:
+            flow.lookup()
+            for number in range(511):(flow.root/'lookups'/(format(number,'064x')+'.json')).write_bytes(b'preserved old data')
+            flow.source='b'*64
+            self.assertEqual(flow.lookup(),flow.result);self.assertEqual(len(list((flow.root/'lookups').iterdir())),512)
+            self.assertEqual(flow.parser.call_count,2)
+
+    def test_parse_progress_cannot_reset_or_bypass_original_twenty_second_network_refusal(self):
+        import urllib.request
+        original_reader=module.snapshot_read
+        with self.fixture()as flow:
+            clock=[0.0];budget={'requests':5,'started':0.0}
+            def parse(*args):clock[0]=28.0;return flow.result
+            flow.parser.side_effect=parse
+            with patch.object(module.time,'monotonic',side_effect=lambda:clock[0]):
+                flow.lookup()
+                with patch.object(urllib.request,'build_opener')as opener,self.assertRaisesRegex(ValueError,'SOURCE_UNAVAILABLE'):
+                    original_reader('/mr/fixed-test',1,budget)
+                opener.assert_not_called();self.assertEqual(budget,{'requests':5,'started':0.0})
+                retained=self.memo(flow).read_bytes();clock[0]=0.0
+                self.assertEqual(flow.lookup(),flow.result);self.assertEqual(flow.parser.call_count,1)
+                self.assertEqual(self.memo(flow).read_bytes(),retained)
+
+    def test_cached_index_still_rechecks_original_signature_and_complete_compressed_hash(self):
+        with BeforeSnapshotIndex().fixture()as flow,contextlib.ExitStack()as stack:
+            def read(path,limit,private=False,content=False):
+                raw=path.read_bytes();self.assertLessEqual(len(raw),limit)
+                return {'content':raw,'size':len(raw),'mode':0o600}
+            stack.enter_context(patch.object(module,'runtime_payload_regular',side_effect=read))
+            result=({'package':'libc6','version':'2.41-12+deb13u4','architecture':'arm64','sha256':'a'*64,'size':100},'pool/main/g/glibc/libc6.deb')
+            parser=stack.enter_context(patch.object(module,'snapshot_package_record',return_value=result))
+            stack.enter_context(patch.object(module,'before_lookup_source',return_value='f'*64))
+            def acquire():
+                _,_,index=flow.acquire()
+                return module.authenticated_before_lookup(flow.root,'debian','20261103T045527Z',index,'libc6','2.41-12+deb13u4','arm64')
+            self.assertEqual(acquire(),result);self.assertEqual(acquire(),result)
+            self.assertEqual(flow.signature.call_count,2);self.assertEqual(parser.call_count,1)
+            flow.signature.side_effect=ValueError('SYSTEM_SECURITY_BEFORE_SOURCE_REJECTED')
+            with self.assertRaisesRegex(ValueError,'SOURCE_REJECTED'):acquire()
+            self.assertEqual(parser.call_count,1)
+
+
 class BeforeSnapshotIndex(unittest.TestCase):
     @contextlib.contextmanager
     def fixture(self):
@@ -3208,6 +3375,47 @@ class BeforeSnapshotIndex(unittest.TestCase):
             self.assertFalse(proof.exists());self.assertEqual((proof.parent/'Packages.xz').read_bytes(),b'original partial failure evidence')
 
 @unittest.skipUnless(hasattr(os,'geteuid')and os.geteuid()==0,'Linux/root cache filesystem controls')
+class BeforeSnapshotLookupNative(unittest.TestCase):
+    @contextlib.contextmanager
+    def fixture(self):
+        with tempfile.TemporaryDirectory(prefix='e03-lookup-native-',dir='/root')as name,contextlib.ExitStack()as stack:
+            root=pathlib.Path(name).resolve()/'before';root.mkdir(mode=0o700)
+            result=({'package':'libc6','version':'2.41-12+deb13u4','architecture':'arm64','sha256':'a'*64,'size':100},'pool/main/g/glibc/libc6.deb')
+            parser=stack.enter_context(patch.object(module,'snapshot_package_record',return_value=result))
+            stack.enter_context(patch.object(module,'before_lookup_source',return_value='f'*64))
+            yield types.SimpleNamespace(root=root,parser=parser,lookup=lambda:module.authenticated_before_lookup(root,
+                'debian','20261103T045527Z',b'caller-authenticated-index','libc6','2.41-12+deb13u4','arm64'))
+
+    def test_real_memo_and_mac_key_keep_private_identity_and_immutable_reuse(self):
+        import stat
+        with self.fixture()as flow:
+            first=flow.lookup();paths=[flow.root/'lookup-auth.key',*list((flow.root/'lookups').iterdir())]
+            original={path:(path.read_bytes(),path.stat())for path in paths}
+            for raw,info in original.values():
+                self.assertEqual((stat.S_IMODE(info.st_mode),info.st_uid,info.st_nlink),(0o600,0,1))
+            self.assertEqual(flow.lookup(),first);self.assertEqual(flow.parser.call_count,1)
+            for path,(raw,info)in original.items():
+                self.assertEqual(path.read_bytes(),raw);after=path.stat()
+                self.assertEqual((info.st_ino,info.st_mtime_ns,info.st_ctime_ns),(after.st_ino,after.st_mtime_ns,after.st_ctime_ns))
+
+    def test_real_mode_owner_link_key_and_mac_damage_are_not_repaired(self):
+        for damage in ('mode','owner','symlink','hardlink','key-short','mac'):
+            with self.subTest(damage=damage),self.fixture()as flow:
+                flow.lookup();memo=next((flow.root/'lookups').iterdir());key=flow.root/'lookup-auth.key'
+                if damage=='mode':memo.chmod(0o666)
+                elif damage=='owner':os.chown(memo,65534,65534)
+                elif damage=='symlink':
+                    retained=flow.root/'retained';memo.rename(retained);memo.symlink_to(retained)
+                elif damage=='hardlink':os.link(memo,flow.root/'retained')
+                elif damage=='key-short':key.write_bytes(b'x'*31)
+                else:
+                    row=__import__('json').loads(memo.read_bytes());row['mac']='0'*64;memo.write_text(__import__('json').dumps(row))
+                retained=memo.read_bytes()
+                with self.assertRaises((ValueError,OSError)):flow.lookup()
+                self.assertEqual(memo.read_bytes(),retained);self.assertEqual(flow.parser.call_count,1)
+
+
+@unittest.skipUnless(os.name=='posix'and getattr(os,'geteuid',lambda:1)()==0,'native root private Before index required')
 class BeforeSnapshotIndexNative(unittest.TestCase):
     @contextlib.contextmanager
     def fixture(self):
