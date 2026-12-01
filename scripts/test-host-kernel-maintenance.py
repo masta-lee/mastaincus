@@ -5642,5 +5642,97 @@ class KernelSourcePrefixTests(unittest.TestCase):
         self.assertEqual(self.warm_transaction('payload'),['verify','payload'])
         self.assertEqual(self.warm_transaction('second-simulate'),['verify','payload','simulate','simulate'])
 
+class KernelNativePreparationResumeTests(unittest.TestCase):
+    def setUp(self):
+        raw = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
+        body = raw.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+        node = next(n for n in ast.parse(body).body if isinstance(n, ast.FunctionDef) and n.name == 'owned_preparation_retry')
+        self.wire = {**base_request(), 'action': 'prepare', 'expectedPlanHash': 'a'*64}
+        self.saved = {'phase': 'prepared-artifacts', 'prepareHash': module.ZERO,
+            'identity': module.identity_fields(self.wire), 'plan': {'planHash': self.wire['expectedPlanHash']}}
+        self.subject = types.SimpleNamespace(ROOT=Path('/owned-test-root'), ZERO=module.ZERO,
+            MAX_JOURNAL_BYTES=module.MAX_JOURNAL_BYTES, identity_fields=module.identity_fields,
+            journal_present=lambda path: True, read=lambda *args, **kwargs: b'{}',
+            strict_json=lambda raw: {}, validate_journal=lambda raw: copy.deepcopy(self.saved), optional_journal=lambda: None)
+        namespace = {'module': self.subject}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), 'original-native-preparation-helper', 'exec'), namespace)
+        self.retry = namespace['owned_preparation_retry']
+        self.error = ValueError('HARDENING_REQUEST_EXPIRED')
+
+    def test_owned_preparation_can_resume_without_faking_a_receipt(self):
+        before = copy.deepcopy(self.wire), copy.deepcopy(self.saved)
+        self.assertTrue(self.retry(self.wire, self.error))
+        self.assertEqual((self.wire, self.saved), before)
+        self.assertEqual(self.error.args, ('HARDENING_REQUEST_EXPIRED',))
+
+    def test_unknown_failures_and_foreign_exception_types_do_not_read_files(self):
+        self.subject.journal_present = lambda _: self.fail('must refuse before filesystem access')
+        class ForeignError(ValueError): pass
+        for error in [ValueError('HARDENING_KERNEL_CACHE_CHANGED'), ValueError('HARDENING_REQUEST_EXPIRED', 'extra'),
+                RuntimeError('HARDENING_REQUEST_EXPIRED'), ForeignError('HARDENING_REQUEST_EXPIRED')]:
+            with self.subTest(type=type(error).__name__): self.assertFalse(self.retry(self.wire, error))
+
+    def test_missing_unreadable_or_invalid_preparation_never_authorizes_retry(self):
+        self.subject.journal_present = lambda _: False
+        self.assertFalse(self.retry(self.wire, self.error))
+        self.subject.journal_present = lambda _: True
+        for name in ('read', 'strict_json', 'validate_journal'):
+            with self.subTest(name=name), patch.object(self.subject, name, side_effect=PermissionError('PRIVATE_DATA')):
+                self.assertFalse(self.retry(self.wire, self.error))
+
+    def test_changed_request_plan_identity_or_phase_is_rejected(self):
+        variants = [{'phase': 'prepared'}, {'prepareHash': 'b'*64}, {'plan': {'planHash': 'c'*64}},
+            {'identity': {**self.saved['identity'], 'requestId': str(uuid.uuid4())}},
+            {'identity': {**self.saved['identity'], 'bootId': str(uuid.uuid4())}}]
+        for delta in variants:
+            with self.subTest(fields=list(delta)):
+                self.subject.validate_journal = lambda raw, delta=delta: {**self.saved, **delta}
+                self.assertFalse(self.retry(self.wire, self.error))
+
+    def test_only_a_different_matching_terminal_journal_can_remain(self):
+        prior = {'phase': 'rolled-back', 'identity': {**self.saved['identity'], 'requestId': str(uuid.uuid4())}}
+        self.subject.optional_journal = lambda: prior
+        self.assertTrue(self.retry(self.wire, self.error))
+        for journal in [{**prior, 'phase': 'prepared-artifacts'},
+                {**prior, 'identity': self.saved['identity']},
+                {**prior, 'identity': {**prior['identity'], 'identityHash': 'c'*64}}]:
+            with self.subTest(phase=journal['phase']):
+                self.subject.optional_journal = lambda journal=journal: journal
+                self.assertFalse(self.retry(self.wire, self.error))
+
+    def test_native_loop_counts_expired_calls_and_allows_only_one_owned_retry(self):
+        raw = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
+        tree = ast.parse(raw.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0])
+        loop = next(n for n in ast.walk(tree) if isinstance(n, ast.For) and isinstance(n.iter, ast.Call)
+            and isinstance(n.iter.func, ast.Name) and n.iter.func.id == 'range' and len(n.iter.args) == 1
+            and isinstance(n.iter.args[0], ast.Constant) and n.iter.args[0].value == 6)
+        code = compile(ast.Module(body=[loop], type_ignores=[]), 'original-native-preparation-loop', 'exec')
+        for repeated in (False, True):
+            with self.subTest(repeated=repeated):
+                calls = []
+                def execute(wire):
+                    calls.append(copy.deepcopy(wire))
+                    if len(calls) == 1 or repeated: raise self.error
+                    return {'phase': 'prepared', 'prepareHash': 'b'*64}
+                subject = types.SimpleNamespace(execute=execute, atomic=lambda *args: None, encoded=lambda value: b'{}')
+                state = {'wire': copy.deepcopy(self.wire), 'receipt': {'phase': 'inspected'}}
+                stderr = io.StringIO()
+                namespace = {'module': subject, 'state': state, 'preparation_retry_used': False,
+                    'owned_preparation_retry': lambda wire, error: True, 'time': types.SimpleNamespace(time=lambda: 123),
+                    'json': json, 'sys': types.SimpleNamespace(stderr=stderr), 'state_path': Path('/not-written')}
+                if repeated:
+                    with self.assertRaises(ValueError) as raised: exec(code, namespace)
+                    self.assertIs(raised.exception, self.error)
+                    self.assertEqual(state['receipt']['phase'], 'inspected')
+                else:
+                    exec(code, namespace)
+                    self.assertEqual(state['receipt']['phase'], 'prepared')
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[0]['requestId'], calls[1]['requestId'])
+                self.assertEqual(calls[0]['expectedPlanHash'], calls[1]['expectedPlanHash'])
+                self.assertEqual(calls[0]['expiresAt'], 123000+59000)
+                self.assertEqual(stderr.getvalue().count('E04_NATIVE_PREPARATION_RESUME '), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -483,6 +483,28 @@ expected = os.environ.get('PAYINCUS_KERNEL_EXPECTED_CANDIDATE', '')
 if not module.VERSION.fullmatch(expected):
     module.fail('HARDENING_KERNEL_NATIVE_EXPECTED_VERSION_REQUIRED')
 evidence = Path('/var/lib/incudal-kernel-native-evidence')
+def owned_preparation_retry(wire, error):
+    # The controller retains this intent after a wire expiry. Exercise only
+    # the original owned backup-preparation resume, without a fake receipt.
+    if type(error) is not ValueError or error.args != ('HARDENING_REQUEST_EXPIRED',):
+        return False
+    try:
+        path = module.ROOT / ('kernel-' + wire['requestId']) / 'preparation.json'
+        if not module.journal_present(path):
+            return False
+        saved = module.validate_journal(module.strict_json(module.read(path, private=True, limit=module.MAX_JOURNAL_BYTES)))
+        if (saved['phase'] != 'prepared-artifacts' or saved['prepareHash'] != module.ZERO or
+                saved['identity'] != module.identity_fields(wire) or saved['plan']['planHash'] != wire['expectedPlanHash']):
+            return False
+        journal = module.optional_journal()
+        if journal is not None and (journal['phase'] not in {'activated', 'rolled-back'} or
+                journal['identity']['requestId'] == wire['requestId'] or any(journal['identity'][key] != wire[key]
+                    for key in ('nodeId', 'identityHash', 'recipe', 'architecture'))):
+            return False
+        return True
+    except BaseException:
+        return False
+
 evidence.mkdir(mode=0o700, exist_ok=True)
 module.protected(evidence, directory=True, private=True)
 lock = evidence / 'test.lock'
@@ -533,9 +555,19 @@ try:
             module.atomic(state_path, module.encoded(state))
         # Each prepare invocation is separately bounded by the real root
         # protocol; a failed stage is retained for same-cache continuation.
+        preparation_retry_used = False
         for _ in range(6):
             wire = {**state['wire'], 'action': 'prepare', 'expiresAt': int(time.time() * 1000) + 59000}
-            reply = module.execute(wire)
+            try:
+                reply = module.execute(wire)
+            except ValueError as error:
+                if preparation_retry_used or not owned_preparation_retry(wire, error):
+                    raise
+                preparation_retry_used = True
+                print('E04_NATIVE_PREPARATION_RESUME ' + json.dumps({'originalFailure': 'HARDENING_REQUEST_EXPIRED',
+                    'ownedPreparationVerified': True, 'sameRequestAndPlan': True, 'maximumCalls': 6,
+                    'maximumExpiryRetries': 1, 'wireSeconds': 59}, separators=(',', ':')), file=sys.stderr, flush=True)
+                continue
             if reply['phase'] not in {'prepared-artifacts', 'packages-installed', 'boot-staged', 'prepared'}:
                 module.fail('HARDENING_KERNEL_NATIVE_PHASE_UNKNOWN')
             state['wire'].update(prepareHash=reply['prepareHash'])

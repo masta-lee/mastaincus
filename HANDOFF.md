@@ -2,6 +2,12 @@
 
 本文件保留当前可用结论、未完成项及下一步。原完整版本证据已逐字节保存至 [历史台账](docs/archive/handoffs/HANDOFF-through-2a0309c0.md)，不是删除历史或改写旧发行包。
 
+2026-12-01原生SSH修复f0f0fb792e9ea7d39946ba1173ae04714ace94ec已推两分支；SSH46657090501终态9／9成功，含3.22 AMD142676362091／ARM142676362426，其他五branch原密码／持续SSH/SFTP与维护两个job全过。源码CI46657090732、具名预览46657102958继续核终态；未部署／正式发行。
+
+本批E04仅修native测试入口：实际主控resumeAutomaticHostKernelMaintenance在原身份、空宿主、当前许可及20分钟intent内保留失败并排队续接；root已拥有preparation.json时会沿原缓存和文件检查继续备份。此前native在第一次59秒过期后直接退出，未验这条原路径。本批只在精确ValueError/HARDENING_REQUEST_EXPIRED、原私有prepared-artifacts文件完整校验、同request／plan／身份／boot、无匹配活动journal（或同身份不同request的已终态旧journal）下，允许原六次prepare调用内最多一次续接；第二次过期、未知错误、缺证据／读取失败／漂移仍原样退出。未生成完成receipt、不更改两产品模板、空许可矩阵、59秒／55秒通道及原scope预算，原失败单独打印保留。
+
+新增6方法含循环实执行的二次失败反控全部通过，注册内核计划／协议及268方法自然0（100原Windows平台skip）；全部旧测试class AST、两产品模板字节保持，Bash语法通过。新同提交完整native仍待，不能将测试续接候选当ARM全流程成功。B原成功3572／1162的实际文件已重新定位并核SHA：仓库外原PG私有目录的e03b1-after-1-stdout.bin／e03b1-after-root-result.json，4ace2e12…／847088f4…保持；误猜r30-checkpoint文件时精确SHA检查拒绝，未接受旧中间结果。原3116仍未读，原72h失败不重置。
+
 2026-12-01 SSH连带更新根因已实证：762489f40dc8b0f5df47ce1fe596466e548077eb的源码CI46651048917已30／30成功；SSH46651049178两3.22 job的安全诊断均指向patch中新添klogd的passwd／shadow／group记录，其他原账户未报告变化，原保护准确拒绝。两日志19815／20014B、SHA79a64988…／11730ae2…各一次私有保存。已核官方apk-tools v2.14.10：add的UPGRADE标志继承到依赖，指定名称的upgrade不继承且不升级整个world。本批保原同系列SSH约束，用不带UPGRADE的add对齐这些约束，再只upgrade原已选择SSH包；两调用共同置于原60秒timeout内，原85／90秒通道、签名、仓库、账户／密钥／有效配置、映射与reload核验不改。不改busybox、klogd账户或现有失败记录，也不加账户变化豁免。
 
 新增六个真实Bash/子sh故障控制已通过：精确两组argv、add失败阻断第二步、upgrade原非零保留、空集合／非SSH包／非法版本在APK前拒绝；SSH完整守卫、加固通道守卫及server类型自然0。模板SHA d5093fec7518a9aa7b5661a9a4b58687cf693455b09fbbe497cf721b157bdea9。新同提交3.22双架构和其他五branch的原生SSH/SFTP仍待，不把本地控制当客户实机通过。
