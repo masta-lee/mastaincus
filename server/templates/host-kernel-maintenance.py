@@ -40,7 +40,7 @@ MAX_TREE_BYTES = 768 * 1024 * 1024
 MAX_TREE_FILES = 20000
 MAX_JOURNAL_BYTES = 32 * 1024 * 1024
 LOCK_FD = None
-APPARMOR_JOURNAL_GUARD = None; SOURCE_PLANNER = None
+APPARMOR_JOURNAL_GUARD = None; SOURCE_PLANNER = None; FETCH = None
 
 
 def fail(code='HARDENING_KERNEL_JOURNAL_CONFLICT'):
@@ -1449,20 +1449,20 @@ def signed_planning_cache(value, directory, branch, flavor, expected, base, *, v
     shared = ROOT / ('kernel-planning-cache-' + branch + '-' + flavor + '-' + value['architecture'])
     shared.mkdir(mode=0o700, exist_ok=True)
     protected(shared, directory=True, private=True)
-    source_base = list(base)
-    source_base[source_base.index('--cache-dir') + 1] = str(shared)
-    command([*source_base, 'update'], timeout=10, value=value)
+    args = list(base)
+    args[args.index('--cache-dir') + 1] = str(shared)
+    command([*args, 'update'], timeout=10, value=value)
     private_cache_permissions(shared)
-    policy_candidate = signed_policy_candidate(command([*source_base, 'policy', flavor], timeout=8, value=value),
-                                               flavor, branch, value['architecture'], expected[flavor])
-    output = command([*source_base, '--no-scripts', '--no-commit-hooks', '--simulate', 'upgrade', flavor], timeout=8, value=value)
+    policy = command([*args, 'policy', flavor], timeout=8, value=value)
+    selected = signed_policy_candidate(policy, flavor, branch, value['architecture'], expected[flavor])
+    output = command([*args, '--no-scripts', '--no-commit-hooks', '--simulate', 'upgrade', flavor], timeout=8, value=value)
     text = output.decode()
     if not re.search(r'\b(?:Installing|Upgrading|Downgrading|Removing|Purging|Reinstalling)\b', text):
-        if policy_candidate != expected[flavor]:
+        if selected != expected[flavor]:
             fail('HARDENING_KERNEL_WORLD_CONSTRAINT')
         return None
     candidate = installation_changes(text, expected, flavor)
-    if candidate != policy_candidate:
+    if candidate != selected:
         fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
     index_files = [path for path in shared.iterdir() if path.name.endswith(('.tar.gz', '.adb'))]
     if not 1 <= len(index_files) <= 8:
@@ -1497,7 +1497,7 @@ def signed_planning_cache(value, directory, branch, flavor, expected, base, *, v
             verified = True
     if not verified:
         resources(kernel_cache_space(package_size, index_bytes), 16 * 1024 * 1024)
-        command([*source_base, 'fetch', '--output', str(shared), flavor], timeout=10, value=value)
+        fetch = [*args, 'fetch', '--output', str(shared), flavor]; command(FETCH(fetch, branch, candidate, policy, value) if FETCH else fetch, timeout=10, value=value)
         private_cache_permissions(shared)
         if not journal_present(archive):
             fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')

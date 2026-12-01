@@ -5642,6 +5642,86 @@ class KernelSourcePrefixTests(unittest.TestCase):
         self.assertEqual(self.warm_transaction('payload'),['verify','payload'])
         self.assertEqual(self.warm_transaction('second-simulate'),['verify','payload','simulate','simulate'])
 
+class KernelFetchSourceSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.value = {**base_request(), 'architecture': 'x86_64'}
+        self.branch, self.candidate = '3.24', '6.18.66-r0'
+        self.repositories = b'https://dl-cdn.alpinelinux.org/alpine/v3.24/main\nhttps://dl-cdn.alpinelinux.org/alpine/v3.24/community\n'
+        self.main = self.repositories.decode().splitlines()[0]
+        self.args = ['/original/apk', '--cache-dir', '/owned/cache', '--repositories-file', '/owned/repositories', '--timeout', '8', 'fetch', '--output', '/owned/cache', 'linux-virt']
+        self.kernel = dict(module.__dict__)
+        self.kernel['read'] = lambda *args, **kwargs: self.repositories
+        self.kernel['official_repositories'] = lambda _: self.repositories
+        self.kernel['current_request'] = lambda _: None
+        self.policy = ('linux-virt policy:\n  ' + self.candidate + ':\n    ' + self.main + '\n  6.18.58-r0:\n    lib/apk/db/installed\n').encode()
+
+    def selected(self, args=None, policy=None, candidate=None):
+        return apparmor_module.kernel_fetch_args(self.kernel, self.args if args is None else args, self.branch,
+            self.candidate if candidate is None else candidate, self.policy if policy is None else policy, self.value)
+
+    def test_confirmed_main_origin_fetches_exact_version_and_preserves_other_options(self):
+        original = list(self.args)
+        for origin in (self.main, self.main + '/x86_64', self.main + '/x86_64/APKINDEX.tar.gz'):
+            with self.subTest(origin=origin):
+                result = self.selected(policy=self.policy.replace(self.main.encode(), origin.encode()))
+                expected = list(self.args)
+                expected[4] = '/dev/null'
+                expected[-1] = 'linux-virt=' + self.candidate
+                expected[-4:-4] = ['--repository', self.main]
+                self.assertEqual(result, expected)
+                self.assertEqual(self.args, original)
+
+    def test_community_candidate_keeps_original_repositories_and_exact_version(self):
+        result = self.selected(policy=self.policy.replace(self.main.encode(), (self.main[:-4] + 'community').encode()))
+        self.assertEqual(result, self.args[:-1] + ['linux-virt=' + self.candidate])
+        self.assertNotIn('--repository', result)
+
+    def test_changed_candidate_unknown_origin_and_invalid_flavor_are_refused(self):
+        for args, policy, candidate in [(self.args, self.policy, '6.18.65-r0'),
+                (self.args, self.policy.replace(self.main.encode(), b'https://unknown.example/main'), self.candidate),
+                (self.args[:-1] + ['busybox'], self.policy, self.candidate),
+                (self.args, self.policy, '6.18.66-r0;command')]:
+            with self.subTest(candidate=candidate):
+                with self.assertRaises(ValueError): self.selected(args, policy, candidate)
+
+    def test_repository_drift_unreadable_input_and_expired_request_are_refused(self):
+        for replacement in (b'foreign repository\n', self.repositories.replace(b'https:', b'http:')):
+            self.kernel['read'] = lambda *args, replacement=replacement, **kwargs: replacement
+            with self.assertRaises(ValueError): self.selected()
+        self.kernel['read'] = lambda *args, **kwargs: self.repositories
+        def unreadable(*args, **kwargs): raise PermissionError('private fixture')
+        self.kernel['read'] = unreadable
+        with self.assertRaises(PermissionError): self.selected()
+        self.kernel['read'] = lambda *args, **kwargs: self.repositories
+        self.kernel['current_request'] = lambda _: module.fail('HARDENING_REQUEST_EXPIRED')
+        with self.assertRaisesRegex(ValueError, '^HARDENING_REQUEST_EXPIRED$'): self.selected()
+
+    def test_malformed_or_duplicate_source_options_are_refused(self):
+        for args in [[], 'not argv', self.args + ['--repositories-file'],
+                self.args[:-4] + ['--repository', self.main] + self.args[-4:], self.args[:-4] + ['upgrade', *self.args[-3:]],
+                [None, *self.args[1:]]]:
+            with self.subTest(type=type(args).__name__):
+                with self.assertRaises(ValueError): self.selected(args=args)
+
+    def test_original_paired_bind_installs_the_source_selector(self):
+        fresh = types.ModuleType('fetch_source_binding_control')
+        fresh.__file__ = str(source)
+        exec(compile(source.read_bytes(), str(source), 'exec'), fresh.__dict__)
+        self.assertIsNone(fresh.FETCH)
+        apparmor_module.kernel_prefix_bind(fresh.__dict__)
+        fresh.read, fresh.current_request = self.kernel['read'], self.kernel['current_request']
+        fresh.official_repositories = self.kernel['official_repositories']
+        self.assertEqual(fresh.FETCH(self.args, self.branch, self.candidate, self.policy, self.value), self.selected())
+
+    def test_selector_uses_only_existing_kernel_methods_and_fields(self):
+        node = next(n for n in ast.parse(apparmor_source.read_bytes()).body if isinstance(n, ast.FunctionDef) and n.name == 'kernel_fetch_args')
+        names = {n.slice.value for n in ast.walk(node) if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name)
+            and n.value.id == 'kernel' and isinstance(n.slice, ast.Constant) and isinstance(n.slice.value, str)}
+        self.assertTrue(names)
+        for name in names:
+            with self.subTest(name=name): self.assertIn(name, module.__dict__)
+
+
 class KernelNativePreparationResumeTests(unittest.TestCase):
     def setUp(self):
         raw = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()

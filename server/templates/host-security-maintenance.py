@@ -684,6 +684,33 @@ def kernel_prefix_baseline_file(kernel, raw):
         kernel['atomic'](path, raw)
     return digest
 
+def kernel_fetch_args(kernel, args, branch, candidate, policy, value):
+    if type(args) is not list or not 8 <= len(args) <= 32 or any(type(arg) is not str for arg in args) or args.count('--repositories-file') != 1 or '--repository' in args or args[-4:-2] != ['fetch', '--output']:
+        kernel['fail']('HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN')
+    flavor = args[-1]
+    if flavor not in ('linux-virt', 'linux-lts') or type(branch) is not str or not re.fullmatch(r'3\.[0-9]{2}', branch) or type(candidate) is not str or not kernel['VERSION'].fullmatch(candidate):
+        kernel['fail']('HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN')
+    kernel['current_request'](value)
+    repositories = kernel['official_repositories'](branch)
+    at = args.index('--repositories-file') + 1
+    if kernel['read'](Path(args[at]), private=True, limit=512) != repositories or kernel['signed_policy_candidate'](policy, flavor, branch, value['architecture'], candidate) != candidate:
+        kernel['fail']('HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN')
+    main = repositories.decode().splitlines()[0]
+    origins = {main, main + '/' + value['architecture'], main + '/' + value['architecture'] + '/APKINDEX.tar.gz'}
+    selected, main_present = None, False
+    for line in policy.decode().splitlines()[1:]:
+        version = re.fullmatch(r'  ([0-9.]+-r[0-9]+):', line)
+        if version:
+            selected = version[1]
+        elif selected == candidate and line.startswith('    ') and line[4:] in origins:
+            main_present = True
+    result = list(args)
+    result[-1] = flavor + '=' + candidate
+    if main_present:
+        result[at] = '/dev/null'
+        result[-4:-4] = ['--repository', main]
+    return result
+
 def kernel_prefix_bind(kernel):
     # Reuse authenticated data at the initial read of a new inspect or a
     # prepare carrying the required plan hash. All write gates stay original.
@@ -718,6 +745,7 @@ def kernel_prefix_bind(kernel):
         return kernel['strict_json'](raw)
     kernel['boot_baseline'] = baseline
     kernel['SOURCE_PLANNER'] = lambda *args: kernel_prefix_sources(kernel, *args)
+    kernel['FETCH'] = lambda args, branch, candidate, policy, value: kernel_fetch_args(kernel, args, branch, candidate, policy, value)
 
 def kernel_prefix_sources(kernel, value, directory, branch, flavor, before, base, context, baseline, repositories, receipts):
     kernel['current_request'](value)

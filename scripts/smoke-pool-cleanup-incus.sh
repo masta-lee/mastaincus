@@ -2,8 +2,8 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $EUID -eq 0 ]] || exit 1
 [[ ! -d /var/lib/incus/containers || -z $(ls -A /var/lib/incus/containers) ]] || { echo 'Disposable empty Incus host required'; exit 1; }
-apt-get update -qq
-apt-get install -y -qq incus busybox-static openssl apparmor lvm2 thin-provisioning-tools btrfs-progs
+apt-get update -qq -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
+apt-get install -y -qq -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 incus busybox-static openssl apparmor lvm2 thin-provisioning-tools btrfs-progs
 command -v aa-exec
 aa-exec --help >/dev/null
 systemctl start incus
