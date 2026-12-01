@@ -556,18 +556,16 @@ try:
             module.atomic(state_path, module.encoded(state))
         # Each prepare invocation is separately bounded by the real root
         # protocol; a failed stage is retained for same-cache continuation.
-        preparation_retry_used = False
         for _ in range(6):
             wire = {**state['wire'], 'action': 'prepare', 'expiresAt': int(time.time() * 1000) + 59000}
             try:
                 reply = module.execute(wire)
             except ValueError as error:
-                if preparation_retry_used or not owned_preparation_retry(wire, error):
+                if _ == 5 or not owned_preparation_retry(wire, error):
                     raise
-                preparation_retry_used = True
                 print('E04_NATIVE_PREPARATION_RESUME ' + json.dumps({'originalFailure': 'HARDENING_REQUEST_EXPIRED',
                     'ownedPreparationVerified': True, 'sameRequestAndPlan': True, 'maximumCalls': 6,
-                    'maximumExpiryRetries': 1, 'wireSeconds': 59}, separators=(',', ':')), file=sys.stderr, flush=True)
+                    'maximumExpiryRetries': 5, 'wireSeconds': 59}, separators=(',', ':')), file=sys.stderr, flush=True)
                 continue
             if reply['phase'] not in {'prepared-artifacts', 'packages-installed', 'boot-staged', 'prepared'}:
                 module.fail('HARDENING_KERNEL_NATIVE_PHASE_UNKNOWN')

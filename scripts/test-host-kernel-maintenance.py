@@ -5790,7 +5790,7 @@ class KernelNativePreparationResumeTests(unittest.TestCase):
         for name in referenced:
             with self.subTest(name=name): self.assertTrue(hasattr(module, name))
 
-    def test_native_loop_counts_expired_calls_and_allows_only_one_owned_retry(self):
+    def test_native_loop_retains_each_expiry_and_never_exceeds_six_owned_calls(self):
         raw = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
         tree = ast.parse(raw.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0])
         loop = next(n for n in ast.walk(tree) if isinstance(n, ast.For) and isinstance(n.iter, ast.Call)
@@ -5807,7 +5807,7 @@ class KernelNativePreparationResumeTests(unittest.TestCase):
                 subject = types.SimpleNamespace(execute=execute, atomic=lambda *args: None, encoded=lambda value: b'{}')
                 state = {'wire': copy.deepcopy(self.wire), 'receipt': {'phase': 'inspected'}}
                 stderr = io.StringIO()
-                namespace = {'module': subject, 'state': state, 'preparation_retry_used': False,
+                namespace = {'module': subject, 'state': state,
                     'owned_preparation_retry': lambda wire, error: True, 'time': types.SimpleNamespace(time=lambda: 123),
                     'json': json, 'sys': types.SimpleNamespace(stderr=stderr), 'state_path': Path('/not-written')}
                 if repeated:
@@ -5817,11 +5817,11 @@ class KernelNativePreparationResumeTests(unittest.TestCase):
                 else:
                     exec(code, namespace)
                     self.assertEqual(state['receipt']['phase'], 'prepared')
-                self.assertEqual(len(calls), 2)
+                self.assertEqual(len(calls), 6 if repeated else 2)
                 self.assertEqual(calls[0]['requestId'], calls[1]['requestId'])
                 self.assertEqual(calls[0]['expectedPlanHash'], calls[1]['expectedPlanHash'])
                 self.assertEqual(calls[0]['expiresAt'], 123000+59000)
-                self.assertEqual(stderr.getvalue().count('E04_NATIVE_PREPARATION_RESUME '), 1)
+                self.assertEqual(stderr.getvalue().count('E04_NATIVE_PREPARATION_RESUME '), 5 if repeated else 1)
 
 
 if __name__ == '__main__':
