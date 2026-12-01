@@ -3256,11 +3256,14 @@ class BeforeSnapshotIndexNative(unittest.TestCase):
                 flow.network.assert_not_called();self.assertEqual(proof.read_bytes(),retained)
 
     def test_real_conflicting_partial_cache_cannot_be_completed(self):
-        with self.fixture()as flow:
-            flow.acquire();proof=next((flow.root/'indexes').glob('*/proof.json'));proof.unlink()
-            index=proof.parent/'Packages.xz';index.write_bytes(b'original incomplete evidence')
-            with self.assertRaisesRegex(ValueError,'SOURCE_REJECTED'):flow.acquire()
-            self.assertFalse(proof.exists());self.assertEqual(index.read_bytes(),b'original incomplete evidence')
+        for case in ('same-size','oversized'):
+            with self.subTest(case=case),self.fixture()as flow:
+                flow.acquire();proof=next((flow.root/'indexes').glob('*/proof.json'));proof.unlink()
+                original=b'x'*len(flow.index)if case=='same-size'else b'original incomplete evidence'
+                index=proof.parent/'Packages.xz';index.write_bytes(original)
+                expected='SOURCE_REJECTED'if case=='same-size'else'RUNTIME_PAYLOAD_UNCONFIRMED'
+                with self.assertRaisesRegex(ValueError,expected):flow.acquire()
+                self.assertFalse(proof.exists());self.assertEqual(index.read_bytes(),original)
 
 class RuntimePayload(unittest.TestCase):
     @staticmethod

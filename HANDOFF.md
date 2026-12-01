@@ -4,6 +4,10 @@
 
 2026-12-01 owner要求“看交接本和代码情况，接着做”，已恢复原20项安全整改及S11／E03／E04验收。Gemini保存起点为1f553a7361d78f9c9a9fb4110154e2dd0e892726；三个备份隔离测试修复的源码CI46394939246已30／30成功，独立NS46394942485的AMD64／ARM64通过，完整内核任务预期跳过。本轮接续阶段按下列实际冻结和CI回执继续保存，未新发行或部署；原72小时终点2026-11-30T09:05:07.355Z已过且未完成，不能重置或宣布通过。下文11月30日“停止新增”与327源码状态是转交时历史快照，由本条恢复授权和最新证据取代。
 
+E03 Before索引续接已保存推送 f56e91296842b3c9e4b856c927dcde39e2129d07。源码CI46546788254的固定root job142299523811失败已完整私有保存87102B／SHA7cc48653d45ba4579811a28f34d339e457f37ce09092fad92f91f5e0afa43341：唯一失败为新增原生残留文件测试期待SOURCE_REJECTED，实际原bounded文件守卫先以SYSTEM_SECURITY_RUNTIME_PAYLOAD_UNCONFIRMED拒绝超过期待大小的文件，产品行为正确。仅该方法拆成相同尺寸冲突／超长残留两种输入并各核原准确拒绝码及原字节不覆盖，product b466c6f7…和所有其他方法保持；9项便携/原生入口本地自然0（6执行／3原生Windows skip），新Linux终态待。安全摘要：logs/security-ci-f56e912-20261201-r1/ROOT_FAILURE.json。
+
+执行错误保留：第一次f56预览46546789345误填了不对应HEAD的名称v1.8.14-test.7fd9853，已请求取消，最后观测仍在结束任务；不得作为候选来源。改为提交后实际读取完整Git HEAD再派发，有效预览46548117964固定名v1.8.14-test.f56e912，仍在途。以后不猜提交短号、不手填占位SHA；取消请求与实际cancelled终态分开核。此次没有创建Git tag／Release或操作生产。
+
 最近已核完整阶段为 d12959f0536695a7d0e0dd8594de22a80847277d：[源码CI46539458981](https://github.com/masta-lee/mastaincus/actions/runs/46539458981)已30／30成功；[具名完整预览46539520432](https://github.com/masta-lee/mastaincus/actions/runs/46539520432)17项必需成功／Release预期跳过，双fresh及10旧worker升级均通过。两架构完整fresh日志已一次私有保存并核原job／headSha，均实际报告fullActivation、幂等、自然timer与重复、两份核验dump、配置身份资金保持、恢复hold／坏回执零launch、共享PG零重启。sourceGate仍False，只翻测试编译常量，nativePackageUpdates仍False；这证明运行库自动激活路线，不代表自动包升级或生产已生效。安全摘要：logs/e03-before-index-resume-20261201-r1/D129_NATIVE_PREVIEW.json。
 
 本批E03新增已认证Before索引续接：product429373B／SHAb466c6f72b4fee340fb3b4214aa7633c33d35b920d92e1fad3f0fef277addf54。仅原authenticated_before_snapshot接线及新authenticated_before_index，206个其它原顶层函数、所有非函数AST、原12请求／20秒、gpgv／签名指纹／历史日期、包全SHA／版本架构／控制脚本、原complete包proof及GateFalse保持。完整签名与索引SHA通过后才在root私有目录保存固定archive／snapshot／架构索引证据；每次重用仍重新验原keyring、InRelease与全索引SHA，proof最后发布，缺失／冲突／篡改／链接／属主权限／未知文件／超时仍拒绝，不赋予Expected或安装权限。旧9e记录保留，新worker／adapter完整pin已同步；lab只增加该已审完整sourceSHA，原spend闭包不改。
