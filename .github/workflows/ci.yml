@@ -180,6 +180,7 @@ jobs:
           sudo python3 scripts/test-system-security-inventory.py
           python3 -I -B scripts/test-controller-runtime-lab.py
           sudo python3 scripts/test-sealed-manifest-order.py
+          sudo python3 -I -B scripts/test-online-task-shared-env.py
           (
             fixture_home=$(sudo mktemp -d /var/lib/incudal-ci-user.XXXXXX)
             trap 'sudo rmdir -- "$fixture_home"' EXIT

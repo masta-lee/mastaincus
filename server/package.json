@@ -603,6 +603,7 @@
     "test:publisher-installer-signatures": "node ../scripts/test-publisher-installer-signatures.mjs",
     "test:system-security-planner": "python ../scripts/test-system-security-inventory.py",
     "test:controller-runtime-lab": "python ../scripts/test-controller-runtime-lab.py",
+    "test:online-task-shared-env": "python ../scripts/test-online-task-shared-env.py",
     "test:nginx-security-config": "python ../scripts/test-nginx-security.py",
     "test:smtp-security-transport": "node --import tsx scripts/test-smtp-security-transport.ts",
     "test:security-csp-browser": "node ../scripts/test-security-csp-browser.mjs",
