@@ -1194,6 +1194,32 @@ def wait_original_database_start(module, before, cut, identity, report=None):
         current = snapshot()
 
 
+def prepare_reboot_backend_order():
+    """Bind the test's startup ordering before capturing the original policy."""
+    folder = Path('/etc/systemd/system/runtime-lab.service.d')
+    need(os.name == 'posix' and os.geteuid() == 0, 'LAB_BACKEND_ORDER_ROOT_REQUIRED')
+    for parent in (folder.parent, *folder.parent.parents):
+        info = parent.lstat()
+        need(stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode) and info.st_uid == 0
+             and not info.st_mode & 0o022, 'LAB_BACKEND_ORDER_PARENT_UNTRUSTED')
+    need(not folder.exists() and not folder.is_symlink(), 'LAB_BACKEND_ORDER_ALREADY_EXISTS')
+    folder.mkdir(mode=0o700)
+    target = folder / '20-after-original-backend.conf'
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'wb') as output:
+        output.write(b'[Unit]\nAfter=incudal-backend.service\n')
+        output.flush()
+        os.fchmod(output.fileno(), 0o644)
+        os.fsync(output.fileno())
+    folder.chmod(0o755)
+    directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    return {'testUnitOnly': True, 'existingBackendStartOrdered': True, 'backendServiceActions': 0}
+
+
 def guest():
     import importlib.util
     scope = json.loads((GUEST / 'scope.json').read_bytes())
@@ -1211,6 +1237,8 @@ def guest():
         if not (GUEST / 'before.json').exists():
             guest_event(scope, phase, 'begin')
             root = install(scope)
+            prepare_reboot_backend_order()
+            run(['systemctl', 'daemon-reload'], 20)
             guest_event(scope, phase, 'pass')
             phase = 'candidate'
             guest_event(scope, phase, 'begin')

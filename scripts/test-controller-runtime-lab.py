@@ -1,11 +1,13 @@
 """Check the disposable controller's native contracts and private diagnostics."""
 
 import copy
+import ast
 from contextlib import ExitStack, nullcontext
 import hashlib
 import importlib.util
 import json
 import os
+import stat
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 import textwrap
@@ -1285,6 +1287,66 @@ class OriginalBackendReadinessTests(unittest.TestCase):
         self.module.database_runtime_proof.side_effect=original
         with self.assertRaises(ValueError)as caught:self.invoke()
         self.assertIs(caught.exception,original);self.assertIs(self.module.command,self.original)
+
+
+class OriginalBackendBootOrderingTests(unittest.TestCase):
+    def test_test_ordering_is_prepared_before_original_policy_capture(self):
+        body=Path(lab.__file__).read_text()
+        guest=next(node for node in ast.parse(body).body if isinstance(node,ast.FunctionDef)and node.name=='guest')
+        text='\n'.join(body.splitlines()[guest.lineno-1:guest.end_lineno])
+        installed=text.index('root = install(scope)');ordered=text.index('prepare_reboot_backend_order()')
+        reloaded=text.index("run(['systemctl', 'daemon-reload'], 20)");captured=text.index('before = tx.prepare(module, identity)')
+        self.assertLess(installed,ordered);self.assertLess(ordered,reloaded);self.assertLess(reloaded,captured)
+        self.assertEqual(text.count('prepare_reboot_backend_order()'),1)
+        original=Path(lab.__file__).with_name('controller-runtime-transaction.py').read_text()
+        self.assertIn('deadline=started+20;queries=0;',original)
+
+
+@unittest.skipUnless(sys.platform=='linux' and getattr(os,'geteuid',lambda:1)()==0,'requires root private systemd ordering fixtures')
+class OriginalBackendBootOrderingFilesystemTests(unittest.TestCase):
+    def fixture(self):
+        stack=ExitStack();root=Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='backend-boot-order-',dir='/var/lib')))
+        root.chmod(0o700);folder=root/'runtime-lab.service.d';original=Path
+        def mapped(value):return folder if str(value)=='/etc/systemd/system/runtime-lab.service.d'else original(value)
+        stack.enter_context(patch.object(lab,'Path',side_effect=mapped))
+        return stack,root,folder
+
+    def test_exact_ordering_file_permissions_and_no_backend_actions(self):
+        stack,root,folder=self.fixture()
+        with stack,patch.object(lab,'run',side_effect=AssertionError('filesystem preparation cannot run services')):
+            result=lab.prepare_reboot_backend_order();path=folder/'20-after-original-backend.conf'
+            self.assertEqual(path.read_bytes(),b'[Unit]\nAfter=incudal-backend.service\n')
+            self.assertEqual(stat.S_IMODE(folder.stat().st_mode),0o755);self.assertEqual(stat.S_IMODE(path.stat().st_mode),0o644)
+            self.assertEqual(result,{'testUnitOnly':True,'existingBackendStartOrdered':True,'backendServiceActions':0})
+
+    def test_existing_or_linked_test_ordering_is_not_overwritten(self):
+        for kind in ('existing','link'):
+            stack,root,folder=self.fixture()
+            with stack:
+                other=root/'other';other.mkdir(mode=0o700);marker=other/'marker';marker.write_bytes(b'original preserved')
+                if kind=='link':folder.symlink_to(other,target_is_directory=True)
+                else:folder.mkdir(mode=0o700);(folder/'marker').write_bytes(b'original test policy')
+                with self.assertRaisesRegex(ValueError,'LAB_BACKEND_ORDER_ALREADY_EXISTS'):lab.prepare_reboot_backend_order()
+                self.assertEqual(marker.read_bytes(),b'original preserved')
+                if kind=='existing':self.assertEqual((folder/'marker').read_bytes(),b'original test policy')
+
+    def test_writable_parent_is_rejected_before_any_ordering_write(self):
+        stack,root,folder=self.fixture()
+        with stack:
+            root.chmod(0o777)
+            try:
+                with self.assertRaisesRegex(ValueError,'LAB_BACKEND_ORDER_PARENT_UNTRUSTED'):lab.prepare_reboot_backend_order()
+                self.assertFalse(folder.exists())
+            finally:root.chmod(0o700)
+
+    def test_foreign_parent_owner_is_rejected_before_any_ordering_write(self):
+        stack,root,folder=self.fixture()
+        with stack:
+            os.chown(root,65534,65534)
+            try:
+                with self.assertRaisesRegex(ValueError,'LAB_BACKEND_ORDER_PARENT_UNTRUSTED'):lab.prepare_reboot_backend_order()
+                self.assertFalse(folder.exists())
+            finally:os.chown(root,0,0)
 
 
 class OriginalBackendWaitDiagnosticTests(unittest.TestCase):

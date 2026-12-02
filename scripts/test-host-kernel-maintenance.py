@@ -5943,6 +5943,103 @@ class KernelRestoreBindingTests(unittest.TestCase):
         self.assertIs(namespace['restore_module_tree'],original)
 
 
+class KernelCopyBindingTests(unittest.TestCase):
+    def test_foreign_copy_namespace_is_never_replaced(self):
+        foreign={};exec('def copy_modules(*a,**kw):return 1',foreign)
+        original=foreign['copy_modules'];scope={'copy_modules':original,'file_proof':object(),'module_manifest':object()}
+        apparmor_module.kernel_copy_bind(scope)
+        self.assertIs(scope['copy_modules'],original)
+
+    def test_original_proof_and_manifest_are_restored_when_copy_fails(self):
+        calls=[];original=ValueError('original-copy-failure')
+        scope={'sys':types.SimpleNamespace(platform='linux'),'failure':original,'calls':calls}
+        exec("def copy_modules(*a,**kw):\n calls.append(module_manifest('source'))\n raise failure",scope)
+        copy=scope['copy_modules'];proof=lambda *a,**kw:'original-proof';manifest=lambda *a,**kw:'original-manifest'
+        scope.update(file_proof=proof,module_manifest=manifest)
+        fake=types.SimpleNamespace(RLIMIT_NOFILE=7,getrlimit=lambda _: (1024,1024))
+        with patch.dict(sys.modules,{'resource':fake}),patch.object(apparmor_module,'kernel_copy_file_reader',return_value=(lambda *a,**kw:'new-proof',lambda:calls.append('closed'))):
+            apparmor_module.kernel_copy_bind(scope)
+            with self.assertRaises(ValueError)as caught:scope['copy_modules']('source','target',{})
+        self.assertIs(caught.exception,original);self.assertIs(scope['file_proof'],proof);self.assertIs(scope['module_manifest'],manifest)
+        self.assertIsNot(scope['copy_modules'],copy);self.assertEqual(calls,['closed','original-manifest','closed'])
+
+    def test_low_descriptor_limit_uses_the_original_copy_without_reader(self):
+        scope={'sys':types.SimpleNamespace(platform='linux')}
+        exec('def copy_modules(*a,**kw):return (a,kw)',scope)
+        proof,manifest=object(),object();scope.update(file_proof=proof,module_manifest=manifest)
+        fake=types.SimpleNamespace(RLIMIT_NOFILE=7,getrlimit=lambda _: (256,256))
+        with patch.dict(sys.modules,{'resource':fake}),patch.object(apparmor_module,'kernel_copy_file_reader',side_effect=AssertionError('unexpected descriptor reader')):
+            apparmor_module.kernel_copy_bind(scope)
+            self.assertEqual(scope['copy_modules']('source',value=3),(('source',),{'value':3}))
+        self.assertIs(scope['file_proof'],proof);self.assertIs(scope['module_manifest'],manifest)
+
+
+@unittest.skipUnless(sys.platform=='linux' and getattr(os,'geteuid',lambda:1)()==0,'requires real Linux root module file descriptors')
+class KernelCopyDescriptorFilesystemTests(KernelModuleBackupDirectoryFilesystemTests):
+    def fixture(self):
+        result=super().fixture();stack=result[0]
+        for name in ('copy_modules','file_proof','module_manifest'):stack.enter_context(patch.object(module,name,getattr(module,name)))
+        apparmor_module.kernel_manifest_bind(module.__dict__)
+        apparmor_module.kernel_copy_bind(module.__dict__)
+        return result
+
+    def test_every_read_hashes_actual_bytes_even_when_mtime_is_restored(self):
+        stack,root,source,target,manifest=self.fixture()
+        with stack:
+            path=source/'kernel/original.ko';info=path.stat();original=module.file_proof
+            reader,close=apparmor_module.kernel_copy_file_reader(module.__dict__,original)
+            before=len(os.listdir('/proc/self/fd'))
+            try:
+                self.assertEqual(reader(path),original(path));path.write_bytes(b'x'*info.st_size)
+                os.utime(path,ns=(info.st_atime_ns,info.st_mtime_ns))
+                current=reader(path);self.assertEqual(current,original(path));self.assertNotEqual(current,manifest['kernel/original.ko'])
+            finally:close()
+            self.assertEqual(len(os.listdir('/proc/self/fd')),before)
+
+    def test_copy_restores_namespaces_and_closes_descriptors_on_success_and_rejection(self):
+        stack,root,source,target,manifest=self.fixture()
+        with stack:
+            proof,manifest_reader=module.file_proof,module.module_manifest;before=len(os.listdir('/proc/self/fd'))
+            module.copy_modules(source,target,manifest,flavor='linux-virt')
+            self.assertIs(module.file_proof,proof);self.assertIs(module.module_manifest,manifest_reader)
+            self.assertEqual(len(os.listdir('/proc/self/fd')),before)
+            path=target/'kernel/original.ko';info=path.stat();path.write_bytes(b'x'*info.st_size)
+            os.utime(path,ns=(info.st_atime_ns,info.st_mtime_ns))
+            with self.assertRaisesRegex(ValueError,'HARDENING_KERNEL_BACKUP_CHANGED'):module.copy_modules(source,target,manifest,flavor='linux-virt')
+            self.assertEqual(path.read_bytes(),b'x'*info.st_size)
+            self.assertIs(module.file_proof,proof);self.assertIs(module.module_manifest,manifest_reader)
+            self.assertEqual(len(os.listdir('/proc/self/fd')),before);self.assert_source_preserved(source,manifest)
+
+    def test_replaced_ancestor_during_a_read_is_rejected(self):
+        stack,root,source,target,manifest=self.fixture()
+        with stack:
+            path=source/'kernel/original.ko';reader,close=apparmor_module.kernel_copy_file_reader(module.__dict__,module.file_proof)
+            original_read=os.read;swapped=[False]
+            def read(fd,limit):
+                block=original_read(fd,limit)
+                if block and not swapped[0]:
+                    swapped[0]=True;os.rename(source/'kernel',root/'original-kernel');(source/'kernel').mkdir(mode=0o755)
+                return block
+            try:
+                with patch.object(module.os,'read',side_effect=read),self.assertRaisesRegex(ValueError,'HARDENING_KERNEL_SOURCE_CHANGED'):reader(path)
+            finally:close()
+            self.assertTrue(swapped[0]);self.assertEqual((root/'original-kernel/original.ko').read_bytes(),b'original root-owned module')
+
+    def test_directory_cache_is_bounded_and_fallback_still_hashes_full_files(self):
+        stack,root,source,target,manifest=self.fixture()
+        with stack:
+            reader,close=apparmor_module.kernel_copy_file_reader(module.__dict__,module.file_proof)
+            before=len(os.listdir('/proc/self/fd'))
+            try:
+                for number in range(260):
+                    folder=source/('directory-'+str(number));folder.mkdir(mode=0o700)
+                    path=folder/'module.ko';path.write_bytes(b'actual complete module bytes');path.chmod(0o600)
+                    self.assertEqual(reader(path),module.file_proof(path))
+                    self.assertLessEqual(len(os.listdir('/proc/self/fd'))-before,256)
+            finally:close()
+            self.assertEqual(len(os.listdir('/proc/self/fd')),before)
+
+
 @unittest.skipUnless(sys.platform=='linux' and getattr(os,'geteuid',lambda:1)()==0,'requires real Linux root original module trees')
 class KernelRestoreShortcutFilesystemTests(KernelModuleRestoreDirectoryFilesystemTests):
     def fixture(self):
