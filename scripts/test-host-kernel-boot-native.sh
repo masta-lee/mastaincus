@@ -506,6 +506,38 @@ def owned_preparation_retry(wire, error):
     except BaseException:
         return False
 
+def owned_rollback_retry(wire, error):
+    # The controller retains a failed rollback and retries the original intent.
+    # A new wire deadline never grants a different journal or preparation.
+    if type(error) is not ValueError or error.args != ('HARDENING_REQUEST_EXPIRED',):
+        return False
+    try:
+        path = module.ROOT / 'kernel-maintenance.json'
+        if not module.journal_present(path):
+            return False
+        saved = module.validate_journal(module.strict_json(module.read(path, private=True, limit=module.MAX_JOURNAL_BYTES)))
+        return (wire['action'] == 'rollback' and wire['prepareHash'] != module.ZERO
+                and saved['phase'] in {'prepared-artifacts', 'packages-installed', 'boot-staged', 'prepared', 'activated', 'rolled-back'}
+                and saved['identity'] == module.identity_fields(wire)
+                and saved['plan']['planHash'] == wire['expectedPlanHash']
+                and saved['prepareHash'] == wire['prepareHash'])
+    except BaseException:
+        return False
+
+
+def execute_owned_rollback(wire):
+    for attempt in range(6):
+        current = {**wire, 'expiresAt': int(time.time() * 1000) + 59000}
+        try:
+            return module.execute(current)
+        except ValueError as error:
+            if attempt == 5 or not owned_rollback_retry(current, error):
+                raise
+            print('E04_NATIVE_ROLLBACK_RESUME ' + json.dumps({'originalFailure': 'HARDENING_REQUEST_EXPIRED',
+                'ownedRollbackVerified': True, 'sameRequestAndPlan': True,
+                'maximumCalls': 6, 'wireSeconds': 59}, separators=(',', ':')), file=sys.stderr, flush=True)
+
+
 evidence.mkdir(mode=0o700, exist_ok=True)
 module.protected(evidence, directory=True, private=True)
 lock = evidence / 'test.lock'
@@ -586,7 +618,7 @@ try:
         # lost SSH reply cannot cause this harness to invent a new request.
         if phase == 'reboot':
             module.atomic(state_path, module.encoded(state))
-        reply = module.execute(wire)
+        reply = execute_owned_rollback(wire) if phase == 'rollback' else module.execute(wire)
         state['receipt'] = reply
         module.atomic(state_path, module.encoded(state))
         if phase == 'verify':

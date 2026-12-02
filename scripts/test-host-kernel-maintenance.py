@@ -5814,6 +5814,7 @@ class KernelNativePreparationResumeTests(unittest.TestCase):
         raw = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
         tree = ast.parse(raw.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0])
         loop = next(n for n in ast.walk(tree) if isinstance(n, ast.For) and isinstance(n.iter, ast.Call)
+            and isinstance(n.target, ast.Name) and n.target.id == '_'
             and isinstance(n.iter.func, ast.Name) and n.iter.func.id == 'range' and len(n.iter.args) == 1
             and isinstance(n.iter.args[0], ast.Constant) and n.iter.args[0].value == 6)
         code = compile(ast.Module(body=[loop], type_ignores=[]), 'original-native-preparation-loop', 'exec')
@@ -5842,6 +5843,78 @@ class KernelNativePreparationResumeTests(unittest.TestCase):
                 self.assertEqual(calls[0]['expectedPlanHash'], calls[1]['expectedPlanHash'])
                 self.assertEqual(calls[0]['expiresAt'], 123000+59000)
                 self.assertEqual(stderr.getvalue().count('E04_NATIVE_PREPARATION_RESUME '), 5 if repeated else 1)
+
+
+class KernelNativeRollbackResumeTests(unittest.TestCase):
+    def setUp(self):
+        raw = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
+        tree = ast.parse(raw.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0])
+        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                 and n.name in {'owned_rollback_retry', 'execute_owned_rollback'}]
+        self.wire = {**base_request(), 'action': 'rollback', 'expectedPlanHash': 'a'*64, 'prepareHash': 'b'*64}
+        self.saved = {'phase': 'prepared', 'prepareHash': 'b'*64,
+                      'identity': module.identity_fields(self.wire), 'plan': {'planHash': 'a'*64}}
+        self.subject = types.SimpleNamespace(ROOT=Path('/owned-test-root'), ZERO=module.ZERO,
+            MAX_JOURNAL_BYTES=module.MAX_JOURNAL_BYTES, identity_fields=module.identity_fields,
+            journal_present=lambda _: True, read=lambda *args, **kwargs: b'journal',
+            strict_json=lambda raw: raw, validate_journal=lambda _: copy.deepcopy(self.saved))
+        self.log = io.StringIO()
+        self.namespace = {'module': self.subject, 'time': types.SimpleNamespace(time=lambda: 123),
+                          'json': json, 'sys': types.SimpleNamespace(stderr=self.log)}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), 'actual-native-rollback-resume', 'exec'), self.namespace)
+        self.retry = self.namespace['owned_rollback_retry']
+        self.execute = self.namespace['execute_owned_rollback']
+        self.error = ValueError('HARDENING_REQUEST_EXPIRED')
+
+    def test_same_owned_rollback_preserves_request_plan_and_preparation(self):
+        before = copy.deepcopy((self.wire, self.saved))
+        self.assertTrue(self.retry(self.wire, self.error))
+        self.assertEqual((self.wire, self.saved), before)
+
+    def test_other_errors_never_read_or_retry_the_journal(self):
+        self.subject.journal_present = lambda _: self.fail('unexpected journal read')
+        class ForeignError(ValueError): pass
+        for error in [ValueError('HARDENING_IDENTITY_CHANGED'), RuntimeError('HARDENING_REQUEST_EXPIRED'),
+                      ValueError('HARDENING_REQUEST_EXPIRED', 'extra'), ForeignError('HARDENING_REQUEST_EXPIRED')]:
+            with self.subTest(error=type(error).__name__): self.assertFalse(self.retry(self.wire, error))
+
+    def test_changed_identity_plan_phase_or_prepare_hash_is_refused(self):
+        for change in [{'phase': 'unknown'}, {'prepareHash': module.ZERO}, {'prepareHash': 'c'*64},
+                       {'plan': {'planHash': 'c'*64}},
+                       {'identity': {**self.saved['identity'], 'requestId': str(uuid.uuid4())}},
+                       {'identity': {**self.saved['identity'], 'bootId': str(uuid.uuid4())}}]:
+            with self.subTest(change=change):
+                self.subject.validate_journal = lambda _, change=change: {**self.saved, **change}
+                self.assertFalse(self.retry(self.wire, self.error))
+
+    def test_unreadable_missing_or_wrong_action_never_grants_retry(self):
+        self.subject.journal_present = lambda _: False
+        self.assertFalse(self.retry(self.wire, self.error))
+        self.subject.journal_present = lambda _: True
+        for name in ['read', 'strict_json', 'validate_journal']:
+            with patch.object(self.subject, name, side_effect=PermissionError('fixture')):
+                self.assertFalse(self.retry(self.wire, self.error))
+        self.assertFalse(self.retry({**self.wire, 'action': 'prepare'}, self.error))
+        self.assertFalse(self.retry({**self.wire, 'prepareHash': module.ZERO}, self.error))
+
+    def test_natural_retry_and_exhaustion_keep_the_original_limit_and_error(self):
+        for repeated in [False, True]:
+            with self.subTest(repeated=repeated):
+                calls = []
+                self.log.seek(0); self.log.truncate()
+                def execute(wire):
+                    calls.append(copy.deepcopy(wire))
+                    if repeated or len(calls) == 1: raise self.error
+                    return {'phase': 'rolled-back'}
+                self.subject.execute = execute
+                if repeated:
+                    with self.assertRaises(ValueError) as caught: self.execute(self.wire)
+                    self.assertIs(caught.exception, self.error)
+                else:
+                    self.assertEqual(self.execute(self.wire), {'phase': 'rolled-back'})
+                self.assertEqual(len(calls), 6 if repeated else 2)
+                self.assertTrue(all(row == {**self.wire, 'expiresAt': 123000+59000} for row in calls))
+                self.assertEqual(self.log.getvalue().count('E04_NATIVE_ROLLBACK_RESUME '), 5 if repeated else 1)
 
 
 class KernelPayloadDataCacheTests(unittest.TestCase):
