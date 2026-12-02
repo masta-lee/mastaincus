@@ -264,6 +264,45 @@ assert.ok(rollbackStage.indexOf('root-rollback-prepare')<rollbackStage.indexOf('
   'the real rollback must retain a separate native observation without overwriting completed preflight evidence')
 const migrationDiagnostics = read('.github/workflows/repository-migration-diagnostics.yml')
 const currentRollbackTrace = read('scripts/test-repository-current-rollback-native-trace.py')
+assert.ok(legacyWorkerDrill.includes("'--expected-sha256',hash(candidateStartup),'--expected-bytes',String(candidateStartup.length)") &&
+  legacyDrill.includes('tar -xOf "$candidate" ./scripts/install-panel.sh') &&
+  legacyDrill.includes('--expected-sha256 "$startup_observer_sha" --expected-bytes "$startup_observer_bytes"') &&
+  currentRollbackTrace.includes("sys.argv[1:2] == ['--snapshot']") &&
+  currentRollbackTrace.includes("sys.argv[1:2] == ['--observe']"),
+  'normal startup observations must bind complete helper bytes to the signed candidate instead of assuming the historical diagnostic version')
+const startupBody = read('scripts/install-panel.sh').split("<<'INCUDAL_REPOSITORY_SOURCE_SCRIPT'\n")[1].split('\nINCUDAL_REPOSITORY_SOURCE_SCRIPT')[0]+'\n'
+const pinControls = spawnSync(process.platform==='win32'?'python':'python3', ['-I','-B','-c', String.raw`
+import json,sys
+data=json.load(sys.stdin);namespace={'__name__':'pin_guard'}
+exec(compile(data['source'],'<startup-observation-guard>','exec'),namespace)
+old=(namespace['EXPECTED'],namespace['EXPECTED_BYTES']);current=(data['sha256'],data['bytes'])
+assert old!=current
+count=0
+for mode in ('--snapshot','--observe'):
+    sys.argv=['guard',mode]
+    assert namespace['observed_normalizer_pin'](mode)==old;count+=1
+    sys.argv=['guard',mode,'--expected-sha256',current[0],'--expected-bytes',str(current[1])]
+    assert namespace['observed_normalizer_pin'](mode)==current;count+=1
+    for damage in ([mode,'--expected-sha256','G'*64,'--expected-bytes','10'],
+                   [mode,'--expected-sha256',current[0],'--expected-bytes','0'],
+                   [mode,'--expected-sha256',current[0],'--expected-bytes','1048577'],
+                   [mode,'--expected-sha256',current[0],'--expected-bytes','013763'],
+                   [mode,'--expected-sha256',current[0]],
+                   [mode,'--expected-sha256',current[0],'--expected-bytes',str(current[1]),'extra']):
+        sys.argv=['guard',*damage]
+        try:namespace['observed_normalizer_pin'](mode)
+        except ValueError:count+=1
+        else:raise AssertionError('invalid observation pin accepted')
+helper={'sha256':current[0],'bytes':current[1],'uid':0,'gid':0,'mode':'0o755','links':1}
+namespace['verify_observed_normalizer'](helper,current);count+=1
+for field,value in [('sha256',old[0]),('bytes',old[1]),('uid',1),('gid',1),('mode','0o777'),('links',2)]:
+    try:namespace['verify_observed_normalizer']({**helper,field:value},current)
+    except ValueError:count+=1
+    else:raise AssertionError('changed normalizer accepted')
+print('startup observation pin controls passed:',count)
+`], {input:JSON.stringify({source:currentRollbackTrace,sha256:createHash('sha256').update(startupBody).digest('hex'),bytes:Buffer.byteLength(startupBody)}),encoding:'utf8',timeout:30000})
+assert.equal(pinControls.status,0,pinControls.stderr||pinControls.stdout||pinControls.error?.message)
+assert.match(pinControls.stdout,/startup observation pin controls passed: 23/)
 assert.ok(migrationDiagnostics.includes("ref: '4a3d7c84aa66c2d2508344bfb8b0a6dd0bc54c78'") &&
   migrationDiagnostics.includes("artifact-ids: '15161578442'") &&
   migrationDiagnostics.includes('61dc194460d7f73953cca4ea9749cfec75c9d2972c40955c96e6474804d7af33') &&
@@ -402,7 +441,7 @@ assert.ok(legacyWorkerDrill.includes('hasCompletedRepositoryStartup(snapshot)') 
   legacyDrill.indexOf('systemctl start "incudal-online-rollback@${root_rollback_task}.service"') <
     legacyDrill.indexOf('stop_startup_observer\n  node "$repo/scripts/smoke-legacy-online-upgrade.mjs" root-rollback-wait'),
   'root rollback must stop the read-only observer before validating its protected completed proof and original startup identity')
-assert.match(legacyDrill, /\(\s*\n\s*umask 077\s*\n\s*exec [^\n]+--observe > "\$startup_observer_output"\s*\n\s*\) &/,
+assert.match(legacyDrill, /\(\s*\n\s*umask 077\s*\n\s*exec [^\n]+--observe \\\n\s*--expected-sha256 "\$startup_observer_sha" --expected-bytes "\$startup_observer_bytes" > "\$startup_observer_output"\s*\n\s*\) &/,
   'the observer proof must be created after its private umask takes effect, inside the subshell')
 const fixtureBudget = legacyDrill.match(/reset_healthy_fixture_start_budget\(\) \{[\s\S]*?^\}/m)?.[0]
 assert.ok(fixtureBudget && fixtureBudget.indexOf('systemctl is-active --quiet incudal-backend') < fixtureBudget.indexOf('systemctl reset-failed') &&

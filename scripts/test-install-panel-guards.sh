@@ -8,6 +8,47 @@ source "$REPO_ROOT/scripts/install-panel.sh"
 
 WORK_DIR="$(mktemp -d)"
 
+declare -f install_pnpm > "$WORK_DIR/install-pnpm.sh"
+bash -s -- "$WORK_DIR" <<'PNPM_INSTALL_GUARD'
+    set -euo pipefail
+    test_work="$1"
+    source "$test_work/install-pnpm.sh"
+    PNPM_VERSION=9.14.2
+    step() { :; }; log() { printf '%s\n' "$*"; }; error() { printf '%s\n' "$*" >&2; }
+    command() {
+        if [[ ${1:-} == -v ]]; then
+            case "$2" in
+                pnpm) [[ -f "$test_work/pnpm-present" ]] ;;
+                npm) [[ $pnpm_case != missing-npm ]] ;;
+                corepack) return 0 ;;
+                *) builtin command "$@" ;;
+            esac
+        else builtin command "$@"; fi
+    }
+    corepack() { echo forbidden >> "$test_work/corepack-calls"; return 73; }
+    npm() {
+        printf '%s\n' "$*" >> "$test_work/npm-calls"
+        printf '%s\n' 'guard-private-package-manager-message' >&2
+        [[ "$*" == "install -g pnpm@9.14.2" ]] || return 91
+        [[ $pnpm_case != npm-failed ]] || return 42
+        [[ $pnpm_case == installed-missing ]] || : > "$test_work/pnpm-present"
+    }
+    pnpm() {
+        [[ $pnpm_case != existing-broken && $pnpm_case != installed-broken ]] || return 9
+        if [[ $pnpm_case == installed-wrong ]]; then printf '%s\n' 10.0.0; else printf '%s\n' 9.14.2; fi
+    }
+    for pnpm_case in fresh existing existing-broken missing-npm npm-failed installed-missing installed-broken installed-wrong; do
+        rm -f "$test_work/pnpm-present" "$test_work/npm-calls" "$test_work/corepack-calls"
+        case "$pnpm_case" in existing*) : > "$test_work/pnpm-present" ;; esac
+        if install_pnpm > "$test_work/pnpm-result" 2>&1; then pnpm_status=0; else pnpm_status=$?; fi
+        case "$pnpm_case:$pnpm_status" in fresh:0|existing:0|existing-broken:1|missing-npm:1|npm-failed:42|installed-missing:1|installed-broken:1|installed-wrong:1) ;; *) exit 1 ;; esac
+        [[ ! -e "$test_work/corepack-calls" ]]
+        ! grep -Fq 'guard-private-package-manager-message' "$test_work/pnpm-result"
+        case "$pnpm_case" in existing*|missing-npm) [[ ! -e "$test_work/npm-calls" ]] ;; *) [[ $(wc -l < "$test_work/npm-calls") == 1 ]] ;; esac
+    done
+    printf '%s\n' 'pnpm exact-version installation controls passed: 8'
+PNPM_INSTALL_GUARD
+
 cat > "$WORK_DIR/legacy-helper-original" <<'LEGACY_HELPER'
 #!/usr/bin/env bash
 [[ "${1:-}" == "https://github.com/mastalee928/payincus.git" ]] || exit 1

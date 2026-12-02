@@ -1111,25 +1111,38 @@ install_nodejs() {
 # ========================== 安装 pnpm ==========================
 install_pnpm() {
     step "安装 pnpm ${PNPM_VERSION}..."
+    local installed_pnpm install_status
 
     if command -v pnpm &>/dev/null; then
-        log "pnpm $(pnpm --version) 已安装，跳过"
+        installed_pnpm=$(pnpm --version 2>/dev/null) || {
+            error "现有 pnpm 无法运行，请先修复 Node.js/pnpm 环境"
+            return 1
+        }
+        log "pnpm ${installed_pnpm} 已安装，跳过"
         return 0
     fi
 
-    if command -v corepack &>/dev/null; then
-        corepack enable >/dev/null 2>&1 || return "$?"
-        corepack prepare "pnpm@${PNPM_VERSION}" --activate >/dev/null 2>&1 || return "$?"
+    # Use the same exact npm package on systems with or without Corepack.
+    # Bundled Corepack may fail before creating a working pnpm executable.
+    if ! command -v npm &>/dev/null; then
+        error "pnpm 安装失败，系统缺少 npm"
+        return 1
+    fi
+    if npm install -g "pnpm@${PNPM_VERSION}" >/dev/null 2>&1; then
+        :
     else
-        npm install -g "pnpm@${PNPM_VERSION}" >/dev/null 2>&1 || return "$?"
+        install_status=$?
+        error "pnpm ${PNPM_VERSION} 安装失败，npm 退出码 ${install_status}"
+        return "$install_status"
     fi
 
-    if ! command -v pnpm &>/dev/null; then
-        error "pnpm 安装失败，请检查 Node.js/Corepack 环境"
-        exit 1
+    if ! command -v pnpm &>/dev/null || ! installed_pnpm=$(pnpm --version 2>/dev/null) ||
+       [[ "$installed_pnpm" != "$PNPM_VERSION" ]]; then
+        error "pnpm 安装后未能运行指定版本 ${PNPM_VERSION}"
+        return 1
     fi
 
-    log "pnpm $(pnpm --version) 安装完成"
+    log "pnpm ${installed_pnpm} 安装完成"
 }
 
 # ========================== 安装系统工具 ==========================

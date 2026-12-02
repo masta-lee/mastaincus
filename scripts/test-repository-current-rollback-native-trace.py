@@ -36,6 +36,26 @@ def refused():
     raise ValueError('CURRENT_ROLLBACK_CI_TRACE_REFUSED')
 
 
+def observed_normalizer_pin(mode):
+    arguments = sys.argv[1:]
+    if arguments == [mode]:
+        return EXPECTED, EXPECTED_BYTES
+    if (len(arguments) != 5 or arguments[0] != mode
+            or arguments[1] != '--expected-sha256' or arguments[3] != '--expected-bytes'
+            or not re.fullmatch(r'[a-f0-9]{64}', arguments[2])
+            or not re.fullmatch(r'[1-9][0-9]{0,6}', arguments[4])
+            or int(arguments[4]) > 1024 * 1024):
+        refused()
+    return arguments[2], int(arguments[4])
+
+
+def verify_observed_normalizer(helper, expected):
+    if (helper.get('sha256') != expected[0] or helper.get('bytes') != expected[1]
+            or helper.get('mode') != '0o755' or helper.get('uid') != 0
+            or helper.get('gid') != 0 or helper.get('links') != 1):
+        refused()
+
+
 def snapshot(info):
     return tuple(getattr(info, field) for field in FACTS)
 
@@ -149,13 +169,13 @@ def unit_state():
 
 def observe_startup():
     """Read execution tuples throughout a real restart without changing units."""
-    if (os.name != 'posix' or os.geteuid() != 0 or sys.argv[1:] != ['--observe']
+    if (os.name != 'posix' or os.geteuid() != 0
             or os.environ.get('GITHUB_ACTIONS') != 'true'
             or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'):
         refused()
+    expected = observed_normalizer_pin('--observe')
     helper, _ = record(TARGET, required=True)
-    if helper['sha256'] != EXPECTED or helper['bytes'] != EXPECTED_BYTES or helper['mode'] != '0o755':
-        refused()
+    verify_observed_normalizer(helper, expected)
     stopped = False
 
     def stop(signum, frame):
@@ -179,7 +199,8 @@ def observe_startup():
         print(line, flush=True)
 
     emit({'phase': 'current-startup-observer-ready', 'normalizer': helper,
-          'sourceCommit': SOURCE_COMMIT, 'readonly': True,
+          'sourceCommit': SOURCE_COMMIT if expected == (EXPECTED, EXPECTED_BYTES) else None,
+          'expectedNormalizerSha256': expected[0], 'readonly': True,
           'intervalSeconds': 0.1, 'deadlineSeconds': 300})
     while not stopped:
         if time.monotonic() - start > 300:
@@ -208,7 +229,8 @@ def observe_startup():
             previous = encoded
         time.sleep(0.1)
     final_helper, _ = record(TARGET, required=True)
-    if final_helper['sha256'] != EXPECTED or final_helper['bytes'] != EXPECTED_BYTES or final_helper['mode'] != '0o755':
+    verify_observed_normalizer(final_helper, expected)
+    if final_helper != helper:
         refused()
     journal = subprocess.run(['/usr/bin/journalctl', '_PID=1', '--no-pager', '-n', '500',
                               '--since=@' + str(start_real // 1000000), '--output=json'],
@@ -232,13 +254,13 @@ def observe_startup():
 
 
 def report_startup_snapshot():
-    if (os.name != 'posix' or os.geteuid() != 0 or sys.argv[1:] != ['--snapshot']
+    if (os.name != 'posix' or os.geteuid() != 0
             or os.environ.get('GITHUB_ACTIONS') != 'true'
             or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'):
         refused()
+    expected = observed_normalizer_pin('--snapshot')
     helper, _ = record(TARGET, required=True)
-    if helper['sha256'] != EXPECTED or helper['bytes'] != EXPECTED_BYTES or helper['mode'] != '0o755':
-        refused()
+    verify_observed_normalizer(helper, expected)
     state = unit_state()
     identity = subprocess.run(['/usr/bin/systemctl', 'show', BACKEND_UNIT,
                                '--property=InvocationID,MainPID,ExecMainStartTimestampMonotonic'],
@@ -456,9 +478,9 @@ def run():
 
 if __name__ == '__main__':
     try:
-        if sys.argv[1:] == ['--observe']:
+        if sys.argv[1:2] == ['--observe']:
             status = observe_startup()
-        elif sys.argv[1:] == ['--snapshot']:
+        elif sys.argv[1:2] == ['--snapshot']:
             status = report_startup_snapshot()
         else:
             status = run()

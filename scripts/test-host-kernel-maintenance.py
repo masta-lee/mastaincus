@@ -6013,6 +6013,24 @@ class KernelCopyDescriptorFilesystemTests(KernelModuleBackupDirectoryFilesystemT
             finally:close()
             self.assertEqual(len(os.listdir('/proc/self/fd')),before)
 
+    def test_complete_copy_rejects_changed_bytes_even_when_timestamps_have_not_advanced(self):
+        stack,root,source,target,manifest=self.fixture()
+        with stack:
+            path=source/'kernel/original.ko';before=path.stat();read=os.read;fstat=os.fstat;named=os.stat;changed=[]
+            def coarse(info):
+                if info.st_ino!=before.st_ino:return info
+                values={name:getattr(info,name)for name in dir(info)if name.startswith('st_')}
+                values['st_ctime_ns']=before.st_ctime_ns
+                return types.SimpleNamespace(**values)
+            def mutate(fd,size):
+                data=read(fd,size)
+                if data and not changed and fstat(fd).st_ino==before.st_ino:
+                    path.write_bytes(b'x'*before.st_size);os.utime(path,ns=(before.st_atime_ns,before.st_mtime_ns));changed.append(True)
+                return data
+            with patch.object(module.os,'read',side_effect=mutate),patch.object(module.os,'fstat',side_effect=lambda fd:coarse(fstat(fd))),patch.object(module.os,'stat',side_effect=lambda *a,**k:coarse(named(*a,**k))):
+                with self.assertRaises(ValueError):module.copy_modules(source,target,manifest,flavor='linux-virt')
+            self.assertTrue(changed);self.assertFalse((target/'kernel/original.ko').exists())
+
     def test_cached_ancestor_owner_or_mode_is_checked_before_opening_file_data(self):
         for change in ('owner','writable'):
             stack,root,source,target,manifest=self.fixture()
@@ -6186,7 +6204,12 @@ class KernelFdManifestTests(unittest.TestCase):
             def mutate(fd,size):
                 data=read(fd,size)
                 if data and not changed and os.fstat(fd).st_ino==before.st_ino:
+                    # Some native kernels expose coarse filesystem timestamps.
+                    # This case checks changed metadata; the complete-copy
+                    # case separately requires full hashes with unchanged time.
+                    time.sleep(.02)
                     target.write_bytes(b'x'*before.st_size);os.utime(target,ns=(before.st_atime_ns,before.st_mtime_ns));changed.append(True)
+                    self.assertNotEqual(target.stat().st_ctime_ns,before.st_ctime_ns)
                 return data
             descriptors=len(os.listdir('/proc/self/fd'))
             with patch.object(module.os,'read',side_effect=mutate),self.assertRaises(ValueError):self.scan(tree)

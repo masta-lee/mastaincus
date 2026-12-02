@@ -98,6 +98,7 @@ coverage/
 docs/*
 !docs/financial-audit-2026-11-22.md
 !docs/security-audit-2026-11-22.md
+!docs/security-arm-native-2026-12-02.md
 !docs/security-advisories-2026-11-22.md
 !docs/security-repair-2026-11-22.md
 !docs/security-handoff-2026-11-23.md

@@ -81,7 +81,8 @@ async function verifyRootLauncherGitGate() {
     const candidateStartup=Buffer.from(candidateInstaller.split(marker)[1].split(end)[0]+'\n')
     assert.ok((await readFile(startup)).equals(candidateStartup),'the active startup guard must match its independently signed candidate installer in complete bytes')
     const snapshot=JSON.parse(execFileSync('/usr/bin/python3',['-I','-B',
-      fileURLToPath(new URL('./test-repository-current-rollback-native-trace.py',import.meta.url)),'--snapshot'],
+      fileURLToPath(new URL('./test-repository-current-rollback-native-trace.py',import.meta.url)),'--snapshot',
+      '--expected-sha256',hash(candidateStartup),'--expected-bytes',String(candidateStartup.length)],
       {encoding:'utf8',maxBuffer:1024*1024,timeout:60000}))
     let completed=hasCompletedRepositoryStartup(snapshot)
     if(!completed&&['root-rollback-prepare','root-rollback-wait','root-duplicate-after'].includes(mode)) {

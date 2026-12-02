@@ -26,15 +26,31 @@ export UPGRADE_DRILL_WORK="$work"
 stage=legacy-install
 startup_observer_pid=''
 startup_observer_output=''
+startup_observer_sha=''
+startup_observer_bytes=''
 start_startup_observer() {
   [[ ${UPGRADE_DRILL_STARTUP_OBSERVE:-true} == true ]] || return 0
   [[ -z "$startup_observer_pid" ]]
   [[ $1 == startup-preflight-observation.jsonl || $1 == startup-observation.jsonl ]]
   startup_observer_output="$work/$1"
   [[ ! -e "$startup_observer_output" && ! -L "$startup_observer_output" ]]
+  if [[ -z "$startup_observer_sha" ]]; then
+    local startup_observer_pin
+    startup_observer_pin=$(tar -xOf "$candidate" ./scripts/install-panel.sh | python3 -c '
+import hashlib,sys
+raw=sys.stdin.buffer.read(1024*1024+1)
+assert 0<len(raw)<=1024*1024
+start=b"<<\x27INCUDAL_REPOSITORY_SOURCE_SCRIPT\x27\n";end=b"\nINCUDAL_REPOSITORY_SOURCE_SCRIPT"
+assert raw.count(start)==raw.count(end)==1
+body=raw.split(start,1)[1].split(end,1)[0]+b"\n"
+print(hashlib.sha256(body).hexdigest(),len(body))')
+    read -r startup_observer_sha startup_observer_bytes <<< "$startup_observer_pin"
+    [[ $startup_observer_sha =~ ^[a-f0-9]{64}$ && $startup_observer_bytes =~ ^[1-9][0-9]{0,6}$ ]]
+  fi
   (
     umask 077
-    exec /usr/bin/python3 -I -B "$repo/scripts/test-repository-current-rollback-native-trace.py" --observe > "$startup_observer_output"
+    exec /usr/bin/python3 -I -B "$repo/scripts/test-repository-current-rollback-native-trace.py" --observe \
+      --expected-sha256 "$startup_observer_sha" --expected-bytes "$startup_observer_bytes" > "$startup_observer_output"
   ) &
   startup_observer_pid=$!
   for ((observer_ready_attempt=0; observer_ready_attempt<80; observer_ready_attempt++)); do
