@@ -183,12 +183,21 @@ for (const arch of ['amd64', 'arm64']) for (const mode of ['transient', 'continu
 console.log('Original release download subprocess controls passed: both architectures, finite retry, real checksum refusal and private cleanup')
 
 const installer = read('scripts/install-panel.sh')
+const currentHelper = readFileSync(resolve(root, 'deploy/incudal-online-task.sh.example'))
+const previousHelper = Buffer.from(currentHelper.toString('utf8')
+  .replace(/^verify_shared_env_alias\(\) \{\n[\s\S]*?^\}\n\n/m, '')
+  .replace('    [[ "$target" == "$app_dir/"* ]] || verify_shared_env_alias "$link" "$target" "$app_dir" ||\n      fail "release symlink escapes the sealed tree"',
+    '    [[ "$target" == "$app_dir/"* ]] || fail "release symlink escapes the sealed tree"'))
+const previousHelperSha = '2c2407c17f6997c01e3997fbb040fb302c66a3854346746b08891e9822f1e820'
+assert.equal(createHash('sha256').update(previousHelper).digest('hex'), previousHelperSha,
+  'retained preceding helper must reconstruct the complete original bytes')
 const pinnedHelpers = installer.match(/PINNED_STARTUP_HELPERS = frozenset\(\{([\s\S]*?)\}\)/)?.[1]
 assert.ok(pinnedHelpers, 'startup normalization must retain independent complete helper content pins')
 assert.deepEqual([...pinnedHelpers.matchAll(/'([a-f0-9]{64})'/g)].map(match => match[1]).sort(), [
-  createHash('sha256').update(readFileSync(resolve(root, 'deploy/incudal-online-task.sh.example'))).digest('hex'),
+  createHash('sha256').update(currentHelper).digest('hex'),
+  previousHelperSha,
   '15fd9cac0a7af20a2a8499b10637c7d3696c99ef1abe81eacce728134011219a'
-].sort(), 'startup pin updates must follow the exact current helper bytes and original v1.8.13/v1.8.14 helper identity')
+].sort(), 'startup pin updates must follow the exact current, preceding and original v1.8.13/v1.8.14 helper identities')
 assert.ok(installer.includes('if source.sha not in PINNED_STARTUP_HELPERS:') &&
   installer.includes('if source.sha != source_digest(manifest.raw): refuse()') &&
   installer.includes('if not retained_secure and installed.raw not in (source.raw, converted): refuse()') &&
@@ -196,10 +205,12 @@ assert.ok(installer.includes('if source.sha not in PINNED_STARTUP_HELPERS:') &&
   rootHelper.includes('  verify_manifest\n  verify_git_control\n'),
   'known exact helpers may normalize during the pre-seal startup transition; unknown helpers, installed bytes, identity and actual root task seals remain guarded')
 assert.ok(installer.includes("CURRENT_SECURE_HELPER = '" + createHash('sha256').update(readFileSync(resolve(root, 'deploy/incudal-online-task.sh.example'))).digest('hex') + "'") &&
-  installer.includes('source.sha == LEGACY_HELPER and installed.sha == CURRENT_SECURE_HELPER') &&
+  installer.includes("PREVIOUS_SECURE_HELPER = '" + previousHelperSha + "'") &&
+  installer.includes('SECURE_HELPERS = frozenset({CURRENT_SECURE_HELPER, PREVIOUS_SECURE_HELPER})') &&
+  installer.includes('source.sha == LEGACY_HELPER and installed.sha in SECURE_HELPERS') &&
   installer.includes("secure = hold(HELPERS + '/database-secure-task'") &&
-  installer.includes('secure.sha != CURRENT_SECURE_HELPER or secure.raw != installed.raw'),
-  'a retained security launcher after legacy rollback must require its exact current pin, exact legacy source and protected matching secure copy')
+  installer.includes('secure.sha != installed.sha or secure.raw != installed.raw'),
+  'a retained security launcher after legacy rollback must require an exact current or preceding pin, exact legacy source and protected matching secure copy')
 assert.ok(installer.includes('VERIFIED_LEGACY_DATABASE_PACKAGE=""') &&
   installer.includes('RELEASE_VERIFIED_THIS_RUN=false\n    VERIFIED_LEGACY_DATABASE_PACKAGE=""') &&
   installer.includes('database_migration_mode()') &&

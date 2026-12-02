@@ -129,10 +129,13 @@ DIRECTORY_FACTS = ('st_dev', 'st_ino', 'st_mode', 'st_uid', 'st_gid')
 # including pre-seal update/rollback windows. Unknown helpers require a seal;
 # every root task continues to verify its entire runtime before execution.
 PINNED_STARTUP_HELPERS = frozenset({
+    '5ab311eb30e4eff76c6f1fd96939f73bc7315fce9b695a5c10c517d7be4dcf23',
     '2c2407c17f6997c01e3997fbb040fb302c66a3854346746b08891e9822f1e820',
     '15fd9cac0a7af20a2a8499b10637c7d3696c99ef1abe81eacce728134011219a',
 })
-CURRENT_SECURE_HELPER = '2c2407c17f6997c01e3997fbb040fb302c66a3854346746b08891e9822f1e820'
+CURRENT_SECURE_HELPER = '5ab311eb30e4eff76c6f1fd96939f73bc7315fce9b695a5c10c517d7be4dcf23'
+PREVIOUS_SECURE_HELPER = '2c2407c17f6997c01e3997fbb040fb302c66a3854346746b08891e9822f1e820'
+SECURE_HELPERS = frozenset({CURRENT_SECURE_HELPER, PREVIOUS_SECURE_HELPER})
 LEGACY_HELPER = '15fd9cac0a7af20a2a8499b10637c7d3696c99ef1abe81eacce728134011219a'
 
 def refuse():
@@ -290,13 +293,13 @@ def main():
             hold(SEALS + '/' + key + '.sha256.links', 16 * 1024 * 1024, {0o600, 0o644})
             if source.sha != source_digest(manifest.raw): refuse()
         installed = hold(HELPERS + '/' + TARGET, 1024 * 1024, {0o755})
-        retained_secure = source.sha == LEGACY_HELPER and installed.sha == CURRENT_SECURE_HELPER
+        retained_secure = source.sha == LEGACY_HELPER and installed.sha in SECURE_HELPERS
         if retained_secure:
             # Role-separation startup deliberately keeps the verified new
             # launcher after rollback and does not rerun the older installer.
             # Retain it only with its independently held exact secure copy.
             secure = hold(HELPERS + '/database-secure-task', 1024 * 1024, {0o755})
-            if secure.sha != CURRENT_SECURE_HELPER or secure.raw != installed.raw: refuse()
+            if secure.sha != installed.sha or secure.raw != installed.raw: refuse()
         # Hold both mandatory local Git configuration and any active global inputs.
         hold(ROOT + '/.git/config', 1024 * 1024, {0o600, 0o644})
         for name in ('/etc/gitconfig', HOME + '/.gitconfig', HOME + '/.config/git/config'):

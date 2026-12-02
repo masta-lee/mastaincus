@@ -186,6 +186,10 @@ def stat_is_regular_source(info, path):
 
 
 def backend_wait_state_reason(reason, state, queries, started, current, shared):
+    failed = reason == 'ORIGINAL_BACKEND_START_FAILED'
+    allowed_states = ('inactive', 'activating', 'active', 'failed') if failed else ('inactive', 'activating', 'active')
+    allowed_results = ('success', 'exit-code', 'signal', 'core-dump', 'timeout', 'resources',
+                       'protocol', 'start-limit-hit', 'watchdog', 'oom-kill') if failed else ('success',)
     if (type(state) is not dict or set(state) != {'MainPID', 'ActiveState', 'Result'}
             or type(queries) is not int or not 0 <= queries <= 128 or type(shared) is not bool
             or type(started) not in (int, float) or type(current) not in (int, float)
@@ -193,16 +197,18 @@ def backend_wait_state_reason(reason, state, queries, started, current, shared):
             or current - started > 60 or type(state['MainPID']) is not str
             or re.fullmatch(r'0|[1-9][0-9]{0,9}', state['MainPID']) is None or int(state['MainPID']) >= 2**31
             or type(state['ActiveState']) is not str or type(state['Result']) is not str
-            or state['ActiveState'] not in ('inactive', 'activating', 'active') or state['Result'] != 'success'):
+            or state['ActiveState'] not in allowed_states or state['Result'] not in allowed_results):
         return reason
-    detail = ('_AS' + state['ActiveState'].upper() + '_PID' + state['MainPID'] + '_Q' + str(queries)
+    detail = ('_AS' + state['ActiveState'].upper()
+              + ('_R' + state['Result'].upper().replace('-', '_') if failed else '')
+              + '_PID' + state['MainPID'] + '_Q' + str(queries)
               + '_MS' + str(round((current - started) * 1000)) + '_SH' + str(int(shared)))
     return reason + detail if len(reason + detail) <= 199 else reason
 
 
 def backend_wait_failure_reason(error, reason):
     try:
-        if type(error) is not ValueError or error.args != ('ORIGINAL_BACKEND_START_NOT_READY',):
+        if type(error) is not ValueError or error.args not in (('ORIGINAL_BACKEND_START_NOT_READY',), ('ORIGINAL_BACKEND_START_FAILED',)):
             return reason
         trace, frame = error.__traceback__, None
         for _ in range(64):
@@ -671,7 +677,7 @@ def failure_reason(error):
     drain_error = reason == 'SYSTEM_SECURITY_BACKEND_DRAIN_UNCONFIRMED'
     if not re.fullmatch(r'[A-Z][A-Z0-9_]{1,100}', reason):
         return type(error).__name__.upper()
-    if reason == 'ORIGINAL_BACKEND_START_NOT_READY':
+    if reason in ('ORIGINAL_BACKEND_START_NOT_READY', 'ORIGINAL_BACKEND_START_FAILED'):
         return backend_wait_failure_reason(error, reason)
     archive_error = reason == 'SYSTEM_SECURITY_ARCHIVE_UNREVIEWED'
     query_error = reason == 'SYSTEM_SECURITY_PACKAGE_QUERY_FAILED'

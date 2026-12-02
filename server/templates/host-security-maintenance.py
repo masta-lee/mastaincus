@@ -23,8 +23,8 @@ RECIPE = 'alpine-apparmor-extlinux-v1'
 GRUB_RECIPE = 'alpine-apparmor-grub-v1'
 KERNEL_JOURNAL_GUARD = None
 def apparmor_packages(branch):
-    base=['apparmor','apparmor-utils','apparmor-openrc']
-    return base+(['apparmor-profiles-tunables','apparmor-profiles-abstractions','apparmor-profiles-api'] if branch=='3.24' else ['apparmor-profiles'])
+ base=['apparmor','apparmor-utils','apparmor-openrc']
+ return base+(['apparmor-profiles-tunables','apparmor-profiles-abstractions','apparmor-profiles-api'] if branch=='3.24' else ['apparmor-profiles'])
 UUID = re.compile(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}')
 def fail(code='HARDENING_JOURNAL_CONFLICT'): raise ValueError(code)
 def strict_journal(pairs):
@@ -120,27 +120,27 @@ def prepare_boot(data):
     lines[i]=match.group(1)+' '.join(updated)+match.group(3)
     return ''.join(lines).encode()
 def security_arguments(args):
-    result=[];seen=set()
-    for arg in args:
-        if not re.fullmatch(r'[a-zA-Z0-9_=,.:/+@%-]+',arg):fail('HARDENING_BOOT_LAYOUT_UNSUPPORTED')
-        key=arg.split('=',1)[0]
-        if key in ['apparmor','security','lsm']:
-            if key in seen:fail('HARDENING_BOOT_LAYOUT_UNSUPPORTED')
-            seen.add(key)
-        if key=='apparmor':
-            if arg not in ['apparmor=0','apparmor=1']:fail('HARDENING_BOOT_LAYOUT_UNSUPPORTED')
-            continue
-        if key=='security':
-            if arg not in ['security=apparmor','security=none']:fail('HARDENING_BOOT_LAYOUT_UNSUPPORTED')
-            continue
-        if key=='lsm':
-            items=arg[4:].split(',')
-            if not items or len(items)!=len(set(items)) or any(not re.fullmatch('[a-z_]+',item) for item in items) or any(item in items for item in ['selinux','smack','tomoyo']):fail('HARDENING_BOOT_LAYOUT_UNSUPPORTED')
-            if 'apparmor' not in items:items.append('apparmor')
-            arg='lsm='+','.join(items)
-        result.append(arg)
-    if 'lsm' not in seen:result.append('lsm=landlock,lockdown,yama,loadpin,safesetid,integrity,apparmor,bpf')
-    return result+['apparmor=1','security=apparmor']
+ result=[];seen=set()
+ for arg in args:
+  if not re.fullmatch(r'[a-zA-Z0-9_=,.:/+@%-]+',arg):fail('HARDENING_BOOT_LAYOUT_UNSUPPORTED')
+  key=arg.split('=',1)[0]
+  if key in ['apparmor','security','lsm']:
+   if key in seen:fail('HARDENING_BOOT_LAYOUT_UNSUPPORTED')
+   seen.add(key)
+  if key=='apparmor':
+   if arg not in ['apparmor=0','apparmor=1']:fail('HARDENING_BOOT_LAYOUT_UNSUPPORTED')
+   continue
+  if key=='security':
+   if arg not in ['security=apparmor','security=none']:fail('HARDENING_BOOT_LAYOUT_UNSUPPORTED')
+   continue
+  if key=='lsm':
+   items=arg[4:].split(',')
+   if not items or len(items)!=len(set(items)) or any(not re.fullmatch('[a-z_]+',item) for item in items) or any(item in items for item in ['selinux','smack','tomoyo']):fail('HARDENING_BOOT_LAYOUT_UNSUPPORTED')
+   if 'apparmor' not in items:items.append('apparmor')
+   arg='lsm='+','.join(items)
+  result.append(arg)
+ if 'lsm' not in seen:result.append('lsm=landlock,lockdown,yama,loadpin,safesetid,integrity,apparmor,bpf')
+ return result+['apparmor=1','security=apparmor']
 
 def prepare_grub_defaults(data):
     text=data.decode('utf-8')
@@ -415,28 +415,28 @@ def guest_read(customer):
     return remote,etag
 
 def customer_boot_change(customer,saved,restore=False,allowed=lambda:None):
-    remote,etag=guest_read(customer);current=remote['config'].get('boot.autostart')
-    original=customer['autostart'];wanted=original if restore else 'false'
-    if guest_guard(remote)!=saved['guardHash'] or current not in [original,'false']:fail('HARDENING_IDENTITY_CHANGED')
-    if current!=wanted:
-        config=dict(remote['config'])
-        if wanted is None:config.pop('boot.autostart',None)
-        else:config['boot.autostart']=wanted
-        fields=['architecture','description','devices','ephemeral','profiles']
-        if any(key not in remote for key in fields):fail()
-        allowed()
-        result,_=local_incus('PUT','/1.0/instances/'+customer['name'],{**{key:remote[key] for key in fields},'config':config},etag)
-        if result.get('type')=='async':
-            operation=result.get('operation')
-            if not isinstance(operation,str) or not re.fullmatch(r'/1\.0/operations/[a-f0-9-]{36}',operation):fail()
-            end=time.monotonic()+20
-            while True:
-                status,_=local_incus('GET',operation);metadata=status.get('metadata',{})
-                if metadata.get('status')=='Success':break
-                if metadata.get('status') in ['Failure','Cancelled'] or time.monotonic()>=end:fail('HARDENING_PREPARE_INCOMPLETE')
-                time.sleep(0.2)
-    after,_=guest_read(customer)
-    if guest_guard(after)!=saved['guardHash'] or after['config'].get('boot.autostart')!=wanted:fail('HARDENING_IDENTITY_CHANGED')
+ remote,etag=guest_read(customer);current=remote['config'].get('boot.autostart')
+ original=customer['autostart'];wanted=original if restore else 'false'
+ if guest_guard(remote)!=saved['guardHash'] or current not in [original,'false']:fail('HARDENING_IDENTITY_CHANGED')
+ if current!=wanted:
+  config=dict(remote['config'])
+  if wanted is None:config.pop('boot.autostart',None)
+  else:config['boot.autostart']=wanted
+  fields=['architecture','description','devices','ephemeral','profiles']
+  if any(key not in remote for key in fields):fail()
+  allowed()
+  result,_=local_incus('PUT','/1.0/instances/'+customer['name'],{**{key:remote[key] for key in fields},'config':config},etag)
+  if result.get('type')=='async':
+   operation=result.get('operation')
+   if not isinstance(operation,str) or not re.fullmatch(r'/1\.0/operations/[a-f0-9-]{36}',operation):fail()
+   end=time.monotonic()+20
+   while True:
+    status,_=local_incus('GET',operation);metadata=status.get('metadata',{})
+    if metadata.get('status')=='Success':break
+    if metadata.get('status') in ['Failure','Cancelled'] or time.monotonic()>=end:fail('HARDENING_PREPARE_INCOMPLETE')
+    time.sleep(0.2)
+ after,_=guest_read(customer)
+ if guest_guard(after)!=saved['guardHash'] or after['config'].get('boot.autostart')!=wanted:fail('HARDENING_IDENTITY_CHANGED')
 
 def customer_boot_records(customers):
     records=[]
@@ -936,30 +936,35 @@ def kernel_copy_file_reader(k,original):
  def t(r):
   if not s.S_ISDIR(r.st_mode)or r.st_uid!=0 or r.st_mode&0o022:k['fail']('HARDENING_KERNEL_UNTRUSTED_PATH')
  def close():
-  for fd in c.values():o.close(fd)
+  for fd,chain in c.values():o.close(fd)
   c.clear()
- def directory(path,v):
-  parent=None if path.parent==path else directory(path.parent,v)
-  if path.parent!=path and parent is None:return None
-  i=path.lstat()if parent is None else o.stat(path.name,dir_fd=parent,follow_symlinks=False)
-  t(i)
-  if path not in c:
-   if len(c)==256:return None
-   fd=o.open(path if parent is None else path.name,o.O_RDONLY|o.O_DIRECTORY|o.O_NOFOLLOW,**({}if parent is None else{'dir_fd':parent}))
-   c[path]=fd
-  fd=c[path]
+ def directory(path):
+  if path in c:return c[path]
+  held=None if path.parent==path else directory(path.parent)
+  if path.parent!=path and held is None:return None
+  if len(c)==256:return None
+  parent=None if held is None else held[0]
+  i=path.lstat()if parent is None else o.stat(path.name,dir_fd=parent,follow_symlinks=False);t(i)
+  fd=o.open(path if parent is None else path.name,o.O_RDONLY|o.O_DIRECTORY|o.O_NOFOLLOW,**({}if parent is None else{'dir_fd':parent}))
+  chain=(()if held is None else held[1])+((path,parent,fd),)
+  c[path]=(fd,chain)
   if h(o.fstat(fd))!=h(i):x()
-  v.append((path,parent,fd,i));return fd
+  return c[path]
  def proof(path,private=False,limit=k['MAX_TREE_BYTES']):
   path=k['Path'](path)
   if not path.is_absolute()or'..'in path.parts:return original(path,private,limit)
-  v=[];parent=directory(path.parent,v)
-  if parent is None:return original(path,private,limit)
-  i=o.stat(path.name,dir_fd=parent,follow_symlinks=False)
-  result=kernel_fd_file(k,parent,path.name,i,private,limit)
+  held=directory(path.parent)
+  if held is None:return original(path,private,limit)
+  parent,chain=held;v=[];leaf=path
+  # Only paths and FDs are cached. Refresh every before/after directory fact.
+  for path,a,df in chain:
+   i=path.lstat()if a is None else o.stat(path.name,dir_fd=a,follow_symlinks=False);t(i)
+   if h(o.fstat(df))!=h(i):x()
+   v.append((path,a,df,i))
+  i=o.stat(leaf.name,dir_fd=parent,follow_symlinks=False)
+  result=kernel_fd_file(k,parent,leaf.name,i,private,limit)
   for path,a,df,row in v:
-   named=path.lstat()if a is None else o.stat(path.name,dir_fd=a,follow_symlinks=False)
-   t(named)
+   named=path.lstat()if a is None else o.stat(path.name,dir_fd=a,follow_symlinks=False);t(named)
    if h(named)!=h(row)or h(o.fstat(df))!=h(row):x()
   return result
  return proof,close

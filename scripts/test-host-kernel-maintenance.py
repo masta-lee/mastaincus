@@ -5996,6 +5996,21 @@ class KernelCopyDescriptorFilesystemTests(KernelModuleBackupDirectoryFilesystemT
             finally:close()
             self.assertEqual(len(os.listdir('/proc/self/fd')),before)
 
+    def test_cached_ancestor_owner_or_mode_is_checked_before_opening_file_data(self):
+        for change in ('owner','writable'):
+            stack,root,source,target,manifest=self.fixture()
+            with stack:
+                parent=source/'kernel';path=parent/'original.ko';info=parent.stat()
+                reader,close=apparmor_module.kernel_copy_file_reader(module.__dict__,module.file_proof)
+                try:
+                    self.assertEqual(reader(path),module.file_proof(path))
+                    if change=='owner':os.chown(parent,65534,info.st_gid)
+                    else:parent.chmod(0o777)
+                    with patch.object(apparmor_module,'kernel_fd_file',side_effect=AssertionError('untrusted ancestor cannot open file data')):
+                        with self.assertRaisesRegex(ValueError,'HARDENING_KERNEL_UNTRUSTED_PATH'):reader(path)
+                finally:
+                    os.chown(parent,info.st_uid,info.st_gid);parent.chmod(stat.S_IMODE(info.st_mode));close()
+
     def test_copy_restores_namespaces_and_closes_descriptors_on_success_and_rejection(self):
         stack,root,source,target,manifest=self.fixture()
         with stack:

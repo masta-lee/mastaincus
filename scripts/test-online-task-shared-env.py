@@ -9,6 +9,7 @@ import tempfile
 import unittest
 if sys.platform=='linux':
     import grp
+    import pwd
 
 SOURCE=Path(__file__).resolve().parents[1]/'deploy/incudal-online-task.sh.example'
 if not SOURCE.exists():SOURCE=Path(__file__).with_name('incudal-online-task.sh.example')
@@ -37,8 +38,12 @@ class NativeSharedEnvTests(unittest.TestCase):
         self.install=self.root/'install';self.install.mkdir(mode=0o751)
         self.releases=self.install/'releases';self.releases.mkdir(mode=0o755)
         self.app=self.releases/'fixture';self.app.mkdir(mode=0o755)
-        try:self.group=grp.getgrnam('incudal')
-        except KeyError:self.group=grp.getgrgid(65534)
+        # The shipped fixed incudal identity is both the account and group.
+        # Pre-install Ubuntu runners instead have nobody with group nogroup;
+        # id -g requires the existing account name, not its group name.
+        try:self.account=pwd.getpwnam('incudal')
+        except KeyError:self.account=pwd.getpwuid(65534)
+        self.group=grp.getgrgid(self.account.pw_gid)
         self.assertGreater(self.group.gr_gid,0)
         self.env=self.install/'.env';self.env.write_bytes(b'FIXTURE_ONLY=true\n')
         self.env.chmod(0o640);os.chown(self.env,0,self.group.gr_gid)
@@ -51,7 +56,7 @@ class NativeSharedEnvTests(unittest.TestCase):
         alias=self.alias if alias is None else alias
         target=os.path.realpath(alias)if target is None else str(target)
         result=subprocess.run(['/bin/bash','-c',SCRIPT,'shared-env-guard',str(self.install),
-            self.group.gr_name,str(alias),target,str(self.app if app is None else app)],
+            self.account.pw_name,str(alias),target,str(self.app if app is None else app)],
             capture_output=True,timeout=5,env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C'})
         self.assertEqual(result.stdout,b'')
         return result.returncode==0
@@ -67,9 +72,21 @@ class NativeSharedEnvTests(unittest.TestCase):
     def test_private_600_environment_is_also_accepted(self):
         self.env.chmod(0o600);self.assertTrue(self.accepted())
 
+    def test_existing_fallback_account_primary_group_is_verified(self):
+        self.account=pwd.getpwuid(65534);self.group=grp.getgrgid(self.account.pw_gid)
+        self.assertGreater(self.group.gr_gid,0)
+        os.chown(self.env,0,self.group.gr_gid)
+        self.assertTrue(self.accepted())
+
+    def test_unknown_account_cannot_authorize_a_shared_environment_group(self):
+        account=self.account
+        self.account=type('MissingAccount',(),{'pw_name':'incudal-shared-env-guard-absent'})()
+        try:self.assertFalse(self.accepted())
+        finally:self.account=account
+
     def test_relative_root_is_rejected_before_metadata_or_parent_walk(self):
         result=subprocess.run(['/bin/bash','-c',SCRIPT,'shared-env-guard','relative',
-            self.group.gr_name,'relative/releases/fixture/.env','relative/.env','relative/releases/fixture'],
+            self.account.pw_name,'relative/releases/fixture/.env','relative/.env','relative/releases/fixture'],
             capture_output=True,timeout=5,env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C'})
         self.assertNotEqual(result.returncode,0);self.assertEqual(result.stdout,b'')
 

@@ -1390,6 +1390,37 @@ class OriginalBackendWaitDiagnosticTests(unittest.TestCase):
             else:self.fail('original deadline must reject')
         self.assertEqual(lab.failure_reason(ValueError(self.reason)),self.reason)
 
+    def test_failed_unit_reports_only_its_fixed_result_without_additional_queries(self):
+        reason='ORIGINAL_BACKEND_START_FAILED'
+        for result in ('exit-code','signal','start-limit-hit'):
+            state={'MainPID':'0','ActiveState':'failed','Result':result}
+            value=lab.backend_wait_state_reason(reason,state,1,100.0,100.25,False)
+            self.assertEqual(value,reason+'_ASFAILED_R'+result.upper().replace('-','_')+'_PID0_Q1_MS250_SH0')
+        for state in ({**self.state,'Result':'PRIVATE_RESULT'},
+                      {**self.state,'ActiveState':'PRIVATE_STATE'},
+                      {**self.state,'Result':'start-limit-hit','secret':'PRIVATE_MARKER'}):
+            self.assertEqual(lab.backend_wait_state_reason(reason,state,1,100,100.25,False),reason)
+
+    def test_actual_original_failed_unit_retains_refusal_and_exports_bound_state_only(self):
+        fixture=OriginalBackendReadinessTests('test_original_startup_and_transient_shared_connection_are_observed_without_service_actions')
+        fixture.setUp()
+        def failed_command(args,timeout):
+            fixture.commands.append((list(args),timeout))
+            return 'MainPID=0\nActiveState=failed\nResult=start-limit-hit\n'
+        fixture.original=failed_command;fixture.module.command=failed_command
+        try:
+            with patch.dict(lab.FAILURE_SOURCES,{transaction.__file__:{'label':'T'}}):
+                try:fixture.invoke()
+                except ValueError as error:
+                    self.assertEqual(error.args,('ORIGINAL_BACKEND_START_FAILED',))
+                    value=lab.failure_reason(error)
+                else:self.fail('original failed unit must reject')
+            self.assertRegex(value,r'^ORIGINAL_BACKEND_START_FAILED_ASFAILED_RSTART_LIMIT_HIT_PID0_Q1_MS[0-9]+_SH0$')
+            self.assertEqual(len(fixture.commands),1)
+            self.assertEqual(fixture.commands[0][0],['systemctl','show','incudal-backend.service','--property=MainPID,ActiveState,Result'])
+            self.assertIs(fixture.module.command,failed_command)
+        finally:fixture.doCleanups()
+
 
 class FaultCheckpointTests(unittest.TestCase):
     def setUp(self):

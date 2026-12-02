@@ -22,14 +22,22 @@ REPO = Path(__file__).resolve().parents[1]
 OLD = b'https://github.com/mastalee928/payincus.git'
 NEW = b'https://github.com/masta-lee/mastaincus.git'
 HISTORICAL_HELPER = '15fd9cac0a7af20a2a8499b10637c7d3696c99ef1abe81eacce728134011219a'
+PREVIOUS_HELPER = '2c2407c17f6997c01e3997fbb040fb302c66a3854346746b08891e9822f1e820'
 CURRENT = REPO.joinpath('deploy/incudal-online-task.sh.example').read_bytes()
+# Reconstruct the exact preceding official bytes, then pin the entire result.
+# This is real retained code, not a fabricated helper authorized by a test hash.
+PREVIOUS_BYTES = re.sub(rb'^verify_shared_env_alias\(\) \{\n.*?^\}\n\n', b'', CURRENT, flags=re.M | re.S)
+PREVIOUS_BYTES = PREVIOUS_BYTES.replace(
+    b'    [[ "$target" == "$app_dir/"* ]] || verify_shared_env_alias "$link" "$target" "$app_dir" ||\n      fail "release symlink escapes the sealed tree"',
+    b'    [[ "$target" == "$app_dir/"* ]] || fail "release symlink escapes the sealed tree"')
+assert hashlib.sha256(PREVIOUS_BYTES).hexdigest() == PREVIOUS_HELPER
 INSTALLER = REPO.joinpath('scripts/install-panel.sh').read_text()
 BEGIN, END = "<<'INCUDAL_RETIRED_HELPER_PY'\n", '\nINCUDAL_RETIRED_HELPER_PY'
 assert INSTALLER.count(BEGIN) == 1 and INSTALLER.count(END) == 1
 NORMALIZER = INSTALLER.split(BEGIN, 1)[1].split(END, 1)[0] + '\n'
 pins = re.search(r'PINNED_STARTUP_HELPERS = frozenset\(\{(.*?)\}\)', NORMALIZER, re.S)
 assert pins and set(re.findall(r"'([a-f0-9]{64})'", pins[1])) == {
-    hashlib.sha256(CURRENT).hexdigest(), HISTORICAL_HELPER,
+    hashlib.sha256(CURRENT).hexdigest(), PREVIOUS_HELPER, HISTORICAL_HELPER,
 }
 
 
@@ -102,7 +110,8 @@ def case(stage, label, source=CURRENT, seal='valid', atomic=False, origin=NEW,
     write(installed, installed_override if installed_override is not None else (converted if installed_converted else source), 0o755)
     if secure is not None:
         secure_file = helpers / 'database-secure-task'
-        write(secure_file, CURRENT + (b'\n# modified\n' if secure == 'changed' else b''), 0o755)
+        secure_bytes = installed_override if installed_override is not None else CURRENT
+        write(secure_file, secure_bytes + (b'\n# modified\n' if secure == 'changed' else b''), 0o755)
         if secure == 'writable': secure_file.chmod(0o777)
         elif secure == 'hardlink': os.link(secure_file, folder / 'secure-extra-link')
         else: assert secure in ('matching', 'changed')
@@ -198,7 +207,7 @@ def case(stage, label, source=CURRENT, seal='valid', atomic=False, origin=NEW,
     assert status == (0 if accepted else 1), label
     assert not out and err == ('' if accepted else 'INCUDAL_RETIRED_HELPER_REFUSED\n'), label
     assert template.read_bytes() == race.get('source', before_source), label
-    retained = hashlib.sha256(source).hexdigest() == HISTORICAL_HELPER and installed_override == CURRENT and secure == 'matching'
+    retained = hashlib.sha256(source).hexdigest() == HISTORICAL_HELPER and installed_override in (CURRENT, PREVIOUS_BYTES) and secure == 'matching'
     expected_installed = before_installed if retained else (converted if origin == NEW else source)
     assert installed.read_bytes() == (expected_installed if accepted else race.get('installed', before_installed)), label
     assert (root / '.git' / 'config').read_bytes() == race.get('config', before_local), label
@@ -358,6 +367,10 @@ def main():
         stage = Path(temp)
         node, node_sha = copy_node(args.node, stage)
         scenarios = [
+            ('preceding-official-flat-no-seal', {'source': PREVIOUS_BYTES, 'seal': 'missing'}),
+            ('preceding-official-atomic-sealed', {'source': PREVIOUS_BYTES, 'atomic': True}),
+            ('preceding-official-source-tamper-refused', {'source': PREVIOUS_BYTES, 'seal': 'missing', 'mutation': 'source-bytes', 'accepted': False}),
+            ('preceding-official-installed-tamper-refused', {'source': PREVIOUS_BYTES, 'seal': 'missing', 'mutation': 'installed-bytes', 'accepted': False}),
             ('flat-current-sealed', {}),
             ('flat-current-old-seal', {'seal': 'old'}),
             ('flat-current-missing-seal', {'seal': 'missing'}),
@@ -391,6 +404,8 @@ def main():
         ]
         if historical is not None:
             scenarios.extend([
+                ('original-retained-previous-secure', {'source': historical, 'seal': 'missing', 'installed_override': PREVIOUS_BYTES, 'secure': 'matching'}),
+                ('original-retained-previous-secure-without-proof-refused', {'source': historical, 'seal': 'missing', 'installed_override': PREVIOUS_BYTES, 'accepted': False}),
                 ('original-flat-old-origin', {'source': historical, 'origin': OLD, 'seal': 'missing'}),
                 ('original-flat-new-origin', {'source': historical, 'seal': 'missing'}),
                 ('original-atomic-new-origin-no-seal', {'source': historical, 'seal': 'flat-only', 'atomic': True}),
