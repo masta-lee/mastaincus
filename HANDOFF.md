@@ -1,5 +1,11 @@
 # MastaIncus 当前交接
 
+2026-12-02安装器纠正：278f8e8fd328ff7090370e7fd2a7cffd9cdf6e32已原子推两分支；源码CI46823330420终态30／30成功，完整预览46823332320失败。固定AMD构建job143262181264在全套守卫被test-split-deploy-config拦下：上一批仅npm路径违背原Corepack＋npm回退约束。184126B／SHA3ff97679bbe87c95edd8d560e50257cfdbc323fe2c2cda23262658d8a8a7adc7完整日志只取一次私有保存；不是完整预览通过，后续首装／旧worker未执行。
+
+本批保留原方案：先Corepack准备固定9.14.2，成功后才enable pnpm并核版本；准备失败走原npm固定包回退，入口创建失败、缺入口、不可运行或版本错误继续拒绝。原生ARM14分支及真实Corepack2.337秒／故障注入后的真实npm2.599秒均自然0，两路径完整包metadata SHA相同；八组保护一致且临时prefix清理。原分层部署与仓库来源完整守卫通过，server类型和Windows其余安装控制按完整字节相同来源复用，不重复未改的193环境子例。当前仅此pnpm函数和控制块的产品改动；具体证据NEW_ARM_PACKAGE_MANAGER_NATIVE_COMPLETION_R3.json及COREPACK_CORRECTION_UNCHANGED_SOURCE_PROOF.json。
+
+新ARM实际KVM配置为内建且module已在，但内核明确HYP不可用、无/dev/kvm，不能称可做硬件加速guest；没有加载模块或修改系统。原B1 R29停止盘、32次启动／3116／72h失败及S11／E03／E04未闭环保持。新同提交完整预览与可信材料继续待，未生产部署或发行。
+
 2026-12-02新增ARM实证与安装验证修复：owner提供的Debian13／aarch64已通过固定SSH身份核验，原面板v1.7.4、0宿主／0客户实例、约24GB内存及190GB可用磁盘，无KVM。旧安装、原生dump／角色和身份266746622B已加密保全本机，完整密文读取及解密回读通过，服务／原版本／身份保持；连接与备份均在仓库外私有目录。首轮本机空密文按原每块1MiB写入合同续接同一远端归档，未重复dump。
 
 48affe1a源码CI46807682834成功，预览46808043249失败。已确认ARM首装在pnpm安装退出，及旧worker实际升级成功后快照仍固定历史启动助手09cef9b5／13538B误拒当前4d5e1e43／13763B。本批首装改用固定npm包pnpm9.14.2并核安装结果；正常观察从独立验签候选提取完整SHA／大小，实际root权限、单链接、全字节、D-Bus执行与收口保持，旧4a诊断及默认pin保留。

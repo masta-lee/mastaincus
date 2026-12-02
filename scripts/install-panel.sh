@@ -1122,8 +1122,27 @@ install_pnpm() {
         return 0
     fi
 
-    # Use the same exact npm package on systems with or without Corepack.
-    # Bundled Corepack may fail before creating a working pnpm executable.
+    # Prepare the exact package before enabling shims. A failed preparation
+    # must leave npm's fallback destination free of broken Corepack shims.
+    if command -v corepack &>/dev/null; then
+        if corepack prepare "pnpm@${PNPM_VERSION}" --activate >/dev/null 2>&1; then
+            if corepack enable pnpm >/dev/null 2>&1; then
+                :
+            else
+                install_status=$?
+                error "Corepack 创建 pnpm 入口失败，退出码 ${install_status}"
+                return "$install_status"
+            fi
+            if ! command -v pnpm &>/dev/null || ! installed_pnpm=$(pnpm --version 2>/dev/null) ||
+               [[ "$installed_pnpm" != "$PNPM_VERSION" ]]; then
+                error "Corepack 激活后未能运行指定 pnpm 版本 ${PNPM_VERSION}"
+                return 1
+            fi
+            log "pnpm ${installed_pnpm} 安装完成"
+            return 0
+        fi
+        info "Corepack 未能准备 pnpm ${PNPM_VERSION}，改用 npm 安装固定版本"
+    fi
     if ! command -v npm &>/dev/null; then
         error "pnpm 安装失败，系统缺少 npm"
         return 1

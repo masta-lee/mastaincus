@@ -14,18 +14,33 @@ bash -s -- "$WORK_DIR" <<'PNPM_INSTALL_GUARD'
     test_work="$1"
     source "$test_work/install-pnpm.sh"
     PNPM_VERSION=9.14.2
-    step() { :; }; log() { printf '%s\n' "$*"; }; error() { printf '%s\n' "$*" >&2; }
+    step() { :; }; info() { printf '%s\n' "$*"; }; log() { printf '%s\n' "$*"; }; error() { printf '%s\n' "$*" >&2; }
     command() {
         if [[ ${1:-} == -v ]]; then
             case "$2" in
                 pnpm) [[ -f "$test_work/pnpm-present" ]] ;;
-                npm) [[ $pnpm_case != missing-npm ]] ;;
-                corepack) return 0 ;;
+                npm) [[ $pnpm_case != missing-npm && $pnpm_case != corepack-no-npm ]] ;;
+                corepack) [[ $pnpm_case != npm-only ]] ;;
                 *) builtin command "$@" ;;
             esac
         else builtin command "$@"; fi
     }
-    corepack() { echo forbidden >> "$test_work/corepack-calls"; return 73; }
+    corepack() {
+        printf '%s\n' "$*" >> "$test_work/corepack-calls"
+        printf '%s\n' 'guard-private-package-manager-message' >&2
+        case "$1" in
+            prepare)
+                [[ "$*" == "prepare pnpm@9.14.2 --activate" ]] || return 91
+                [[ $pnpm_case == corepack-* ]] || return 73
+                ;;
+            enable)
+                [[ "$*" == "enable pnpm" ]] || return 92
+                [[ $pnpm_case != corepack-enable-failed ]] || return 74
+                : > "$test_work/pnpm-present"
+                ;;
+            *) return 93 ;;
+        esac
+    }
     npm() {
         printf '%s\n' "$*" >> "$test_work/npm-calls"
         printf '%s\n' 'guard-private-package-manager-message' >&2
@@ -34,19 +49,23 @@ bash -s -- "$WORK_DIR" <<'PNPM_INSTALL_GUARD'
         [[ $pnpm_case == installed-missing ]] || : > "$test_work/pnpm-present"
     }
     pnpm() {
-        [[ $pnpm_case != existing-broken && $pnpm_case != installed-broken ]] || return 9
-        if [[ $pnpm_case == installed-wrong ]]; then printf '%s\n' 10.0.0; else printf '%s\n' 9.14.2; fi
+        [[ $pnpm_case != existing-broken && $pnpm_case != installed-broken && $pnpm_case != corepack-version-broken ]] || return 9
+        if [[ $pnpm_case == installed-wrong || $pnpm_case == corepack-version-wrong ]]; then printf '%s\n' 10.0.0; else printf '%s\n' 9.14.2; fi
     }
-    for pnpm_case in fresh existing existing-broken missing-npm npm-failed installed-missing installed-broken installed-wrong; do
+    for pnpm_case in fresh existing existing-broken missing-npm npm-failed installed-missing installed-broken installed-wrong npm-only corepack-success corepack-no-npm corepack-enable-failed corepack-version-broken corepack-version-wrong; do
         rm -f "$test_work/pnpm-present" "$test_work/npm-calls" "$test_work/corepack-calls"
         case "$pnpm_case" in existing*) : > "$test_work/pnpm-present" ;; esac
         if install_pnpm > "$test_work/pnpm-result" 2>&1; then pnpm_status=0; else pnpm_status=$?; fi
-        case "$pnpm_case:$pnpm_status" in fresh:0|existing:0|existing-broken:1|missing-npm:1|npm-failed:42|installed-missing:1|installed-broken:1|installed-wrong:1) ;; *) exit 1 ;; esac
-        [[ ! -e "$test_work/corepack-calls" ]]
+        case "$pnpm_case:$pnpm_status" in fresh:0|existing:0|existing-broken:1|missing-npm:1|npm-failed:42|installed-missing:1|installed-broken:1|installed-wrong:1|npm-only:0|corepack-success:0|corepack-no-npm:0|corepack-enable-failed:74|corepack-version-broken:1|corepack-version-wrong:1) ;; *) exit 1 ;; esac
+        case "$pnpm_case" in
+            existing*|npm-only) [[ ! -e "$test_work/corepack-calls" ]] ;;
+            corepack-*) [[ $(wc -l < "$test_work/corepack-calls") == 2 ]]; [[ $(head -n 1 "$test_work/corepack-calls") == "prepare pnpm@9.14.2 --activate" ]] ;;
+            *) [[ $(cat "$test_work/corepack-calls") == "prepare pnpm@9.14.2 --activate" ]] ;;
+        esac
         ! grep -Fq 'guard-private-package-manager-message' "$test_work/pnpm-result"
-        case "$pnpm_case" in existing*|missing-npm) [[ ! -e "$test_work/npm-calls" ]] ;; *) [[ $(wc -l < "$test_work/npm-calls") == 1 ]] ;; esac
+        case "$pnpm_case" in existing*|missing-npm|corepack-*) [[ ! -e "$test_work/npm-calls" ]] ;; *) [[ $(wc -l < "$test_work/npm-calls") == 1 ]] ;; esac
     done
-    printf '%s\n' 'pnpm exact-version installation controls passed: 8'
+    printf '%s\n' 'pnpm exact-version installation controls passed: 14'
 PNPM_INSTALL_GUARD
 
 cat > "$WORK_DIR/legacy-helper-original" <<'LEGACY_HELPER'
