@@ -3321,10 +3321,27 @@ class KernelCommandTests(unittest.TestCase):
         identity = json.loads(record.read_text())
         try:
             raw = Path('/proc/' + str(identity['pid']) + '/stat').read_text()
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             return False
         fields = raw[raw.rfind(') ') + 2:].split()
         return fields[19] == identity['start'] and fields[0] not in {'Z', 'X'}
+
+    def test_exited_proc_stat_is_dead_but_permission_errors_remain_failures(self):
+        with tempfile.TemporaryDirectory(prefix='incudal-kernel-command-', dir='/var/lib') as directory:
+            record=Path(directory)/'known-fixture.json'
+            record.write_text(json.dumps({'pid':12345,'start':'100'}))
+            original=Path.read_text
+            def read_with_error(error):
+                def read(path,*args,**kwargs):
+                    if path==Path('/proc/12345/stat'):raise error
+                    return original(path,*args,**kwargs)
+                return read
+            for error in (FileNotFoundError(errno.ENOENT,'fixture has exited'),
+                          ProcessLookupError(errno.ESRCH,'fixture has exited')):
+                with patch.object(Path,'read_text',autospec=True,side_effect=read_with_error(error)):
+                    self.assertFalse(self.child_alive(record))
+            with patch.object(Path,'read_text',autospec=True,side_effect=read_with_error(PermissionError(errno.EACCES,'fixture access refused'))):
+                with self.assertRaises(PermissionError):self.child_alive(record)
 
     def cleanup_child(self, record):
         if not self.child_alive(record):
