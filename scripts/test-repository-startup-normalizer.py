@@ -22,6 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 OLD = b'https://github.com/mastalee928/payincus.git'
 NEW = b'https://github.com/masta-lee/mastaincus.git'
 HISTORICAL_HELPER = '15fd9cac0a7af20a2a8499b10637c7d3696c99ef1abe81eacce728134011219a'
+RECOVERY_A241_HELPER = '9a12a1a9b680ba2b86d6d232f24962aae1dea7bee6c3a93af6f4292f3007e77c'
 PREVIOUS_HELPER = '2c2407c17f6997c01e3997fbb040fb302c66a3854346746b08891e9822f1e820'
 CURRENT = REPO.joinpath('deploy/incudal-online-task.sh.example').read_bytes()
 # Reconstruct the exact preceding official bytes, then pin the entire result.
@@ -207,7 +208,10 @@ def case(stage, label, source=CURRENT, seal='valid', atomic=False, origin=NEW,
     assert status == (0 if accepted else 1), label
     assert not out and err == ('' if accepted else 'INCUDAL_RETIRED_HELPER_REFUSED\n'), label
     assert template.read_bytes() == race.get('source', before_source), label
-    retained = hashlib.sha256(source).hexdigest() == HISTORICAL_HELPER and installed_override in (CURRENT, PREVIOUS_BYTES) and secure == 'matching'
+    source_digest = hashlib.sha256(source).hexdigest()
+    retained = secure == 'matching' and (
+        source_digest == HISTORICAL_HELPER and installed_override in (CURRENT, PREVIOUS_BYTES)
+        or source_digest == RECOVERY_A241_HELPER and installed_override == CURRENT)
     expected_installed = before_installed if retained else (converted if origin == NEW else source)
     assert installed.read_bytes() == (expected_installed if accepted else race.get('installed', before_installed)), label
     assert (root / '.git' / 'config').read_bytes() == race.get('config', before_local), label
@@ -349,6 +353,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('legacy_archive', nargs='?')
     parser.add_argument('--legacy-helper', help='exact original helper bytes already verified from the retained archive')
+    parser.add_argument('--recovery-helper', help='exact frozen a241 recovery helper; its original seal remains required')
     parser.add_argument('--node', default='/usr/bin/node', help='absolute resolved Node from the installed system or current build toolchain')
     args = parser.parse_args()
     assert not (args.legacy_archive and args.legacy_helper)
@@ -362,6 +367,10 @@ def main():
     elif args.legacy_helper:
         historical = Path(args.legacy_helper).read_bytes()
         assert len(historical) == 15127 and hashlib.sha256(historical).hexdigest() == HISTORICAL_HELPER
+    recovery = None
+    recovery_path = Path(args.recovery_helper) if args.recovery_helper else REPO / 'scripts/fixtures/recovery-a241-root-helper.sh'
+    recovery = recovery_path.read_bytes()
+    assert len(recovery) == 16323 and hashlib.sha256(recovery).hexdigest() == RECOVERY_A241_HELPER
     count = 0
     with tempfile.TemporaryDirectory(prefix='incudal-repository-startup-test-', dir='/root') as temp:
         stage = Path(temp)
@@ -422,6 +431,23 @@ def main():
                 ('unknown-source-retained-secure-refused', {'source': historical + b'\n# unknown\n', 'installed_override': CURRENT, 'secure': 'matching', 'accepted': False}),
                 ('original-retained-secure-current-recheck-refused', {'source': historical, 'seal': 'missing', 'atomic': True, 'mutation': 'recheck-current-change', 'installed_override': CURRENT, 'secure': 'matching', 'accepted': False}),
             ])
+        if recovery is not None:
+            scenarios += [
+                ('recovery-a241-current-secure-flat', {'source': recovery, 'installed_override': CURRENT, 'secure': 'matching'}),
+                ('recovery-a241-current-secure-atomic', {'source': recovery, 'atomic': True, 'installed_override': CURRENT, 'secure': 'matching'}),
+                ('recovery-a241-current-secure-old-origin', {'source': recovery, 'atomic': True, 'origin': OLD, 'installed_override': CURRENT, 'secure': 'matching'}),
+                ('recovery-a241-missing-seal-refused', {'source': recovery, 'seal': 'missing', 'installed_override': CURRENT, 'secure': 'matching', 'accepted': False}),
+                ('recovery-a241-missing-links-refused', {'source': recovery, 'seal': 'missing-links', 'installed_override': CURRENT, 'secure': 'matching', 'accepted': False}),
+                ('recovery-a241-malformed-seal-refused', {'source': recovery, 'seal': 'malformed', 'installed_override': CURRENT, 'secure': 'matching', 'accepted': False}),
+                ('recovery-a241-old-seal-refused', {'source': recovery, 'seal': 'old', 'installed_override': CURRENT, 'secure': 'matching', 'accepted': False}),
+                ('recovery-a241-missing-secure-copy-refused', {'source': recovery, 'installed_override': CURRENT, 'accepted': False}),
+                ('recovery-a241-changed-secure-copy-refused', {'source': recovery, 'installed_override': CURRENT, 'secure': 'changed', 'accepted': False}),
+                ('recovery-a241-writable-secure-copy-refused', {'source': recovery, 'installed_override': CURRENT, 'secure': 'writable', 'accepted': False}),
+                ('recovery-a241-hardlink-secure-copy-refused', {'source': recovery, 'installed_override': CURRENT, 'secure': 'hardlink', 'accepted': False}),
+                ('recovery-a241-previous-secure-refused', {'source': recovery, 'installed_override': PREVIOUS_BYTES, 'secure': 'matching', 'accepted': False}),
+                ('recovery-a241-unknown-source-refused', {'source': recovery + b'\n# unknown\n', 'installed_override': CURRENT, 'secure': 'matching', 'accepted': False}),
+                ('recovery-a241-current-recheck-refused', {'source': recovery, 'atomic': True, 'mutation': 'recheck-current-change', 'installed_override': CURRENT, 'secure': 'matching', 'accepted': False}),
+            ]
         for label, kwargs in scenarios:
             case(stage, label, **kwargs)
             count += 1

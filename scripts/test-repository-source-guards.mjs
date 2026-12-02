@@ -211,6 +211,18 @@ assert.ok(installer.includes("CURRENT_SECURE_HELPER = '" + createHash('sha256').
   installer.includes("secure = hold(HELPERS + '/database-secure-task'") &&
   installer.includes('secure.sha != installed.sha or secure.raw != installed.raw'),
   'a retained security launcher after legacy rollback must require an exact current or preceding pin, exact legacy source and protected matching secure copy')
+assert.ok(installer.includes("RECOVERY_A241_HELPER = '9a12a1a9b680ba2b86d6d232f24962aae1dea7bee6c3a93af6f4292f3007e77c'") &&
+  installer.includes('retained_secure = retained_secure or (source.sha == RECOVERY_A241_HELPER and installed.sha == CURRENT_SECURE_HELPER)') &&
+  !pinnedHelpers.includes('9a12a1a9b680ba2b86d6d232f24962aae1dea7bee6c3a93af6f4292f3007e77c') &&
+  installer.indexOf('if source.sha != source_digest(manifest.raw): refuse()') < installer.indexOf('source.sha == RECOVERY_A241_HELPER'),
+  'the frozen recovery helper may retain only the exact current secure copy after authenticating its original seal; it never receives a pre-seal exemption')
+const originalRecoveryHelper = readFileSync(resolve(root,'scripts/fixtures/recovery-a241-root-helper.sh'))
+assert.equal(originalRecoveryHelper.length,16323)
+assert.equal(createHash('sha256').update(originalRecoveryHelper).digest('hex'),
+  '9a12a1a9b680ba2b86d6d232f24962aae1dea7bee6c3a93af6f4292f3007e77c',
+  'the recovery fixture must preserve every byte of the original a241 helper')
+assert.ok(read('scripts/test-repository-startup-normalizer.py').includes("REPO / 'scripts/fixtures/recovery-a241-root-helper.sh'"),
+  'native CI must always exercise frozen recovery helper retention and its refusal cases')
 assert.ok(installer.includes('VERIFIED_LEGACY_DATABASE_PACKAGE=""') &&
   installer.includes('RELEASE_VERIFIED_THIS_RUN=false\n    VERIFIED_LEGACY_DATABASE_PACKAGE=""') &&
   installer.includes('database_migration_mode()') &&

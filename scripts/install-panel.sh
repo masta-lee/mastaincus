@@ -137,6 +137,7 @@ CURRENT_SECURE_HELPER = '5ab311eb30e4eff76c6f1fd96939f73bc7315fce9b695a5c10c517d
 PREVIOUS_SECURE_HELPER = '2c2407c17f6997c01e3997fbb040fb302c66a3854346746b08891e9822f1e820'
 SECURE_HELPERS = frozenset({CURRENT_SECURE_HELPER, PREVIOUS_SECURE_HELPER})
 LEGACY_HELPER = '15fd9cac0a7af20a2a8499b10637c7d3696c99ef1abe81eacce728134011219a'
+RECOVERY_A241_HELPER = '9a12a1a9b680ba2b86d6d232f24962aae1dea7bee6c3a93af6f4292f3007e77c'
 
 def refuse():
     raise ValueError('INCUDAL_RETIRED_HELPER_REFUSED')
@@ -294,6 +295,9 @@ def main():
             if source.sha != source_digest(manifest.raw): refuse()
         installed = hold(HELPERS + '/' + TARGET, 1024 * 1024, {0o755})
         retained_secure = source.sha == LEGACY_HELPER and installed.sha in SECURE_HELPERS
+        # The frozen recovery application stays at its original preview before
+        # application upgrade. Its original seal is still mandatory above.
+        retained_secure = retained_secure or (source.sha == RECOVERY_A241_HELPER and installed.sha == CURRENT_SECURE_HELPER)
         if retained_secure:
             # Role-separation startup deliberately keeps the verified new
             # launcher after rollback and does not rerun the older installer.
