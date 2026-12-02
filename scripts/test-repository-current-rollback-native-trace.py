@@ -56,6 +56,21 @@ def verify_observed_normalizer(helper, expected):
         refused()
 
 
+def verify_observed_normalizer_identity(before, after, expected):
+    # The real root launcher reasserts root ownership after rollback. chown
+    # changes ctime even when the complete content and inode stay identical.
+    # Each read still binds its timestamps; the observation window binds the
+    # signed bytes, protected metadata and original inode across those reads.
+    verify_observed_normalizer(before, expected)
+    verify_observed_normalizer(after, expected)
+    for field in ('dev', 'ino'):
+        if type(before.get(field)) is not int or before[field] < 0:
+            refused()
+    if any(before.get(field) != after.get(field) for field in
+           ('sha256', 'bytes', 'uid', 'gid', 'mode', 'links', 'dev', 'ino')):
+        refused()
+
+
 def snapshot(info):
     return tuple(getattr(info, field) for field in FACTS)
 
@@ -229,9 +244,7 @@ def observe_startup():
             previous = encoded
         time.sleep(0.1)
     final_helper, _ = record(TARGET, required=True)
-    verify_observed_normalizer(final_helper, expected)
-    if final_helper != helper:
-        refused()
+    verify_observed_normalizer_identity(helper, final_helper, expected)
     journal = subprocess.run(['/usr/bin/journalctl', '_PID=1', '--no-pager', '-n', '500',
                               '--since=@' + str(start_real // 1000000), '--output=json'],
                              capture_output=True, timeout=15, check=True, env=SYSTEM_ENV)

@@ -22,15 +22,34 @@ adapter_spec=importlib.util.spec_from_file_location('e03_automatic_adapter',
 adapter_module=importlib.util.module_from_spec(adapter_spec);adapter_spec.loader.exec_module(adapter_module)
 automatic=None
 
+def reacquire_platform_operation_lock(deadline):
+    # Another legitimate maintenance lane can claim the lock after the
+    # oneshot exits. Await its natural release within this same phase budget.
+    fd=module.open_platform_operation_lock()
+    try:
+        while True:
+            try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);return fd
+            except BlockingIOError:
+                if time.monotonic()>=deadline:raise
+                time.sleep(.1)
+    except BaseException:
+        os.close(fd);raise
+
 def automatic_round(phase,natural=False,due=False,expected_exit=0):
     global lock,current_phase
     current_phase=phase
     assert automatic is not None and lock is not None
     if due:automatic.set_due()
+    deadline=time.monotonic()+15*60
     os.close(lock);lock=None
-    try:return automatic.run(phase,natural=natural,expected_exit=expected_exit)
+    primary=None
+    try:return automatic.run(phase,natural=natural,expected_exit=expected_exit,deadline=deadline)
+    except BaseException as error:primary=error;raise
     finally:
-        lock=module.open_platform_operation_lock();fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        try:lock=reacquire_platform_operation_lock(deadline)
+        except BaseException:
+            if primary is None:raise
+            emit_control_failure(sys.exc_info()[1],phase)
 
 def rewrite_own_receipt(path,raw):
     assert path.parent.parent==pathlib.Path('/var/lib/incudal-system-security')

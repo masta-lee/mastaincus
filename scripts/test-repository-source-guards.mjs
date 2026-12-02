@@ -305,16 +305,25 @@ for mode in ('--snapshot','--observe'):
         try:namespace['observed_normalizer_pin'](mode)
         except ValueError:count+=1
         else:raise AssertionError('invalid observation pin accepted')
-helper={'sha256':current[0],'bytes':current[1],'uid':0,'gid':0,'mode':'0o755','links':1}
+helper={'sha256':current[0],'bytes':current[1],'uid':0,'gid':0,'mode':'0o755','links':1,'dev':1,'ino':2,'mtimeNs':3,'ctimeNs':4}
 namespace['verify_observed_normalizer'](helper,current);count+=1
 for field,value in [('sha256',old[0]),('bytes',old[1]),('uid',1),('gid',1),('mode','0o777'),('links',2)]:
     try:namespace['verify_observed_normalizer']({**helper,field:value},current)
     except ValueError:count+=1
     else:raise AssertionError('changed normalizer accepted')
+namespace['verify_observed_normalizer_identity'](helper,{**helper,'ctimeNs':5},current);count+=1
+for field,value in [('sha256',old[0]),('bytes',old[1]),('uid',1),('gid',1),('mode','0o777'),('links',2),('dev',2),('ino',3)]:
+    try:namespace['verify_observed_normalizer_identity'](helper,{**helper,field:value},current)
+    except ValueError:count+=1
+    else:raise AssertionError('changed normalizer identity accepted')
+for field,value in [('dev',None),('ino',None),('dev',True),('ino',-1)]:
+    try:namespace['verify_observed_normalizer_identity']({**helper,field:value},{**helper,field:value},current)
+    except ValueError:count+=1
+    else:raise AssertionError('invalid normalizer identity accepted')
 print('startup observation pin controls passed:',count)
 `], {input:JSON.stringify({source:currentRollbackTrace,sha256:createHash('sha256').update(startupBody).digest('hex'),bytes:Buffer.byteLength(startupBody)}),encoding:'utf8',timeout:30000})
 assert.equal(pinControls.status,0,pinControls.stderr||pinControls.stdout||pinControls.error?.message)
-assert.match(pinControls.stdout,/startup observation pin controls passed: 23/)
+assert.match(pinControls.stdout,/startup observation pin controls passed: 36/)
 assert.ok(migrationDiagnostics.includes("ref: '4a3d7c84aa66c2d2508344bfb8b0a6dd0bc54c78'") &&
   migrationDiagnostics.includes("artifact-ids: '15161578442'") &&
   migrationDiagnostics.includes('61dc194460d7f73953cca4ea9749cfec75c9d2972c40955c96e6474804d7af33') &&

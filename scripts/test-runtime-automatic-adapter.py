@@ -163,9 +163,13 @@ class AutomaticNativeFixture:
                 result[directory.name] = hashlib.sha256(worker.read_root_file(receipt, 1024 * 1024, private=True)).hexdigest()
         return result
 
-    def run(self, phase, natural=False, expected_exit=0):
+    def run(self, phase, natural=False, expected_exit=0, deadline=None):
         assert phase in ('local', 'idempotent', 'hold', 'bad-receipt', 'shared', 'final')
-        deadline = time.monotonic() + 15 * 60
+        latest_deadline = time.monotonic() + 15 * 60
+        if deadline is None:
+            deadline = latest_deadline
+        else:
+            assert type(deadline) is float and deadline <= latest_deadline
         LAST_DIAGNOSTIC.update(phase=phase, unitBefore=None, unitLatest=None)
         assert worker.read_root_file(worker.UNIT, 8192) == self.unit_raw
         assert hashlib.sha256(worker.read_root_file(worker.SOURCE, worker.BASE_BYTES)).hexdigest() == self.source_sha
