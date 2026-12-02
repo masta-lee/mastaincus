@@ -15,13 +15,20 @@ const appDir = resolve(process.env.INCUDAL_APP_DIR || join(import.meta.dirname, 
 const require = createRequire(join(appDir, 'server/package.json'))
 const Fastify = require('fastify'), bcrypt = require('bcryptjs'), { authenticator } = require('otplib')
 const folder = await mkdtemp(join(tmpdir(), 'incudal-recovery-finance-'))
-Object.assign(process.env, { NODE_ENV: 'test', PLATFORM_BACKUP_STATE_DIR: folder, ENV_FILE: join(folder, 'absent.env'),
-  ADMIN_FRONTEND_URL: 'https://admin.example.test', ENCRYPTION_KEY: randomUUID() + randomUUID() })
+Object.assign(process.env, { NODE_ENV: 'test', PLATFORM_BACKUP_STATE_DIR: folder,
+  FINANCIAL_INTEGRITY_STATE_DIR: join(folder, 'finance'), ENV_FILE: join(folder, 'absent.env'),
+  ADMIN_FRONTEND_URL: 'https://admin.example.test', ENCRYPTION_KEY: randomUUID() + randomUUID(),
+  JWT_SECRET: randomUUID() + randomUUID() })
 const load = path => import(pathToFileURL(join(appDir, 'server/dist', path)).href)
-const { prisma, closePrismaDatabase } = await load('db/prisma.js')
+const { initBackupState } = await load('services/platform-backup-core.js')
+const { prisma, closePrismaDatabase, initializeFinancialDatabaseIntegrity } = await load('db/prisma.js')
+const { sealRecoveryOperatorWallet } = await load('lib/financial-integrity.js')
+const { captureRecoveryOperator, installRecoveryOperator } = await load('services/platform-recovery-operator.js')
 const { changeBalance } = await load('db/balance.js')
 const { encryptGatewayTaskSecret } = await load('services/gateway-admin-authorization.js')
 const routes = (await load('routes/admin-aliyun-oss.js')).default
+await initBackupState()
+await initializeFinancialDatabaseIntegrity()
 const password = randomUUID() + randomUUID(), hash = await bcrypt.hash(password, 4), suffix = randomUUID()
 const actor = await prisma.user.create({ data: { username: 'recovery-operator-' + suffix, passwordHash: hash, role: 'admin', status: 'active' } })
 const customer = await prisma.user.create({ data: { username: 'recovery-customer-' + suffix, passwordHash: hash, balance: '100.00' } })
@@ -41,7 +48,10 @@ const provider = await prisma.paymentProvider.create({ data: { name: 'recovery-f
 const recharge = await prisma.rechargeRecord.create({ data: { userId: customer.id, providerId: provider.id, orderNo: 'recovery_' + suffix.replaceAll('-', ''), amount: '40.00' } })
 const secondRecharge = await prisma.rechargeRecord.create({ data: { userId: customer.id, providerId: provider.id, orderNo: 'second_' + suffix.replaceAll('-', ''), amount: '5.00' } })
 const holdId = randomUUID(), observedAt = new Date(Date.now() - 1000).toISOString()
-await writeFile(join(folder, 'recovery-hold.json'), JSON.stringify({ taskId: holdId, mode: 'restore', createdAt: observedAt,
+await captureRecoveryOperator(actor.id, holdId)
+const operatorId = await installRecoveryOperator(holdId, holdId, 'restore')
+await sealRecoveryOperatorWallet(connection.pathname.slice(1), operatorId, process.env.ENCRYPTION_KEY)
+await writeFile(join(folder, 'recovery-hold.json'), JSON.stringify({ taskId: holdId, batchId: holdId, mode: 'restore', createdAt: observedAt,
   snapshot: { createdAt: new Date(Date.now() - 3600000).toISOString(), version: '1.7.1' } }))
 const correction = { id: randomUUID(), holdTaskId: holdId, userId: customer.id, reference: 'external-ledger-' + suffix, observedAt,
   expectedBalance: '100.00', targetBalance: '130.00', expectedLatestLogId: null,
@@ -49,7 +59,7 @@ const correction = { id: randomUUID(), holdTaskId: holdId, userId: customer.id, 
   recharges: [{ id: recharge.id, orderNo: recharge.orderNo, expectedStatus: 'pending', expectedAmount: '40.00' }] }
 const app = Fastify({ ajv: { customOptions: { removeAdditional: false } } })
 app.decorate('authenticateAdmin', async request => {
-  request.user = { id: Number(request.headers['x-test-actor'] || actor.id), role: 'admin', username: actor.username, sid: 'integration-session' }
+  request.user = { id: Number(request.headers['x-test-actor'] || operatorId), role: 'admin', username: actor.username, sid: `recovery:${holdId}:integration-session` }
 })
 await app.register(routes, { prefix: '/api/admin/aliyun-oss' })
 const base = '/api/admin/aliyun-oss/recovery-review', headers = { origin: process.env.ADMIN_FRONTEND_URL, authorization: 'Bearer fixture' }
@@ -61,8 +71,8 @@ const logs = async () => prisma.balanceLog.count({ where: { userId: customer.id 
 const latest = async () => (await prisma.balanceLog.findFirst({ where: { userId: customer.id }, orderBy: { id: 'desc' } }))?.id || null
 const next = async (overrides = {}) => ({ ...correction, id: randomUUID(), reference: 'next-' + randomUUID(), expectedBalance: await balance(),
   targetBalance: '135.00', expectedLatestLogId: await latest(), instances: [], recharges: [], ...overrides })
-async function ledgerFixture() {
-  const key = randomUUID(), user = await prisma.user.create({ data: { username: 'ledger-' + key, passwordHash: hash, balance: '100.00' } })
+async function ledgerFixture(initialBalance = '100.00') {
+  const key = randomUUID(), user = await prisma.user.create({ data: { username: 'ledger-' + key, passwordHash: hash, balance: initialBalance } })
   const instance = await prisma.instance.create({ data: { ...instanceData, userId: user.id, name: 'ledger-' + key, incusId: 'ledger-' + key } })
   const recharge = await prisma.rechargeRecord.create({ data: { userId: user.id, providerId: provider.id, orderNo: 'ledger_' + key.replaceAll('-', ''), amount: '40.00' } })
   return { user, instance, recharge, key }
@@ -192,8 +202,7 @@ try {
   existingInput.instances[0].expectedLatestBillingRecordId = existingBill.id
   assert.equal((await apply(existingInput)).statusCode, 409, 'an already recorded service period must not be charged or inserted again')
   assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: existing.user.id } })).balance.toFixed(2), '100.00')
-  const ceiling = await ledgerFixture(), ceilingInput = ledgerCorrection(ceiling, { expectedBalance: '99999999.99', targetBalance: '99999999.99' })
-  await prisma.user.update({ where: { id: ceiling.user.id }, data: { balance: '99999999.99' } })
+  const ceiling = await ledgerFixture('99999999.99'), ceilingInput = ledgerCorrection(ceiling, { expectedBalance: '99999999.99', targetBalance: '99999999.99' })
   assert.equal((await apply(ceilingInput)).statusCode, 200, 'whole ledger entries may settle without overflowing the wallet')
   assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: ceiling.user.id } })).balance.toFixed(2), '99999999.99')
 
@@ -201,10 +210,12 @@ try {
   assert.equal((await apply(await next(), { password: randomUUID() })).statusCode, 403)
   const secret = authenticator.generateSecret(), encrypted = encryptGatewayTaskSecret(secret)
   await prisma.user.update({ where: { id: actor.id }, data: { twoFactorEnabled: true, twoFactorSecret: encrypted } })
+  await captureRecoveryOperator(actor.id, holdId)
+  await installRecoveryOperator(holdId, holdId, 'restore')
   const mfa = await next(), code = authenticator.generate(secret)
   assert.equal((await apply(mfa)).statusCode, 403)
   assert.equal((await apply(mfa, { totpCode: code })).statusCode, 200)
-  assert.equal((await apply(mfa, { totpCode: code })).json().code, 'OSS_RECONCILIATION_MFA_REPLAYED')
+  assert.equal((await apply(mfa, { totpCode: code })).json().code, 'OSS_RECOVERY_MFA_REPLAYED')
   const journals = await app.inject({ method: 'GET', url: base + '/reconciliations', headers })
   assert.equal(journals.statusCode, 200)
   const persisted = JSON.stringify(await prisma.platformRecoveryReconciliation.findMany())
@@ -212,6 +223,8 @@ try {
   assert.ok(!journals.body.includes('callbackData') && !journals.body.includes('providerConfigSnapshot'))
   phase = 'concurrent-retry'
   await prisma.user.update({ where: { id: actor.id }, data: { twoFactorEnabled: false, twoFactorSecret: null } })
+  await captureRecoveryOperator(actor.id, holdId)
+  await installRecoveryOperator(holdId, holdId, 'restore')
   const concurrent = await next({ targetBalance: '140.00' }), beforeConcurrentLogs = await logs()
   const concurrentResults = await Promise.all([apply(concurrent), apply(concurrent)])
   assert.ok(concurrentResults.every(response => response.statusCode === 200))

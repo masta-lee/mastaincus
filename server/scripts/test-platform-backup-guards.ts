@@ -390,6 +390,9 @@ try {
   const databaseRuntime=await readFile(new URL('../src/services/platform-backup-database.ts',import.meta.url),'utf8')
   await verifyPgToolProcessIdentity(databaseRuntime)
   assert.ok(databaseRuntime.includes("NODE_ENV: 'production', JITI_FS_CACHE:'false'"),'root staging migrations must not write executable TypeScript caches into the installed release')
+  const prismaRuntime=await readFile(new URL('../src/db/prisma.ts',import.meta.url),'utf8')
+  assert.ok(prismaRuntime.includes("options: '-c timezone=UTC'"),'Prisma pool must pin PostgreSQL session timezone to UTC on non-UTC OS hosts')
+  assert.equal((databaseRuntime.match(/options: '-c timezone=UTC', types: utcTypes/g)||[]).length,2,'backup pgQuery and pgRecoveryTransaction must pin PostgreSQL session timezone to UTC and decode TIMESTAMP as UTC')
   const publicBlock='\n--\n-- Name: public; Type: SCHEMA; Schema: -; Owner: -\n--\n\n-- *not* creating schema, since initdb creates it\n'
   const plain='SET row_security = off;\n\nSET default_table_access_method = heap;\nCREATE TABLE test(id integer);'
   const withPublic='SET row_security = off;\n'+publicBlock+'\nSET default_table_access_method = heap;\nCREATE TABLE test(id integer);'

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import { createHash } from 'node:crypto'
-import { Pool, type PoolClient } from 'pg'
+import { Pool, types, type CustomTypesConfig, type PoolClient } from 'pg'
 import { BackupError, ensure } from './platform-backup-core.js'
 import type { BackupMigration } from './platform-backup-compatibility.js'
 import { ensureBackupLocales } from './platform-backup-locale.js'
@@ -40,18 +40,23 @@ export function databaseToolFailure(stderr: string, launchCode?: string, timedOu
     return new BackupError('OSS_DATABASE_UNAVAILABLE', 503)
   return new BackupError('OSS_DATABASE_TOOL_FAILED', 503)
 }
+const utcTypes: CustomTypesConfig = {
+  getTypeParser: ((oid: number, format?: 'text' | 'binary') => oid === types.builtins.TIMESTAMP && (!format || format === 'text')
+    ? (value: string) => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(value) ? new Date(`${value.replace(' ', 'T')}Z`) : types.getTypeParser(oid, 'text')(value)
+    : types.getTypeParser(oid, format as 'text')) as CustomTypesConfig['getTypeParser']
+}
 export async function pgQuery<T extends import('pg').QueryResultRow>(sql: string, params: unknown[] = [], database?: string): Promise<T[]> {
   let { url } = postgresConnection()
   if (database && process.platform === 'linux' && process.getuid?.() === 0 && /^incudal_(check|restore|verify)_[a-f0-9]{32}$/.test(database)) url = await retainedMigrationIdentity(url)
   if (database) url.pathname = `/${database}`
-  const pool = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 15000, statement_timeout: 60000 })
+  const pool = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 15000, statement_timeout: 60000, options: '-c timezone=UTC', types: utcTypes })
   try { return (await pool.query<T>(sql, params)).rows } finally { await pool.end() }
 }
 // Reuse a single connection and snapshot for final recovery gates and changes.
 export async function pgRecoveryTransaction<T>(action: (query: typeof pgQuery) => Promise<T>, database?: string): Promise<T> {
   const url = postgresConnection().url
   if (database) url.pathname = `/${database}`
-  const pool = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 15000, statement_timeout: 60000 })
+  const pool = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 15000, statement_timeout: 60000, options: '-c timezone=UTC', types: utcTypes })
   const client = await pool.connect().catch(async error => { await pool.end(); throw error })
   try {
     await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE')
