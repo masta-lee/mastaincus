@@ -282,6 +282,45 @@ assert.ok(rollbackStage.indexOf('root-rollback-prepare')<rollbackStage.indexOf('
   'the real rollback must retain a separate native observation without overwriting completed preflight evidence')
 const migrationDiagnostics = read('.github/workflows/repository-migration-diagnostics.yml')
 const currentRollbackTrace = read('scripts/test-repository-current-rollback-native-trace.py')
+const diagnosticInputs = ['current_startup', 'rollback_startup', 'current_rollback_startup', 'current_counter_control', 'f141_arm_legacy_rollback']
+const diagnosticGates = [...migrationDiagnostics.matchAll(/^  ([a-z0-9-]+):\r?\n    if: (.+)$/gm)]
+assert.equal(diagnosticGates.length, 5, 'every destructive diagnostic VM must have an explicit exclusive gate')
+function evaluateDiagnosticGate(condition, inputs, repository = 'masta-lee/mastaincus') {
+  const prefix = "github.repository == 'masta-lee/mastaincus' && "
+  assert.ok(condition.startsWith(prefix), 'diagnostics must reject other repositories')
+  const expression = condition.slice(prefix.length)
+  const tokens = expression.match(/inputs\.[a-z0-9_]+|&&|\|\||!|\(|\)/g) || []
+  assert.equal(tokens.join(''), expression.replace(/\s+/g, ''), 'diagnostic gates contain only reviewed boolean inputs and operators')
+  for (const token of tokens) {
+    if (token.startsWith('inputs.')) assert.ok(diagnosticInputs.includes(token.slice(7)), 'unknown diagnostic input')
+  }
+  return repository === 'masta-lee/mastaincus' && Boolean(Function('inputs', 'return (' + expression + ')')(inputs))
+}
+for (let mask = 0; mask < 32; mask++) {
+  const flags = Object.freeze(Object.assign(Object.create(null), Object.fromEntries(diagnosticInputs.map((name, index) => [name, Boolean(mask & (1 << index))]))))
+  const enabled = diagnosticGates.filter(([, , gate]) => evaluateDiagnosticGate(gate, flags)).map(([, name]) => name)
+  const choices = Object.values(flags).filter(Boolean).length
+  assert.equal(enabled.length, choices <= 1 ? 1 : 0, 'one explicit diagnostic choice may start one VM; conflicting choices start none')
+  if (flags.f141_arm_legacy_rollback && choices === 1) assert.deepEqual(enabled, ['fixed-f141-arm-legacy-rollback'])
+  assert.equal(diagnosticGates.filter(([, , gate]) => evaluateDiagnosticGate(gate, flags, 'another/repository')).length, 0)
+}
+const f141Diagnostic = migrationDiagnostics.slice(migrationDiagnostics.indexOf('  fixed-f141-arm-legacy-rollback:'))
+assert.ok(f141Diagnostic.includes('runs-on: ubuntu-24.04-arm') &&
+  f141Diagnostic.includes("run-id: '47134301023'") && f141Diagnostic.includes("artifact-ids: '15739516970'") &&
+  f141Diagnostic.includes('220497185') && f141Diagnostic.includes('3b95802b7c60ce1efcc479b6481f47bb6bc617c757bdbb2cd8949109f2d109ee') &&
+  f141Diagnostic.includes("const source='f14182a1652f98fb6460c9bc33dd2a20552e6b11'") &&
+  f141Diagnostic.includes('ed3877b83c74661e85a5bf9da762b7bb26c9cce5') &&
+  f141Diagnostic.includes('03bfb27d636d628048761a44e3bdca8f5d55b1f33183e2466465dfdd98657eaf') &&
+  f141Diagnostic.includes('UPGRADE_DRILL_INSTALLER_SOURCE=legacy UPGRADE_DRILL_STARTUP_DIAGNOSTICS=true') &&
+  f141Diagnostic.includes('original_status=$?') &&
+  f141Diagnostic.includes('exit "$original_status"') && f141Diagnostic.includes('path: diagnostic-results/*.json') &&
+  f141Diagnostic.includes('len(snapshots)<=16') && f141Diagnostic.includes('len(body.encode())<=1024*1024') &&
+  !f141Diagnostic.includes('RUN_DB_CHECKS=0'),
+  'the ARM reproducer keeps the fixed failed-preview input, original publisher and baseline, original failure and bounded public receipts')
+assert.ok(legacyWorkerDrill.includes("process.env.UPGRADE_DRILL_STARTUP_DIAGNOSTICS==='true'") &&
+  legacyWorkerDrill.includes("phase:'repository-startup-execution-snapshot'") &&
+  legacyWorkerDrill.includes("assert.ok(completed,'actual root startup correction must complete through the loaded backend unit')"),
+  'native receipt logging must preserve the actual completion assertion')
 assert.ok(legacyWorkerDrill.includes("'--expected-sha256',hash(candidateStartup),'--expected-bytes',String(candidateStartup.length)") &&
   legacyDrill.includes('tar -xOf "$candidate" ./scripts/install-panel.sh') &&
   legacyDrill.includes('--expected-sha256 "$startup_observer_sha" --expected-bytes "$startup_observer_bytes"') &&

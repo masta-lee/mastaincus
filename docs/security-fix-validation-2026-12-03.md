@@ -43,6 +43,20 @@ UTC提交的CI 47110270256已终态29项成功、1项失败。唯一失败为`te
 
 该CI的Tiny Cloud原生job144334443422在`smoke-provisioning-six-incus.ts:220`的DNS修复后组合检查返回1，实例创建／密码SSH／资源检查已通过，具体失败子步骤和stderr未被旧断言保留。完整日志114375B／SHA256 `24f4bfea8636fe792514041f8ca66517e5217d820a9d4711d1b638aed825fe36`仅仓库外保存。后续只补测试的末尾4KiB脱敏诊断与该固定无凭据检查的shell跟踪；原检查条件、15秒命令及8秒解析期限保持。server类型和`test:dedicated-delivery`均自然exit 0。尚未确认DNS根因，不以没有诊断的重复运行或放宽期限称已修。
 
+## 提交与云端终态
+
+`f14182a1652f98fb6460c9bc33dd2a20552e6b11`已原子推main和工作分支并核完整SHA，仅在f718之后补Tiny Cloud诊断及交接记录。[CI 47132492232](https://github.com/masta-lee/mastaincus/actions/runs/47132492232)终态30/30成功，Tiny Cloud两架构在原条件及期限下通过。f718的CI终态29成功／1失败，原刷新失败步骤成功；预览47129516582终态17必需成功／Release skipped，实际包未独审。旧DNS失败具体子步骤无法从旧日志追回，保留原失败及新增诊断，不能宣称已定位某个DNS产品缺陷。
+
+[f141预览47134301023](https://github.com/masta-lee/mastaincus/actions/runs/47134301023)已终态16项必需成功／1项ARM旧worker回滚job144358426084失败／Release skipped；双首装成功。原正式包校验及80项Linux归一化控制通过，退出70为预定故障注入，日志记录自动回滚收口和旧后端健康。随后`smoke-legacy-online-upgrade.mjs:106`对实际systemd启动回执的断言未通过，原断言所用执行字段未输出；完整旧版回滚／身份验收未完成，不放行候选或正式发行。此前基线502之后已通过基线，不作为该断言根因。
+
+完整29652B日志仅仓库外保存，SHA256 `eefb751b985840da083d7d78b0a1ca81ae87ae520bfe021291b5db13665141d8`。下一步取原Unit状态、InvocationID／PID、ExecStartPost及单调起止时间，保留原成功／绑定历史回执判断。独审启动器仅绑定新来源并反向还原原实现，未执行下载或审包；完整候选验收、R35及正式发行仍未完成。R35专用交接见仓库根文件。
+
+## 2026-12-04专项复现准备
+
+为定位f141的ARM旧worker回滚回执失败，先只读检查该失败预览的精确ARM输入。保留原归档审查实现，仅绑定来源／API元数据／固定Git内容；反向替换后逐字节还原原实现。实际artifact15739516970的ZIP为219505488B，API摘要`d95047a658d3da192392bc1491597e1108a67bb20469756daf410d43883445f7`匹配；tar为220497185B／SHA256 `3b95802b7c60ce1efcc479b6481f47bb6bc617c757bdbb2cd8949109f2d109ee`。原发行公钥签名、321份固定Git源、8个ELF、权限、全部链接及完整归档核验通过，85.774秒、自然exit 0、stderr为空。只下载一次到RAM，磁盘无归档写入；不把包真实性通过算作原16/17预览通过。
+
+结果在`logs/diagnostic-f141-arm-artifact-20261203/`。在现有诊断工作流增加一个固定ARM／legacy／rollback入口，仍使用这个精确包、原发行公钥和原v1.8.14包，不构建或发布。原断言保留，新增输出仅为原生读取器已验证的unit字段、命令参数摘要及受保护文件元数据；只上传限定JSON，保留原失败退出。来源守卫验证32个入口组合互斥及固定来源／签名／原包／退出／输出界限，Node及YAML／9段内嵌Bash语法均通过。一次Python辅助YAML检查因PyYAML未安装而未执行，改用已有js-yaml后通过，不计前者为验证证据。
+
 ## 原B1仍需收口
 
 R34保持正常停止、原磁盘和已恢复数据库／身份、recovery hold。原restore结果为 `manual_recovery_required / OSS_BACKEND_SERVICE_FAILED`。

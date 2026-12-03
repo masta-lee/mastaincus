@@ -22,6 +22,10 @@ on:
         description: 'Use healthy scenario counter boundaries and stricter harness checks with the fixed original 4a package'
         type: boolean
         default: false
+      f141_arm_legacy_rollback:
+        description: 'Capture native startup receipts for the fixed f141 ARM legacy rollback failure'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,7 +33,7 @@ permissions:
 
 jobs:
   normalizer-native-trace:
-    if: github.repository == 'masta-lee/mastaincus' && !inputs.current_startup && !inputs.rollback_startup && !inputs.current_rollback_startup && !inputs.current_counter_control
+    if: github.repository == 'masta-lee/mastaincus' && !inputs.current_startup && !inputs.rollback_startup && !inputs.current_rollback_startup && !inputs.current_counter_control && !inputs.f141_arm_legacy_rollback
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -167,7 +171,7 @@ jobs:
           retention-days: 3
 
   current-startup-wrapper:
-    if: github.repository == 'masta-lee/mastaincus' && inputs.current_startup && !inputs.rollback_startup && !inputs.current_rollback_startup && !inputs.current_counter_control
+    if: github.repository == 'masta-lee/mastaincus' && inputs.current_startup && !inputs.rollback_startup && !inputs.current_rollback_startup && !inputs.current_counter_control && !inputs.f141_arm_legacy_rollback
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -198,7 +202,7 @@ jobs:
           bash scripts/test-repository-startup-toolchain.sh
 
   fixed-rollback-startup:
-    if: github.repository == 'masta-lee/mastaincus' && inputs.rollback_startup && !inputs.current_startup && !inputs.current_rollback_startup && !inputs.current_counter_control
+    if: github.repository == 'masta-lee/mastaincus' && inputs.rollback_startup && !inputs.current_startup && !inputs.current_rollback_startup && !inputs.current_counter_control && !inputs.f141_arm_legacy_rollback
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -266,7 +270,7 @@ jobs:
           exit "$original_status"
 
   fixed-current-rollback-startup:
-    if: github.repository == 'masta-lee/mastaincus' && (inputs.current_rollback_startup || inputs.current_counter_control) && !(inputs.current_rollback_startup && inputs.current_counter_control) && !inputs.current_startup && !inputs.rollback_startup
+    if: github.repository == 'masta-lee/mastaincus' && (inputs.current_rollback_startup || inputs.current_counter_control) && !(inputs.current_rollback_startup && inputs.current_counter_control) && !inputs.current_startup && !inputs.rollback_startup && !inputs.f141_arm_legacy_rollback
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -345,3 +349,100 @@ jobs:
           fi
           # Later diagnostic correction cannot turn the original failure green.
           exit "$original_status"
+
+  fixed-f141-arm-legacy-rollback:
+    if: github.repository == 'masta-lee/mastaincus' && inputs.f141_arm_legacy_rollback && !inputs.current_startup && !inputs.rollback_startup && !inputs.current_rollback_startup && !inputs.current_counter_control
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          repository: masta-lee/mastaincus
+          run-id: '47134301023'
+          artifact-ids: '15739516970'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: diagnostic-artifact
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          repository: masta-lee/mastaincus
+          run-id: '47134301023'
+          name: incudal-preview-agent
+          github-token: ${{ github.token }}
+          path: preview-agent
+      - name: Authenticate the fixed failed-preview f141 ARM input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -m)" = aarch64
+          mkdir -p diagnostic-results
+          candidate="$PWD/diagnostic-artifact/incudal-v1.8.14-test.f14182a-linux-arm64.tar.gz"
+          test "$(stat -c %s "$candidate")" = 220497185
+          test "$(sha256sum "$candidate" | awk '{print $1}')" = 3b95802b7c60ce1efcc479b6481f47bb6bc617c757bdbb2cd8949109f2d109ee
+          node --input-type=module - "$candidate" <<'JS'
+          import assert from 'node:assert/strict'
+          import {readFileSync,writeFileSync} from 'node:fs'
+          import {createHash} from 'node:crypto'
+          import {execFileSync} from 'node:child_process'
+          import {verifyPanelDigest} from './scripts/panel-package-signature.mjs'
+          const packagePath=process.argv[2],publisher=readFileSync('scripts/agent-package-signature.mjs')
+          assert.equal(createHash('sha1').update(Buffer.concat([Buffer.from('blob '+publisher.length+'\0'),publisher])).digest('hex'),'ed3877b83c74661e85a5bf9da762b7bb26c9cce5')
+          assert.ok(verifyPanelDigest('v1.8.14-test.f14182a','arm64','3b95802b7c60ce1efcc479b6481f47bb6bc617c757bdbb2cd8949109f2d109ee',readFileSync(packagePath+'.sig','utf8').trim()))
+          const version=JSON.parse(execFileSync('tar',['-xOf',packagePath,'./version.json'],{encoding:'utf8',maxBuffer:65536}))
+          const catalog=JSON.parse(execFileSync('tar',['-xOf',packagePath,'./vendor/gateway/catalog.json'],{encoding:'utf8',maxBuffer:65536}))
+          const source='f14182a1652f98fb6460c9bc33dd2a20552e6b11'
+          assert.equal(version.version,'v1.8.14-test.f14182a');assert.equal(version.gitCommit,source.slice(0,12));assert.equal(catalog.sourceCommit,source)
+          writeFileSync('diagnostic-results/input-identities.json',JSON.stringify({scope:'fixed-failed-preview-arm-legacy-rollback',driverSource:process.env.GITHUB_SHA,artifactSource:source,artifactRun:47134301023,artifactId:15739516970,artifactTarBytes:220497185,artifactTarSha256:'3b95802b7c60ce1efcc479b6481f47bb6bc617c757bdbb2cd8949109f2d109ee',originalPreviewPassed:false,retainedSignatureVerified:true})+'\n',{mode:0o600})
+          JS
+          gh release download v1.8.14 --repo "$GITHUB_REPOSITORY" --pattern 'incudal-v1.8.14-linux-arm64.tar.gz*' --dir old-artifact
+          (cd old-artifact && sha256sum --check incudal-v1.8.14-linux-arm64.tar.gz.sha256)
+          test "$(sha256sum old-artifact/incudal-v1.8.14-linux-arm64.tar.gz | awk '{print $1}')" = 03bfb27d636d628048761a44e3bdca8f5d55b1f33183e2466465dfdd98657eaf
+      - name: Reproduce the original worker rollback and retain native execution tuples
+        run: |
+          set -euo pipefail
+          umask 077
+          candidate="$PWD/diagnostic-artifact/incudal-v1.8.14-test.f14182a-linux-arm64.tar.gz"
+          # Raw subprocess output stays in a mode-0600 runner-only file, outside
+          # the upload allowlist. A private filename does not make tee private.
+          private_log="$(mktemp "${RUNNER_TEMP}/f141-arm-rollback.XXXXXX")"
+          set +e
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted UPGRADE_DRILL_INSTALLER_SOURCE=legacy UPGRADE_DRILL_STARTUP_DIAGNOSTICS=true INCUDAL_AGENT_RELEASE_TOKEN=${{ github.token }} INCUDAL_PREVIEW_AGENT_DIR="$PWD/preview-agent" \
+            bash scripts/smoke-legacy-online-upgrade.sh "$candidate" "$PWD/old-artifact/incudal-v1.8.14-linux-arm64.tar.gz" rollback > "$private_log" 2>&1
+          original_status=$?
+          set -e
+          printf '{"scope":"fixed-failed-preview-arm-legacy-rollback","originalExitCode":%d,"originalPreviewPassed":false}\n' "$original_status" > diagnostic-results/result.json
+          receipt_status=0
+          python3 -I -B - "$private_log" <<'PY' || receipt_status=$?
+          import json,pathlib,sys
+          root=pathlib.Path('diagnostic-results')
+          snapshots=[]
+          allowed={'phase','mode','completed','normalizer','unit','readonly','sourceCommit','expectedNormalizerSha256'}
+          with pathlib.Path(sys.argv[1]).open(errors='replace') as raw:
+              for line in raw:
+                  try:value=json.loads(line)
+                  except (ValueError,TypeError):continue
+                  if isinstance(value,dict) and value.get('phase')=='repository-startup-execution-snapshot':
+                      snapshots.append({key:value[key] for key in allowed if key in value})
+          body=json.dumps({'scope':'fixed-failed-preview-arm-legacy-rollback','snapshots':snapshots},sort_keys=True,indent=2)+'\n'
+          assert len(snapshots)<=16 and len(body.encode())<=1024*1024, 'DIAGNOSTIC_RECEIPT_LIMIT_EXCEEDED'
+          (root/'execution-snapshots.json').write_text(body)
+          PY
+          # Observation never changes the original failure or grants release.
+          if [[ $original_status -eq 0 && $receipt_status -ne 0 ]]; then exit "$receipt_status"; fi
+          exit "$original_status"
+      - name: Preserve only bounded credential-free execution receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fixed-f141-arm-legacy-rollback-diagnostics
+          path: diagnostic-results/*.json
+          if-no-files-found: ignore

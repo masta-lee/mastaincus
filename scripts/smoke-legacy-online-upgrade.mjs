@@ -103,6 +103,11 @@ async function verifyRootLauncherGitGate() {
         completed=hasRecordedRepositoryStartup(snapshot,reports)
       } finally { await proof.close() }
     }
+    if(!completed || process.env.UPGRADE_DRILL_STARTUP_DIAGNOSTICS==='true') {
+      // The native reader exposes only validated unit fields, hashed command
+      // arguments and protected file metadata, never environment or file bodies.
+      console.error(JSON.stringify({...snapshot,phase:'repository-startup-execution-snapshot',mode,completed}))
+    }
     assert.ok(completed,'actual root startup correction must complete through the loaded backend unit')
     for(const unit of ['incudal-online-update@1.service','incudal-online-rollback@1.service']) {
       const after=execFileSync('/usr/bin/systemctl',['show',unit,'--property=After','--value'],{encoding:'utf8'})
