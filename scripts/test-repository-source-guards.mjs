@@ -184,7 +184,10 @@ console.log('Original release download subprocess controls passed: both architec
 
 const installer = read('scripts/install-panel.sh')
 const currentHelper = readFileSync(resolve(root, 'deploy/incudal-online-task.sh.example'))
-const previousHelper = Buffer.from(currentHelper.toString('utf8')
+const preBatchHelper = readFileSync(resolve(root, 'scripts/fixtures/recovery-pre-batch-root-helper.sh'))
+const preBatchHelperSha = '5ab311eb30e4eff76c6f1fd96939f73bc7315fce9b695a5c10c517d7be4dcf23'
+assert.equal(createHash('sha256').update(preBatchHelper).digest('hex'), preBatchHelperSha, 'retain every original pre-batch helper byte')
+const previousHelper = Buffer.from(preBatchHelper.toString('utf8')
   .replace(/^verify_shared_env_alias\(\) \{\n[\s\S]*?^\}\n\n/m, '')
   .replace('    [[ "$target" == "$app_dir/"* ]] || verify_shared_env_alias "$link" "$target" "$app_dir" ||\n      fail "release symlink escapes the sealed tree"',
     '    [[ "$target" == "$app_dir/"* ]] || fail "release symlink escapes the sealed tree"'))
@@ -195,9 +198,10 @@ const pinnedHelpers = installer.match(/PINNED_STARTUP_HELPERS = frozenset\(\{([\
 assert.ok(pinnedHelpers, 'startup normalization must retain independent complete helper content pins')
 assert.deepEqual([...pinnedHelpers.matchAll(/'([a-f0-9]{64})'/g)].map(match => match[1]).sort(), [
   createHash('sha256').update(currentHelper).digest('hex'),
+  preBatchHelperSha,
   previousHelperSha,
   '15fd9cac0a7af20a2a8499b10637c7d3696c99ef1abe81eacce728134011219a'
-].sort(), 'startup pin updates must follow the exact current, preceding and original v1.8.13/v1.8.14 helper identities')
+].sort(), 'startup pins must retain the exact current, pre-batch, preceding and original helper identities')
 assert.ok(installer.includes('if source.sha not in PINNED_STARTUP_HELPERS:') &&
   installer.includes('if source.sha != source_digest(manifest.raw): refuse()') &&
   installer.includes('if not retained_secure and installed.raw not in (source.raw, converted): refuse()') &&
@@ -206,13 +210,15 @@ assert.ok(installer.includes('if source.sha not in PINNED_STARTUP_HELPERS:') &&
   'known exact helpers may normalize during the pre-seal startup transition; unknown helpers, installed bytes, identity and actual root task seals remain guarded')
 assert.ok(installer.includes("CURRENT_SECURE_HELPER = '" + createHash('sha256').update(readFileSync(resolve(root, 'deploy/incudal-online-task.sh.example'))).digest('hex') + "'") &&
   installer.includes("PREVIOUS_SECURE_HELPER = '" + previousHelperSha + "'") &&
-  installer.includes('SECURE_HELPERS = frozenset({CURRENT_SECURE_HELPER, PREVIOUS_SECURE_HELPER})') &&
+  installer.includes("PRE_BATCH_SECURE_HELPER = '" + preBatchHelperSha + "'") &&
+  installer.includes('SECURE_HELPERS = frozenset({CURRENT_SECURE_HELPER, PRE_BATCH_SECURE_HELPER, PREVIOUS_SECURE_HELPER})') &&
   installer.includes('source.sha == LEGACY_HELPER and installed.sha in SECURE_HELPERS') &&
   installer.includes("secure = hold(HELPERS + '/database-secure-task'") &&
   installer.includes('secure.sha != installed.sha or secure.raw != installed.raw'),
   'a retained security launcher after legacy rollback must require an exact current or preceding pin, exact legacy source and protected matching secure copy')
 assert.ok(installer.includes("RECOVERY_A241_HELPER = '9a12a1a9b680ba2b86d6d232f24962aae1dea7bee6c3a93af6f4292f3007e77c'") &&
-  installer.includes('retained_secure = retained_secure or (source.sha == RECOVERY_A241_HELPER and installed.sha == CURRENT_SECURE_HELPER)') &&
+  installer.includes('retained_secure = retained_secure or (source.sha == RECOVERY_A241_HELPER and installed.sha in (CURRENT_SECURE_HELPER, PRE_BATCH_SECURE_HELPER))') &&
+  installer.includes('SECURE_HELPER_ORDER[installed.sha] > SECURE_HELPER_ORDER[source.sha]') &&
   !pinnedHelpers.includes('9a12a1a9b680ba2b86d6d232f24962aae1dea7bee6c3a93af6f4292f3007e77c') &&
   installer.indexOf('if source.sha != source_digest(manifest.raw): refuse()') < installer.indexOf('source.sha == RECOVERY_A241_HELPER'),
   'the frozen recovery helper may retain only the exact current secure copy after authenticating its original seal; it never receives a pre-seal exemption')

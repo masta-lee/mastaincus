@@ -1,6 +1,6 @@
 # 2026-12-03 修复与验证
 
-Owner在Gemini复核后要求修好并推送GitHub，继续按原门槛推进新版。本批基于 `b7182a78ba67c0ba64b861ddf83e909844f4f29d`，先保存已完成的UTC修复，原B1恢复启动问题继续处理。
+Owner在Gemini复核后要求修好并推送GitHub，继续按原门槛推进新版。本批基于 `b7182a78ba67c0ba64b861ddf83e909844f4f29d`，UTC修复已以`63e42d17b371190e5dcb42c739ec9bbfe86e2d1e`保存推送。Owner随后明确Codex提交剩余链接批处理与浏览器夹具修复后，由Gemini接手原B1的R35，专用入口见[GEMINI_R35_HANDOFF.md](../GEMINI_R35_HANDOFF.md)。
 
 ## UTC连接配置修复
 
@@ -20,6 +20,24 @@ Prisma、备份查询和恢复事务现在共用 `server/src/lib/postgres-utc.ts
 原生验证工具首次在执行前因字符串界定错误被Python拒绝；后续发现测试日志目录权限和已结束的测试包路径不适用。各失败源保留在同一logs目录，改用已核原安装的pg库后实际8场景通过。这些夹具失败不作为产品修复或通过证据。
 
 同提交CI、实际双架构签名候选和新版发行按后续实际终态补记。
+
+## 链接批处理与浏览器夹具
+
+`deploy/incudal-online-task.sh.example`将逐链接readlink子进程改为GNU readlink的NUL批处理，保留原两次完整SHA、精确链接记录、外部链接拒绝及受保护共享.env例外。输出条数与生产者退出状态分别检查，输出完整但返回失败也必须拒绝。新helper为20681B／SHA256 `c2a63020a260a24eeae8a1cd583c422a4918e3cd2365e62df8dd339989ed9ea4`。
+
+原5ab完整19938字节保存在`scripts/fixtures/recovery-pre-batch-root-helper.sh`，已逐字节比对63e42d17包源助手一致。安装器仅保精确C2／5ab／2c／15fd pins；已核较新launcher在旧源码回退时必须有逐字节相同的受保护secure copy。反向降级和未知摘要拒绝，原a241仍需原seal认证。
+
+UTC提交的CI 47110270256已终态29项成功、1项失败。唯一失败为`test:review-auth-refresh`的`refresh request admission timed out`：客户端原5秒冷却可以直接准入HTTP，旧夹具仅等待新refresh导致原3秒期限误超时。本批只修夹具观察实际HTTP、refresh及共享门禁；原客户端API和期限保持。新增同文档冷却场景先在旧夹具确定性复现，再在修复后通过。
+
+本批检查均已取得自然退出0：
+
+- ARM私有RAM／PID／网络namespace的链接及共享环境23项、启动归一化63场景，零skip；原服务PID、原环境及身份文件保持。15fd原正式整包可选矩阵仍须后续双架构预览覆盖。结果为`logs/security-fix-20261203/link-native-result.json`。
+- 完整登录刷新浏览器回归，包含28个失效预刷新回执、双入口、跨账户／会话／角色及冷却期准入。
+- 仓库来源、前端路由、平台备份、安全修复守卫及Bash语法检查。
+- 完整安装器守卫；坏SHA、不安全tar、缺失helper等负对照按预期拒绝。
+- 完整系统更新守卫；Bash／dotenv193场景、可信回滚、下载完整性／重试／断线与子进程控制通过。Windows专属链接／进程组限制仍由Linux证据分别覆盖。
+
+误调用不存在的`test:system-security-fix-guards`未计作通过；正确的`security-repair-guards`已执行通过。63e42d17预览47110879756为17必需成功、Release skipped，但其助手仍为5ab，不代替本批C2候选。新同提交CI、双架构预览、实际签名包及R35分别验收；链接优化尚未证明解决原B1受保护启动失败。
 
 ## 原B1仍需收口
 

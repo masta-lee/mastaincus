@@ -26,6 +26,14 @@ try {
   await run(() => { const h = window.refreshHarness; for (const req of h.pending) req.resolve({ message: 'queued', taskId: 1, status: 'pending' }) })
   assert.equal(await page.eval(() => window.refreshHarness.results.length), 2)
   console.log('PASS both API wrappers share current-session refresh')
+  await fresh(); await run(() => { const h = window.refreshHarness; h.session(1, 'refresh-session', 'user', 60); return h.start('user') })
+  await run(() => window.refreshHarness.refreshes[0].resolve({}, 503))
+  await run(() => window.refreshHarness.pending[0].resolve({ message: 'queued', taskId: 1, status: 'pending' }))
+  await run(() => window.refreshHarness.start('admin'))
+  assert.equal(await page.eval(() => window.refreshHarness.refreshes.length), 1, 'the current-session cooldown must not create a duplicate refresh')
+  assert.equal(await page.eval(() => window.refreshHarness.pending.length), 2, 'the fixture must observe a request admitted during refresh cooldown')
+  await run(() => window.refreshHarness.pending[1].resolve({ message: 'queued', taskId: 2, status: 'pending' }))
+  console.log('PASS real request admission during the existing refresh cooldown')
   let stale = 0
   for (const client of ['user', 'admin']) for (const mode of ['account', 'sid', 'role', 'clear', 'aba', 'storage', 'memory']) for (const failure of [false, true]) {
     await fresh(); await run(client => { const h = window.refreshHarness; h.session(1, 'refresh-session', 'user', 60); return h.start(client) }, client)

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import shlex
 if sys.platform=='linux':
     import grp
     import pwd
@@ -133,5 +134,66 @@ class NativeSharedEnvTests(unittest.TestCase):
         for body in (b'',b'#'*(1048576+1)):
             with self.subTest(bytes=len(body)):self.env.write_bytes(body);self.assertFalse(self.accepted())
 
+
+@unittest.skipUnless(sys.platform=='linux'and getattr(os,'geteuid',lambda:1)()==0,'requires native GNU tools and private root fixtures')
+class NativeLinkBatchTests(unittest.TestCase):
+    def setUp(self):
+        self.scope=tempfile.TemporaryDirectory(prefix='incudal-link-batch-',dir='/var/lib')
+        self.root=Path(self.scope.name);self.root.chmod(0o700)
+        self.app=self.root/'app';self.app.mkdir(mode=0o755)
+        self.bin=self.root/'bin';self.bin.mkdir(mode=0o700)
+        self.calls=self.root/'readlink.calls';self.failure=self.root/'readlink.failure'
+        self.files=['alpha','beta','target with space\nline']
+        for name in self.files:(self.app/name).write_bytes(b'original fixture')
+        self.links=[f'link-{index:03}' for index in range(128)]+['space link','line\nbreak','back\\slash']
+        for name in self.links:(self.app/name).symlink_to(self.files[-1] if name=='space link' else 'alpha')
+        self.manifest=self.root/'manifest';self.link_manifest=self.root/'manifest.links'
+        self.manifest.write_bytes(subprocess.check_output(['/usr/bin/sha256sum','--',*['./'+name for name in self.files]],cwd=self.app))
+        functions={name:re.search(r'^'+name+r'\(\) \{\n.*?^\}',BODY,re.M|re.S).group() for name in ('static_files','static_links','link_entries','verify_manifest')}
+        self.functions='\n'.join(functions.values())+'\n'+FUNCTION+'\n'
+        self.old_links='while IFS= read -r -d "" link; do printf "%q -> %q\\n" "$link" "$(/usr/bin/readlink -- "$link")"; done < <(static_links | sort -z)\n'
+        self.refresh_link_manifest()
+        wrapper='#!/bin/sh\nprintf "call\\n" >> '+shlex.quote(str(self.calls))+'\n/usr/bin/readlink "$@"\nstatus=$?\n'
+        wrapper+='if [ -f '+shlex.quote(str(self.failure))+' ]; then mode=$(cat '+shlex.quote(str(self.failure))+'); if [ "$mode" = all ] || [ "$mode" = "$1" ]; then exit 1; fi; fi\nexit "$status"\n'
+        (self.bin/'readlink').write_text(wrapper);(self.bin/'readlink').chmod(0o755)
+
+    def tearDown(self):self.scope.cleanup()
+
+    def refresh_link_manifest(self):
+        static=re.search(r'^static_links\(\) \{\n.*?^\}',BODY,re.M|re.S).group()
+        self.link_manifest.write_bytes(subprocess.check_output(['/usr/bin/bash','-c','set -Eeuo pipefail\n'+static+'\n'+self.old_links],cwd=self.app,env={'PATH':'/usr/bin:/bin','LC_ALL':'C'}))
+
+    def checked(self):
+        self.calls.write_bytes(b'')
+        script='set -Eeuo pipefail\nINSTALL_DIR='+shlex.quote(str(self.root))+'\nRUN_GROUP=nobody\nMANIFEST_DIR='+shlex.quote(str(self.root))+'\n'
+        script+='resolve_app_dir(){ printf "%s\\n" '+shlex.quote(str(self.app))+'; }\nmanifest_path(){ printf "%s\\n" '+shlex.quote(str(self.manifest))+'; }\n'
+        result=subprocess.run(['/usr/bin/bash','-c',script+self.functions+'\nverify_manifest\n'],cwd=self.root,capture_output=True,timeout=12,
+            env={'PATH':str(self.bin)+':/usr/bin:/bin','LC_ALL':'C'})
+        return result.returncode,len(self.calls.read_text().splitlines())
+
+    def test_original_serialized_links_and_full_file_hashes_use_two_tool_batches(self):
+        before=(self.manifest.read_bytes(),self.link_manifest.read_bytes())
+        code,calls=self.checked();self.assertEqual(code,0);self.assertEqual(calls,2)
+        self.assertEqual(before,(self.manifest.read_bytes(),self.link_manifest.read_bytes()))
+
+    def test_changed_file_extra_file_and_changed_raw_link_still_fail(self):
+        (self.app/'alpha').write_bytes(b'tampered');self.assertNotEqual(self.checked()[0],0)
+        (self.app/'alpha').write_bytes(b'original fixture')
+        extra=self.app/'extra';extra.write_bytes(b'unknown');self.assertNotEqual(self.checked()[0],0);extra.unlink()
+        link=self.app/self.links[0];link.unlink();link.symlink_to('beta');self.assertNotEqual(self.checked()[0],0)
+
+    def test_external_and_broken_chain_fail_even_with_matching_link_records(self):
+        link=self.app/self.links[0]
+        for target in ('/etc/passwd','missing-parent/leaf'):
+            link.unlink();link.symlink_to(target);self.refresh_link_manifest();self.assertNotEqual(self.checked()[0],0)
+
+    def test_each_failed_producer_is_rejected_after_emitting_complete_records(self):
+        for mode in ('all','-fz'):
+            with self.subTest(mode=mode):
+                self.failure.write_text(mode);self.assertNotEqual(self.checked()[0],0)
+
+    def test_no_links_needs_no_readlink_process(self):
+        for name in self.links:(self.app/name).unlink()
+        self.link_manifest.write_bytes(b'');code,calls=self.checked();self.assertEqual(code,0);self.assertEqual(calls,0)
 
 if __name__=='__main__':unittest.main()

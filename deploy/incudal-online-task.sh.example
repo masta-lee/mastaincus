@@ -58,9 +58,17 @@ static_links() {
 }
 
 link_entries() {
-  while IFS= read -r -d '' link; do
-    printf '%q -> %q\n' "$link" "$(readlink -- "$link")"
-  done < <(static_links | sort -z)
+  local index
+  local -a links=() targets=()
+  mapfile -d '' -t links < <(static_links | sort -z)
+  [[ "${#links[@]}" -gt 0 ]] || return 0
+  mapfile -d '' -t targets < <(
+    if printf '%s\0' "${links[@]}" | xargs -0 -r readlink -z --; then printf '0\0'; else printf '1\0'; fi
+  )
+  [[ "${#targets[@]}" -eq "$((${#links[@]} + 1))" && "${targets[-1]}" == 0 ]] || fail "release link enumeration failed"
+  for index in "${!links[@]}"; do
+    printf '%q -> %q\n' "${links[index]}" "${targets[index]}"
+  done
 }
 
 apply_secure_ownership() {
@@ -221,7 +229,8 @@ verify_shared_env_alias() {
 }
 
 verify_manifest() {
-  local app_dir manifest link_manifest observed observed_links
+  local app_dir manifest link_manifest observed observed_links index link target
+  local -a links=() targets=()
   app_dir="$(resolve_app_dir)"
   manifest="$(manifest_path "$app_dir")"
   link_manifest="${manifest}.links"
@@ -244,13 +253,21 @@ verify_manifest() {
     fail "release file set or digest differs from trusted manifest"
   fi
   rm -f "$observed" "$observed_links"
-  while IFS= read -r -d '' link; do
-    local target
-    link="${app_dir}/${link#./}"
-    target="$(readlink -f -- "$link")" || fail "release contains a broken symlink"
+  mapfile -d '' -t links < <(cd "$app_dir" && static_links)
+  if [[ "${#links[@]}" -gt 0 ]]; then
+    mapfile -d '' -t targets < <(
+      if (cd "$app_dir" && printf '%s\0' "${links[@]}" | xargs -0 -r readlink -fz --); then printf '0\0'; else printf '1\0'; fi
+    )
+  else
+    targets=(0)
+  fi
+  [[ "${#targets[@]}" -eq "$((${#links[@]} + 1))" && "${targets[-1]}" == 0 ]] || fail "release contains a broken symlink"
+  for index in "${!links[@]}"; do
+    link="${app_dir}/${links[index]#./}"
+    target="${targets[index]}"
     [[ "$target" == "$app_dir/"* ]] || verify_shared_env_alias "$link" "$target" "$app_dir" ||
       fail "release symlink escapes the sealed tree"
-  done < <(cd "$app_dir" && static_links)
+  done
   (cd "$app_dir" && sha256sum --check --strict --quiet "$manifest") || fail "release integrity verification failed"
 }
 

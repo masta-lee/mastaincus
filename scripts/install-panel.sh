@@ -129,13 +129,16 @@ DIRECTORY_FACTS = ('st_dev', 'st_ino', 'st_mode', 'st_uid', 'st_gid')
 # including pre-seal update/rollback windows. Unknown helpers require a seal;
 # every root task continues to verify its entire runtime before execution.
 PINNED_STARTUP_HELPERS = frozenset({
+    'c2a63020a260a24eeae8a1cd583c422a4918e3cd2365e62df8dd339989ed9ea4',
     '5ab311eb30e4eff76c6f1fd96939f73bc7315fce9b695a5c10c517d7be4dcf23',
     '2c2407c17f6997c01e3997fbb040fb302c66a3854346746b08891e9822f1e820',
     '15fd9cac0a7af20a2a8499b10637c7d3696c99ef1abe81eacce728134011219a',
 })
-CURRENT_SECURE_HELPER = '5ab311eb30e4eff76c6f1fd96939f73bc7315fce9b695a5c10c517d7be4dcf23'
+CURRENT_SECURE_HELPER = 'c2a63020a260a24eeae8a1cd583c422a4918e3cd2365e62df8dd339989ed9ea4'
 PREVIOUS_SECURE_HELPER = '2c2407c17f6997c01e3997fbb040fb302c66a3854346746b08891e9822f1e820'
-SECURE_HELPERS = frozenset({CURRENT_SECURE_HELPER, PREVIOUS_SECURE_HELPER})
+PRE_BATCH_SECURE_HELPER = '5ab311eb30e4eff76c6f1fd96939f73bc7315fce9b695a5c10c517d7be4dcf23'
+SECURE_HELPERS = frozenset({CURRENT_SECURE_HELPER, PRE_BATCH_SECURE_HELPER, PREVIOUS_SECURE_HELPER})
+SECURE_HELPER_ORDER = {PREVIOUS_SECURE_HELPER: 0, PRE_BATCH_SECURE_HELPER: 1, CURRENT_SECURE_HELPER: 2}
 LEGACY_HELPER = '15fd9cac0a7af20a2a8499b10637c7d3696c99ef1abe81eacce728134011219a'
 RECOVERY_A241_HELPER = '9a12a1a9b680ba2b86d6d232f24962aae1dea7bee6c3a93af6f4292f3007e77c'
 
@@ -297,7 +300,11 @@ def main():
         retained_secure = source.sha == LEGACY_HELPER and installed.sha in SECURE_HELPERS
         # The frozen recovery application stays at its original preview before
         # application upgrade. Its original seal is still mandatory above.
-        retained_secure = retained_secure or (source.sha == RECOVERY_A241_HELPER and installed.sha == CURRENT_SECURE_HELPER)
+        retained_secure = retained_secure or (source.sha == RECOVERY_A241_HELPER and installed.sha in (CURRENT_SECURE_HELPER, PRE_BATCH_SECURE_HELPER))
+        # A verified newer launcher survives rollback to a known earlier source.
+        # Never retain an older launcher for a newer source or an unknown hash.
+        retained_secure = retained_secure or (source.sha in SECURE_HELPER_ORDER and installed.sha in SECURE_HELPER_ORDER and
+            SECURE_HELPER_ORDER[installed.sha] > SECURE_HELPER_ORDER[source.sha])
         if retained_secure:
             # Role-separation startup deliberately keeps the verified new
             # launcher after rollback and does not rerun the older installer.

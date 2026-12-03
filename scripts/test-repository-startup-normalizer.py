@@ -25,9 +25,12 @@ HISTORICAL_HELPER = '15fd9cac0a7af20a2a8499b10637c7d3696c99ef1abe81eacce72813401
 RECOVERY_A241_HELPER = '9a12a1a9b680ba2b86d6d232f24962aae1dea7bee6c3a93af6f4292f3007e77c'
 PREVIOUS_HELPER = '2c2407c17f6997c01e3997fbb040fb302c66a3854346746b08891e9822f1e820'
 CURRENT = REPO.joinpath('deploy/incudal-online-task.sh.example').read_bytes()
+PRE_BATCH_HELPER = '5ab311eb30e4eff76c6f1fd96939f73bc7315fce9b695a5c10c517d7be4dcf23'
+PRE_BATCH_BYTES = REPO.joinpath('scripts/fixtures/recovery-pre-batch-root-helper.sh').read_bytes()
+assert hashlib.sha256(PRE_BATCH_BYTES).hexdigest() == PRE_BATCH_HELPER
 # Reconstruct the exact preceding official bytes, then pin the entire result.
 # This is real retained code, not a fabricated helper authorized by a test hash.
-PREVIOUS_BYTES = re.sub(rb'^verify_shared_env_alias\(\) \{\n.*?^\}\n\n', b'', CURRENT, flags=re.M | re.S)
+PREVIOUS_BYTES = re.sub(rb'^verify_shared_env_alias\(\) \{\n.*?^\}\n\n', b'', PRE_BATCH_BYTES, flags=re.M | re.S)
 PREVIOUS_BYTES = PREVIOUS_BYTES.replace(
     b'    [[ "$target" == "$app_dir/"* ]] || verify_shared_env_alias "$link" "$target" "$app_dir" ||\n      fail "release symlink escapes the sealed tree"',
     b'    [[ "$target" == "$app_dir/"* ]] || fail "release symlink escapes the sealed tree"')
@@ -38,7 +41,7 @@ assert INSTALLER.count(BEGIN) == 1 and INSTALLER.count(END) == 1
 NORMALIZER = INSTALLER.split(BEGIN, 1)[1].split(END, 1)[0] + '\n'
 pins = re.search(r'PINNED_STARTUP_HELPERS = frozenset\(\{(.*?)\}\)', NORMALIZER, re.S)
 assert pins and set(re.findall(r"'([a-f0-9]{64})'", pins[1])) == {
-    hashlib.sha256(CURRENT).hexdigest(), PREVIOUS_HELPER, HISTORICAL_HELPER,
+    hashlib.sha256(CURRENT).hexdigest(), PRE_BATCH_HELPER, PREVIOUS_HELPER, HISTORICAL_HELPER,
 }
 
 
@@ -210,8 +213,10 @@ def case(stage, label, source=CURRENT, seal='valid', atomic=False, origin=NEW,
     assert template.read_bytes() == race.get('source', before_source), label
     source_digest = hashlib.sha256(source).hexdigest()
     retained = secure == 'matching' and (
-        source_digest == HISTORICAL_HELPER and installed_override in (CURRENT, PREVIOUS_BYTES)
-        or source_digest == RECOVERY_A241_HELPER and installed_override == CURRENT)
+        source_digest == HISTORICAL_HELPER and installed_override in (CURRENT, PRE_BATCH_BYTES, PREVIOUS_BYTES)
+        or source_digest == RECOVERY_A241_HELPER and installed_override in (CURRENT, PRE_BATCH_BYTES)
+        or source_digest == PREVIOUS_HELPER and installed_override in (CURRENT, PRE_BATCH_BYTES)
+        or source_digest == PRE_BATCH_HELPER and installed_override == CURRENT)
     expected_installed = before_installed if retained else (converted if origin == NEW else source)
     assert installed.read_bytes() == (expected_installed if accepted else race.get('installed', before_installed)), label
     assert (root / '.git' / 'config').read_bytes() == race.get('config', before_local), label
@@ -411,6 +416,13 @@ def main():
             ('recheck-config-edit-refused', {'seal': 'missing', 'mutation': 'recheck-config-change', 'accepted': False}),
             ('recheck-current-switch-refused', {'seal': 'missing', 'atomic': True, 'mutation': 'recheck-current-change', 'accepted': False}),
         ]
+        scenarios += [
+            ('pre-batch-retained-current-secure', {'source': PRE_BATCH_BYTES, 'installed_override': CURRENT, 'secure': 'matching'}),
+            ('pre-batch-current-without-proof-refused', {'source': PRE_BATCH_BYTES, 'installed_override': CURRENT, 'accepted': False}),
+            ('previous-retained-current-secure', {'source': PREVIOUS_BYTES, 'installed_override': CURRENT, 'secure': 'matching'}),
+            ('previous-retained-pre-batch-secure', {'source': PREVIOUS_BYTES, 'installed_override': PRE_BATCH_BYTES, 'secure': 'matching'}),
+            ('current-source-older-launcher-refused', {'source': CURRENT, 'installed_override': PRE_BATCH_BYTES, 'secure': 'matching', 'accepted': False}),
+        ]
         if historical is not None:
             scenarios.extend([
                 ('original-retained-previous-secure', {'source': historical, 'seal': 'missing', 'installed_override': PREVIOUS_BYTES, 'secure': 'matching'}),
@@ -433,6 +445,8 @@ def main():
             ])
         if recovery is not None:
             scenarios += [
+                ('recovery-a241-pre-batch-secure', {'source': recovery, 'installed_override': PRE_BATCH_BYTES, 'secure': 'matching'}),
+                ('recovery-a241-pre-batch-missing-proof-refused', {'source': recovery, 'installed_override': PRE_BATCH_BYTES, 'accepted': False}),
                 ('recovery-a241-current-secure-flat', {'source': recovery, 'installed_override': CURRENT, 'secure': 'matching'}),
                 ('recovery-a241-current-secure-atomic', {'source': recovery, 'atomic': True, 'installed_override': CURRENT, 'secure': 'matching'}),
                 ('recovery-a241-current-secure-old-origin', {'source': recovery, 'atomic': True, 'origin': OLD, 'installed_override': CURRENT, 'secure': 'matching'}),

@@ -1,0 +1,62 @@
+# Gemini R35 接手
+
+Owner明确：Codex完成本批验证、提交推送后，由Gemini接手R35。先读OWNER_REQUIREMENTS.md、AGENTS.md、OPERATIONS_HANDOFF.md、HANDOFF.md，再读本文。本文件只交接实际状态，不授予额外生产操作或重置原验收期限。
+
+## 本批代码
+
+UTC修复已经以 `63e42d17b371190e5dcb42c739ec9bbfe86e2d1e` 原子推送main和工作分支。CI 47110270256已终态29项成功、1项失败，唯一失败为Pool delivery and deletion integration (3)中的登录刷新浏览器夹具；双架构预览47110879756已17必需成功、Release skipped，实际包独审尚未执行。
+
+后续代码包含两个小批修复，提交号以本文件所在Git历史和远端核验为准：
+
+- `deploy/incudal-online-task.sh.example` 将逐链接readlink改为GNU readlink的NUL批处理。原两次完整SHA、精确链接清单、外部链接拒绝及共享.env例外保持；批处理捕获退出状态，完整输出后仍返回失败的生产者也必须拒绝。
+- 原完整helper `5ab311eb30e4eff76c6f1fd96939f73bc7315fce9b695a5c10c517d7be4dcf23` 保存于 `scripts/fixtures/recovery-pre-batch-root-helper.sh`。安装器增加该精确历史pin，保留原2c／15fd和a241规则；只有完整已知的较新launcher及逐字节相同的受保护secure copy可在回退时保留，反向降级拒绝。a241仍必须先认证原seal，不获pre-seal豁免。
+- `scripts/fixtures/auth-refresh/main.js` 的请求准入观察改为同时观察实际HTTP和refresh；原3秒期限不变。原客户端5秒refresh冷却合法地直接发送请求，旧夹具只等新refresh会超时。新增真实同文档冷却回归已先在旧夹具复现同一超时，再在修正后通过。客户／管理员API实现未改。
+
+当前新helper完整SHA256：`c2a63020a260a24eeae8a1cd583c422a4918e3cd2365e62df8dd339989ed9ea4`。
+
+## 当前验证
+
+- UTC：server类型／完整构建、备份／资金／启动／恢复中断守卫及ARM真实PG 8场景通过。
+- 本批：ARM私有RAM／网络／PID namespace中，链接与共享环境23项、启动归一化63场景均零skip自然exit 0；原后端／PG PID及身份文件保持。原正式15fd可选整包矩阵仍须后续双架构发行预览覆盖。
+- 完整登录刷新浏览器回归自然exit 0，包含28个失效预刷新回执、双入口重试、跨账户／会话／角色与冷却期直接准入。
+- 仓库来源守卫、前端路由守卫、平台备份守卫、安全修复守卫及两个Bash源码语法检查均通过。
+- `scripts/test-install-panel-guards.sh`已自然exit 0；其中坏SHA、不安全tar及缺失helper为预期拒绝控制。
+- `test:system-update-guards`已自然exit 0；实际Bash／dotenv环境矩阵193场景、原可信回滚及下载故障控制通过。Windows链接权限和进程组终止的原平台限制仍由Linux CI／原生验证覆盖。
+- 曾误调用不存在的`test:system-security-fix-guards`，pnpm虽返回0但没有执行脚本，不计作证据；正确的`security-repair-guards`已通过。
+- 原始工具结果在 `logs/security-fix-20261203/`；新版本的同提交CI、双架构预览和实际签名包须继续核验，不能用63e42d17旧预览代替新helper的包。
+
+## 原B1最新停止状态
+
+已逐份核原36次历史started回执及R34的新回执，当前真实累计37次，原工作盘35次（包含最初一次及34次standalone）。R35尚未由Codex派生或启动。
+
+| 项目 | 实际值 |
+|---|---|
+| 最新作用域 | `3c73c094669a439bacf94d0de58481c8`，R34 |
+| bootId | `43811333-4d36-4113-b0ef-2732328845e7` |
+| 已退出QEMU | PID5152，creation `134407528691358497` |
+| 停止 | normalGuestShutdownConfirmed=true，qemuExitCode=0，forced=false，端口已释放 |
+| 最新盘 | 8894152704 B；SHA256 `76eca90ec3e950efa90675f727ebe90421b2a3d67babd9358ecda832045ce73b` |
+| 原NTFS FileID | `f02b020000000f000000000000000000`，保持 |
+| 恢复结果 | `failed / manual_recovery_required / OSS_BACKEND_SERVICE_FAILED` |
+| journal／hold | `protected_start`；hold存在且绑定原restore |
+| 原应用及备份 | 同版 `v1.8.14-test.a241daf`、完整a241daf2196dcdd1ca2d2475c856c9701a54f61d、真实3116保持 |
+
+盘和收口材料仅在仓库外：
+
+- `C:/Users/adminuser/.codex/private/payincus/security-b1-firstboot-6e15084184674be0bda1ce2fbd8eff23/disk.qcow2`
+- 上述目录的 `standalone-continuation-3c73c094669a439bacf94d0de58481c8/`
+- `C:/Users/adminuser/.codex/private/payincus/security-b1-recovery-host-3c73c094669a439bacf94d0de58481c8/`
+
+`logs/security-b1-recovery-20261203-r34/reviewed/ENTRY.json`已消费；它的current-stopped-disk.json仍绑定执行前R33盘，不能当当前R34盘直接运行。先沿R34正常停止和原37份记录建立新绑定，再审R35入口；新启动最多一次，不重计37次或原72h。
+
+## 启动失败与下一步
+
+R34已完成原preview、原数据恢复及hold／recovery-operator落盘。R32离线安全巡检占锁的问题已在R34的隔离前停止timer／service并核flock，再于安装工具后复核。不得重复把本轮启动失败归到已解决的旧占锁。
+
+Codex用journalctl在ARM私有RAM namespace解码原停止盘已捕获的system.journal，同boot1874条记录完整读取；原始输出仅留私有目录。服务06:52:53 UTC开始受保护启动，06:54:27 UTC收口时控制进程TERM退出。没有得到足够执行身份证据确定卡住的具体子程序；链接批处理是已验证的候选优化，尚未证明它已解决原B1启动。
+
+私有解码：`C:/Users/adminuser/.codex/private/payincus/security-fix-20261203/r34-current-boot-eof-r2.private.jsonl`；安全摘要 `logs/security-fix-20261203/r34-systemd-failure-summary.json`。Gemini本轮自己的停止盘解码也应保留并作为对照。
+
+接续要点：核最新停止盘和原失败；核新helper的实际可信候选；保持a241原应用／worker／seal、原管理和财务身份。先取得启动前控制进程的真实身份／耗时，再验证完整原恢复与金额／权限／身份。当前源码f92之后按实际systemd预算等待，原a241的service调用仍为90秒，两版本需分别说明；本批未修改任一等待预算。
+
+保持recoveryHeld及客户／资金保护，不以删除hold、改旧version／manifest、重seal、改客户数据或放宽身份使结果变绿。原72h为2026-11-27T09:05:07.355Z至2026-11-30T09:05:07.355Z，失败事实保持。生产／DNS／秘密轮换、209台SSH范围和两个OCIWorker保护目录的原边界保持。独立QEMU14180仍属其他用途。
