@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { automaticHostKernelPatchAllowed, HOST_KERNEL_MAINTENANCE_RECIPE, hostKernelReleaseVersion,
+import { automaticHostKernelPatchAllowed, NATIVE_VALIDATED_HOST_KERNEL_PAIRS, HOST_KERNEL_MAINTENANCE_RECIPE, hostKernelReleaseVersion,
   hostKernelVersionRelease, nextHostKernelAction, readHostKernelInspection, readHostKernelIntent,
   readHostKernelReceipt, sameHostKernelPatchSeries, type HostKernelInspection } from '../src/lib/host-kernel-maintenance-plan.js'
 import { HOST_MAINTENANCE_REVISION } from '../src/lib/host-maintenance-plan.js'
@@ -37,6 +37,28 @@ const current = { ...plan, status: 'up-to-date', candidateVersion: null, candida
 assert.equal(readHostKernelInspection(current).status, 'up-to-date')
 assert.throws(() => readHostKernelInspection({ ...current, runningRelease: '6.12.99-0-virt' }))
 for (const architecture of ['x86_64', 'aarch64'] as const) assert.equal(automaticHostKernelPatchAllowed(plan, architecture), false)
+const nativePlan: HostKernelInspection = readHostKernelInspection({ ...plan, branch: '3.24',
+  runningRelease: '6.18.58-0-virt', installedVersion: '6.18.58-r0', candidateVersion: '6.18.66-r0',
+  candidateRelease: '6.18.66-0-virt' })
+assert.ok(Object.isFrozen(NATIVE_VALIDATED_HOST_KERNEL_PAIRS))
+assert.equal(NATIVE_VALIDATED_HOST_KERNEL_PAIRS.length, 2)
+for (const architecture of ['x86_64', 'aarch64'] as const) {
+  for (const branch of ['3.22', '3.23', '3.24']) {
+    for (const flavor of ['linux-virt', 'linux-lts'] as const) {
+      for (const bootloader of ['grub', 'extlinux'] as const) {
+        const variant = readHostKernelInspection({ ...nativePlan, branch, flavor, bootloader,
+          runningRelease: hostKernelVersionRelease(nativePlan.installedVersion!, flavor),
+          candidateRelease: hostKernelVersionRelease(nativePlan.candidateVersion!, flavor) })
+        assert.equal(automaticHostKernelPatchAllowed(variant, architecture),
+          branch === '3.24' && flavor === 'linux-virt' && bootloader === 'grub',
+          'native acceptance cannot expand to another branch, flavor or bootloader')
+      }
+    }
+  }
+  for (const status of ['blocked', 'up-to-date'] as const)
+    assert.equal(automaticHostKernelPatchAllowed({ ...nativePlan, status }, architecture), false)
+}
+assert.equal(automaticHostKernelPatchAllowed(nativePlan, 'armv7' as any), false)
 for (const delta of [{ customers: [{}] }, { expectedPlanHash: null }, { command: 'reboot' }, { identityHash: [digest] },
   { history: [{ phase: 'unknown', at: new Date(now).toISOString() }] }, { error: 'raw database output' }])
   assert.throws(() => readHostKernelIntent({ ...intent, ...delta }))

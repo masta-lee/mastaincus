@@ -152,9 +152,12 @@ export function readHostKernelIntent(value: unknown): HostKernelIntent {
   return { ...intent, recipe: HOST_KERNEL_MAINTENANCE_RECIPE, customers: [], expectedPlanHash: row.expectedPlanHash }
 }
 
-/** Empty until the exact branch/flavor/bootloader and both native architectures
- * have passed real VM boot, rollback and a subsequent patch transaction. */
-export const NATIVE_VALIDATED_HOST_KERNEL_PAIRS: ReadonlyArray<string> = Object.freeze([])
+/** Exact tuples validated by real VM boot, both rollbacks and a subsequent patch.
+ * Evidence: docs/automatic-maintenance-release-validation-2026-12-04.md. */
+export const NATIVE_VALIDATED_HOST_KERNEL_PAIRS: ReadonlyArray<string> = Object.freeze([
+  'alpine-kernel-patch-v1:3.24:linux-virt:grub:x86_64',
+  'alpine-kernel-patch-v1:3.24:linux-virt:grub:aarch64',
+])
 export function automaticHostKernelPatchAllowed(plan: HostKernelInspection, architecture: HostKernelArchitecture): boolean {
   return plan.status === 'available' && NATIVE_VALIDATED_HOST_KERNEL_PAIRS.includes(
     [HOST_KERNEL_MAINTENANCE_RECIPE, plan.branch, plan.flavor, plan.bootloader, architecture].join(':'))
