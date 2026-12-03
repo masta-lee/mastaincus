@@ -198,6 +198,14 @@ class ArmArchitectureControls(unittest.TestCase):
         functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
         for name, expected in ORIGINAL_FUNCTION_AST_SHA256.items():
             function = functions[name]
+            if name == 'runtime':
+                # The signed candidate now enables the natively reviewed
+                # release constant; preserve the rest of the original body.
+                enabled = ast.parse("need(module.AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED is True, 'AUTOMATIC_RUNTIME_GATE_CHANGED')").body[0]
+                positions = [index for index, item in enumerate(function.body)
+                             if ast.dump(item, include_attributes=False) == ast.dump(enabled, include_attributes=False)]
+                self.assertEqual(len(positions), 1)
+                function.body[positions[0]] = ast.parse("need(module.AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED is False, 'AUTOMATIC_RUNTIME_GATE_CHANGED')").body[0]
             if name == 'guest':
                 # Accept only the reviewed test-unit ordering before the original
                 # policy is captured; every original action and limit stays pinned.

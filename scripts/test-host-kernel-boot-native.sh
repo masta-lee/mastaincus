@@ -6,7 +6,7 @@ if [[ "${PAYINCUS_HOST_KERNEL_NATIVE:-}" != "1" || "${PAYINCUS_HOST_KERNEL_DISPO
   exit 1
 fi
 phase="${1:-}"
-case "$phase" in prepare|status|reboot|verify|rollback|qualify-sha) ;; *) printf '%s\n' 'HARDENING_KERNEL_NATIVE_PHASE_UNKNOWN' >&2; exit 1 ;; esac
+case "$phase" in prepare|status|reboot|verify|rollback|qualify-sha|summary) ;; *) printf '%s\n' 'HARDENING_KERNEL_NATIVE_PHASE_UNKNOWN' >&2; exit 1 ;; esac
 script_root="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 kernel_module="${script_root}/../server/templates/host-kernel-maintenance.py"
 if [[ ! -f "$kernel_module" ]]; then kernel_module="${script_root}/host-kernel-maintenance.py"; fi
@@ -543,6 +543,31 @@ def execute_owned_rollback(wire):
                 'maximumCalls': 6, 'wireSeconds': 59}, separators=(',', ':')), file=sys.stderr, flush=True)
 
 
+def native_acceptance_summary(state, prior, identity, current_boot, running_release, architecture):
+    if not isinstance(state, dict) or state['receipt']['phase'] != 'activated' or state['identity'] != identity or len(prior) != 2:
+        module.fail('HARDENING_KERNEL_NATIVE_BOOT_UNCONFIRMED')
+    plan = state['receipt']['plan']
+    fixed = ('branch', 'flavor', 'bootloader', 'runningRelease', 'candidateVersion', 'candidateRelease')
+    for item in [*prior, state]:
+        if item['identity'] != identity or item['wire']['recipe'] != module.RECIPE or \
+                item['wire']['architecture'] != architecture or item['beforeKernel'] != plan['runningRelease'] or \
+                any(item['receipt']['plan'].get(k) != plan.get(k) for k in fixed):
+            module.fail('HARDENING_KERNEL_NATIVE_ROLLBACK_UNCONFIRMED')
+    if any(item['receipt']['phase'] != 'rolled-back' for item in prior) or \
+            len({item['wire']['requestId'] for item in [*prior, state]}) != 3 or \
+            sorted(item['receipt']['bootId'] != item['wire']['bootId'] for item in prior) != [False, True]:
+        module.fail('HARDENING_KERNEL_NATIVE_ROLLBACK_UNCONFIRMED')
+    after_rollback, = [item for item in prior if item['receipt']['bootId'] != item['wire']['bootId']]
+    if state['wire']['bootId'] != after_rollback['receipt']['bootId'] or \
+            current_boot in {item['wire']['bootId'] for item in [*prior, state]} or \
+            state['receipt']['bootId'] != current_boot or running_release != plan['candidateRelease']:
+        module.fail('HARDENING_KERNEL_NATIVE_BOOT_UNCONFIRMED')
+    return {'schema': 'e04-native-qualified-boot-rollback-subsequent-patch-v1', 'recipe': module.RECIPE,
+        'architecture': architecture, 'branch': plan['branch'], 'flavor': plan['flavor'], 'bootloader': plan['bootloader'],
+        'bootId': current_boot, 'runningRelease': running_release, 'candidateVersion': plan['candidateVersion'],
+        'rollbackBeforeReboot': True, 'rollbackAfterReboot': True, 'subsequentPatchTransaction': True,
+        'originalIdentityPreserved': True, 'priorRolledBackRequests': len(prior)}
+
 evidence.mkdir(mode=0o700, exist_ok=True)
 module.protected(evidence, directory=True, private=True)
 lock = evidence / 'test.lock'
@@ -554,7 +579,21 @@ try:
     state = module.strict_json(module.read(state_path, private=True, limit=32768)) if module.journal_present(state_path) else None
     if state is not None and (not isinstance(state, dict) or set(state) != {'version', 'wire', 'receipt', 'beforeKernel', 'identity'} or type(state['version']) is not int or state['version'] != 1):
         module.fail('HARDENING_KERNEL_NATIVE_EVIDENCE_UNKNOWN')
-    if phase == 'prepare':
+    if phase == 'summary':
+        if state is None:
+            module.fail('HARDENING_KERNEL_NATIVE_BOOT_UNCONFIRMED')
+        archives = sorted(evidence.glob('transaction-*.json'))
+        if len(archives) != 2:
+            module.fail('HARDENING_KERNEL_NATIVE_ROLLBACK_UNCONFIRMED')
+        prior = []
+        for path in archives:
+            if not re.fullmatch(r'transaction-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}[.]json', path.name):
+                module.fail('HARDENING_KERNEL_NATIVE_EVIDENCE_UNKNOWN')
+            item = module.strict_json(module.read(path, private=True, limit=32768))
+            prior.append(item)
+        print(json.dumps(native_acceptance_summary(state, prior, module.runtime_identity(), module.boot(),
+            os.uname().release, os.uname().machine), separators=(',', ':')))
+    elif phase == 'prepare':
         if state is not None:
             probe = module.execute({**state['wire'], 'action': 'status', 'expiresAt': int(time.time() * 1000) + 59000})
             if probe['phase'] in {'activated', 'rolled-back'}:
@@ -632,11 +671,12 @@ try:
                 module.fail('HARDENING_KERNEL_NATIVE_BOOT_UNCONFIRMED')
         if phase == 'rollback' and reply['phase'] != 'rolled-back':
             module.fail('HARDENING_KERNEL_NATIVE_ROLLBACK_UNCONFIRMED')
-    print(json.dumps({'phase': state['receipt']['phase'], 'architecture': os.uname().machine,
-                      'bootChanged': module.boot() != state['wire']['bootId'],
-                      'runningRelease': os.uname().release,
-                      'candidateVersion': state['receipt']['plan']['candidateVersion'],
-                      'nativeVm': True}, separators=(',', ':')))
+    if phase != 'summary':
+        print(json.dumps({'phase': state['receipt']['phase'], 'architecture': os.uname().machine,
+                          'bootChanged': module.boot() != state['wire']['bootId'],
+                          'runningRelease': os.uname().release,
+                          'candidateVersion': state['receipt']['plan']['candidateVersion'],
+                          'nativeVm': True}, separators=(',', ':')))
 finally:
     emit_apk_proof_trace()
     os.close(fd)

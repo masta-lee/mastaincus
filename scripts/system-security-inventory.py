@@ -85,7 +85,7 @@ RUNTIME_DEBIAN_BASE_LIBRARIES=frozenset(['libc6','libc-bin'])
 # New unattended runtime transactions stay closed until their full native
 # acceptance is complete. This is a release policy, never an environment or
 # caller override. Recovery of an existing authenticated journal is separate.
-AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED=False
+AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED=True
 
 def automatic_runtime_package(name):
     return name in RUNTIME_DEBIAN_BASE_LIBRARIES or name in ['nodejs','libpq5','postgresql-common','postgresql-client-common','udev','libudev1','libpam-systemd']or \

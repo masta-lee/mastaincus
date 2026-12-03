@@ -70,6 +70,38 @@ def mock_apkindex_record(flavor='linux-virt', version='6.12.118-r0', architectur
                      Path(__file__).with_name('test-host-kernel-boot-native.sh').is_file(),
                      'native test-entry diagnostics are checked from their repository sources')
 class KernelNativeDiagnosticTests(unittest.TestCase):
+    def test_subsequent_native_receipt_requires_both_rollbacks_and_same_original_identity(self):
+        import copy
+        source = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
+        body = source.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+        node, = [item for item in ast.parse(body).body if isinstance(item, ast.FunctionDef) and item.name == 'native_acceptance_summary']
+        namespace = {'module': module}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), '<native-acceptance-control>', 'exec'), namespace)
+        identity = {'original': 'fixed'}
+        plan = {'branch': '3.24', 'flavor': 'linux-virt', 'bootloader': 'grub', 'runningRelease': '6.18.58-0-virt',
+                'candidateVersion': '6.18.66-r0', 'candidateRelease': '6.18.66-0-virt', 'installedVersion': '6.18.66-r0', 'planHash': 'a' * 64}
+        def row(request, before, after, phase):
+            return {'wire': {'requestId': request, 'bootId': before, 'recipe': module.RECIPE, 'architecture': 'x86_64'},
+                    'receipt': {'bootId': after, 'phase': phase, 'plan': copy.deepcopy(plan)},
+                    'identity': dict(identity), 'beforeKernel': plan['runningRelease']}
+        prior = [row('first', 'base', 'base', 'rolled-back'), row('second', 'base', 'fallback', 'rolled-back')]
+        prior[0]['receipt']['plan'].update(installedVersion='6.18.58-r0', planHash='b' * 64)
+        state = row('third', 'fallback', 'subsequent', 'activated')
+        summary = namespace['native_acceptance_summary'](state, prior, identity, 'subsequent', plan['candidateRelease'], 'x86_64')
+        self.assertTrue(summary['subsequentPatchTransaction']); self.assertTrue(summary['originalIdentityPreserved'])
+        for variant in ('missing', 'duplicate', 'identity', 'branch', 'candidate', 'not-after-rollback', 'not-rebooted', 'architecture'):
+            a, b = copy.deepcopy(state), copy.deepcopy(prior)
+            if variant == 'missing': b.pop()
+            elif variant == 'duplicate': a['wire']['requestId'] = b[0]['wire']['requestId']
+            elif variant == 'identity': b[1]['identity'] = {'changed': 'fixed'}
+            elif variant == 'branch': b[0]['receipt']['plan']['branch'] = '3.22'
+            elif variant == 'candidate': b[0]['receipt']['plan']['candidateRelease'] = '6.19.1-0-virt'
+            elif variant == 'not-after-rollback': a['wire']['bootId'] = 'other'
+            elif variant == 'not-rebooted': a['wire']['bootId'] = 'subsequent'
+            elif variant == 'architecture': b[0]['wire']['architecture'] = 'aarch64'
+            with self.subTest(variant=variant), self.assertRaises(ValueError):
+                namespace['native_acceptance_summary'](a, b, identity, 'subsequent', plan['candidateRelease'], 'x86_64')
+
     @classmethod
     def setUpClass(cls):
         path = Path(__file__).with_name('host-kernel-lab.py')
@@ -240,7 +272,8 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
         self.assertIsNone(self.lab.native_sha_qualification_summary(original, True))
 
     def test_software_sha_phase_choice_never_changes_amd_kvm_or_the_default_arm_command(self):
-        phases = ['setup', 'base', 'pre-rollback', 'prepare-activation', 'activated', 'post-rollback']
+        phases = ['setup', 'base', 'pre-rollback', 'prepare-activation', 'activated', 'post-rollback',
+                  'subsequent-prepare-activation', 'subsequent-activated', 'qualification-summary']
         for architecture, accelerator in [('x86_64', 'kvm'), ('aarch64', 'kvm'), ('aarch64', 'tcg')]:
             with self.subTest(architecture=architecture, accelerator=accelerator):
                 self.assertEqual(self.lab.native_sha_probe_allowed(architecture, accelerator), architecture == 'aarch64' and accelerator == 'tcg')
@@ -2218,7 +2251,7 @@ class KernelStreamAndClockTests(unittest.TestCase):
             with self.subTest(length=len(data)): self.assertEqual(self.clock_status(data),1)
 
     def test_candidate_verification_follows_original_bounded_clock_wait(self):
-        source,_,_=self.clock_source(); active=re.search(r'(?ms)^    activated\)\n(.*?)^        ;;',source)[1]
+        source,_,_=self.clock_source(); active=re.search(r'(?ms)^    activated(?:\|subsequent-activated)?\)\n(.*?)^        ;;',source)[1]
         self.assertIn('host_ready; phase verify',active); self.assertNotIn('phase verify; host_ready',active)
         self.assertLess(active.index('$(uname -r) == "$candidate"'),active.index('host_ready; phase verify'))
         ready=re.search(r'(?ms)^host_ready\(\) \{\n(.*?)^\}',source)[1]

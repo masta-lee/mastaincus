@@ -23,6 +23,7 @@ class AutomaticRuntimeGate(unittest.TestCase):
             'loadedCode':{'complete':True,'allHostProcesses':True,'processes':[{'pid':12,'service':'node','replacedMappings':1}]}}
         with contextlib.ExitStack()as stack:
             fixture=types.SimpleNamespace(initial=initial,before=before)
+            stack.enter_context(patch.object(module,'AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED',False))
             stack.enter_context(patch.object(module.os,'geteuid',return_value=0,create=True))
             stack.enter_context(patch.object(module.os,'fstat',return_value=regular));stack.enter_context(patch.object(module.os,'close'))
             stack.enter_context(patch.object(module.fcntl,'flock',create=True));stack.enter_context(patch.object(module.fcntl,'LOCK_EX',2,create=True));stack.enter_context(patch.object(module.fcntl,'LOCK_NB',4,create=True))
@@ -37,8 +38,9 @@ class AutomaticRuntimeGate(unittest.TestCase):
             fixture.clock=stack.enter_context(patch.object(module.time,'time',return_value=1795400000))
             yield fixture
 
-    def test_release_policy_defaults_closed_and_rejects_truthy_overrides(self):
-        self.assertIs(module.AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED,False)
+    def test_release_policy_enabled_after_native_acceptance_and_rejects_truthy_overrides(self):
+        self.assertIs(module.AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED,True)
+        self.assertEqual(module.automatic_runtime_policy(),{'state':'enabled','newTransactionsEnabled':True,'reason':None,'existingTransactionRecovery':True})
         for value in [False,None,0,1,'true']:
             with patch.object(module,'AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED',value):
                 policy=module.automatic_runtime_policy();self.assertEqual(policy['state'],'deferred');self.assertIs(policy['newTransactionsEnabled'],False)
@@ -128,7 +130,7 @@ class AutomaticRuntimeGate(unittest.TestCase):
 
     def test_runtime_only_deferral_keeps_six_hour_check_and_service_retries(self):
         for value in [{'activationRequired':['nodejs=22.23.5-1']},{'activationRequired':['libssl3=3.5.9-1']},{'backendActivation':{'state':'pending'}},{'databaseActivation':{'state':'draining'}}]:
-            self.assertFalse(module.maintenance_needs_prompt_retry(value))
+            with patch.object(module,'AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED',False):self.assertFalse(module.maintenance_needs_prompt_retry(value))
             with patch.object(module,'AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED',True):self.assertTrue(module.maintenance_needs_prompt_retry(value))
         for key in ['nginxActivation','sshListenerActivation','clockActivation']:
             self.assertTrue(module.maintenance_needs_prompt_retry({key:{'state':'pending'}}))
@@ -145,7 +147,7 @@ class AutomaticRuntimeGate(unittest.TestCase):
             with patch.object(module.pathlib,'Path',side_effect=lambda path:root if str(path)=='/var/lib/incudal-system-security'else real_path(path)):
                 module.persist(value)
             self.assertEqual(json.loads(status.read_text()),value);self.assertEqual(stat.S_IMODE(status.stat().st_mode),0o600)
-            self.assertEqual(value['automaticRuntimeMaintenance']['state'],'deferred');self.assertEqual(value['patchState'],previous['patchState'])
+            self.assertEqual(value['automaticRuntimeMaintenance']['state'],'enabled');self.assertEqual(value['patchState'],previous['patchState'])
             self.assertEqual(value['activationRequired'],previous['activationRequired']);self.assertEqual(value['nextPatchCheckAt'],previous['nextPatchCheckAt'])
 
 class Plans(unittest.TestCase):

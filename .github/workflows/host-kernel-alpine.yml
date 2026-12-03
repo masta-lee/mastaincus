@@ -46,10 +46,17 @@ jobs:
             [[ "$TEST_ARCH" == aarch64 && "$(uname -m)" == aarch64 ]]
             echo 'No nested KVM on ARM64 runner; testing a full ARM64 TCG guest.'
           fi
-      - name: Run original and candidate boots and both rollbacks
+      - name: Run original and candidate boots, both rollbacks and subsequent patch
         env:
           TEST_ARCH: ${{ matrix.arch }}
         run: python3 -I -B scripts/host-kernel-lab.py "$TEST_ARCH"
+      - name: Save the exact native acceptance tuple
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: host-kernel-native-qualified-${{ matrix.arch }}
+          path: ${{ runner.temp }}/incudal-host-kernel-lab/native-qualified.json
+          if-no-files-found: error
+          retention-days: 14
 
   backup-isolation:
     if: github.repository == 'masta-lee/mastaincus' && github.ref == 'refs/heads/main' && (inputs.validation == 'backup-isolation' || inputs.validation == 'all')

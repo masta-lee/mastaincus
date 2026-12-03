@@ -147,12 +147,12 @@ case "$1" in
         host_ready; phase prepare; phase rollback
         cmp "$root/original-kernel" "$kernel";cmp "$root/original-initrd" "$initrd"
         [[ $(cat /proc/sys/kernel/random/boot_id) == "$(cat "$root/baseline-boot")" ]] ;;
-    prepare-activation)
+    prepare-activation|subsequent-prepare-activation)
         phase prepare
         installed_kernel 6.18.66-r0; [[ $(uname -r) == "$original" ]]
         cmp -s "$root/original-kernel" "$kernel" && exit 1
         touch "$root/reboot-request";sync; phase reboot ;;
-    activated)
+    activated|subsequent-activated)
         [[ $(uname -r) == "$candidate" && -f "$root/reboot-request" ]]
         [[ $(cat /proc/sys/kernel/random/boot_id) != "$(cat "$root/baseline-boot")" ]]
         host_ready; phase verify
@@ -170,6 +170,10 @@ case "$1" in
         [[ $(cat /proc/sys/kernel/random/boot_id) != "$(cat "$root/candidate-boot")" ]]
         host_ready; phase rollback; host_ready;cmp "$root/original-kernel" "$kernel";cmp "$root/original-initrd" "$initrd"
         installed_kernel 6.18.66-r0
+        ;;
+    qualification-summary)
+        [[ $(uname -r) == "$candidate" ]]
+        host_ready; phase summary
         ;;
     *) exit 2 ;;
 esac

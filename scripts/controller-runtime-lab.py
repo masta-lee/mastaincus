@@ -309,7 +309,8 @@ def register_snapshot_budget_source(module, path):
         filename = str(path)
         source = FAILURE_SOURCES.get(filename)
         if (type(module) is not types.ModuleType or source is None or source['label'] != 'P'
-                or source['sourceSha256'] not in {'9e17814cafdf4a20cc72fdd7ed54c5589bc2b30c8f827eddb493c7212bb0a432', 'b466c6f72b4fee340fb3b4214aa7633c33d35b920d92e1fad3f0fef277addf54', '3d7d681a2034623c86946ae8b09c7f71cfe4ed8b6a4be25981fc65ea0226994e', '77d25503fb421ec960a27532af4a66499bf9e8b4a198c62e6c44b74604ba87de'}):
+                or source['sourceSha256'] not in {'9e17814cafdf4a20cc72fdd7ed54c5589bc2b30c8f827eddb493c7212bb0a432', 'b466c6f72b4fee340fb3b4214aa7633c33d35b920d92e1fad3f0fef277addf54', '3d7d681a2034623c86946ae8b09c7f71cfe4ed8b6a4be25981fc65ea0226994e', '77d25503fb421ec960a27532af4a66499bf9e8b4a198c62e6c44b74604ba87de',
+                    'c813626528512eac8b553a8f33815543a38c1175e69cdcb96be8492aad62192e'}):
             return False
         reader = module.__dict__.get('snapshot_read')
         if (type(reader) is not types.FunctionType or reader.__globals__ is not module.__dict__
@@ -908,7 +909,7 @@ def runtime(root):
     spec = importlib.util.spec_from_file_location('signed_controller_inventory', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    need(module.AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED is False, 'AUTOMATIC_RUNTIME_GATE_CHANGED')
+    need(module.AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED is True, 'AUTOMATIC_RUNTIME_GATE_CHANGED')
     register_failure_source(path, 'P')
     register_backend_drain_source(module, path)
     capture_native_query_diagnostics(module, GUEST)

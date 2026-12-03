@@ -72,7 +72,8 @@ def native_sha_probe_allowed(architecture, accelerator):
 
 def native_phase_command(architecture, accelerator, software_sha, phase):
     native_qemu_cpu(architecture, accelerator)
-    require(type(software_sha) is bool and phase in {'setup', 'base', 'pre-rollback', 'prepare-activation', 'activated', 'post-rollback'},
+    require(type(software_sha) is bool and phase in {'setup', 'base', 'pre-rollback', 'prepare-activation', 'activated', 'post-rollback',
+            'subsequent-prepare-activation', 'subsequent-activated', 'qualification-summary'},
             'Invalid native phase fixture')
     command = 'bash /root/incudal-kernel-lab/host-kernel-lab-guest.sh ' + phase
     if software_sha:
@@ -469,8 +470,11 @@ class Lab:
                 '-netdev', f'user,id=n,hostfwd=tcp:127.0.0.1:{self.port}-:22', '-device', 'virtio-net-pci,netdev=n',
                 '-device', 'virtio-rng-pci', '-display', 'none', '-monitor', 'none', '-serial', 'stdio']
         if fallback:
-            args.extend(['-drive', f'if=none,id=return,format=raw,readonly=on,file={self.dir / "fallback.fat"}',
+            # Exit naturally on the next guest-requested reboot, so the
+            # subsequent transaction boots the root disk's staged kernel.
+            args.extend(['-no-reboot', '-drive', f'if=none,id=return,format=raw,readonly=on,file={self.dir / "fallback.fat"}',
                          '-device', 'scsi-hd,drive=return,bus=scsi0.0,bootindex=1'])
+        self.fallback_boot = fallback
         if self.arm:
             # virt's native MMIO devices avoid optional PCI option ROMs.
             devices = {'virtio-blk-pci': 'virtio-blk-device', 'virtio-scsi-pci': 'virtio-scsi-device',
@@ -603,6 +607,14 @@ class Lab:
         self.console.close()
         self.emulator_log.close()
 
+    def resume_root_after_fallback_reboot(self):
+        require(self.fallback_boot is True and self.proc is not None, 'Fallback reboot is not owned')
+        require(self.proc.wait(timeout=150) == 0, 'Fallback QEMU did not exit on the guest reboot')
+        self.proc = None
+        self.console.close()
+        self.emulator_log.close()
+        self.start()
+
     def fallback(self):
         expected = {}
         rows = self.ssh_output('cat /root/incudal-kernel-lab/fallback.sha256').decode().splitlines()
@@ -660,6 +672,25 @@ class Lab:
         final = self.ready(old=active)
         require(final not in (first, base), 'Repeated boot ID')
         self.phase('post-rollback')
+        self.phase('subsequent-prepare-activation', reboot=True)
+        self.resume_root_after_fallback_reboot()
+        repeated = self.ready(old=final)
+        require(repeated not in (first, base, active, final), 'Repeated subsequent boot ID')
+        self.phase('subsequent-activated')
+        self.phase('qualification-summary')
+        raw = self.ssh_output('cat /root/incudal-kernel-lab/phase-summary.out')
+        require(0 < len(raw) <= 8192, 'Native acceptance receipt unavailable')
+        receipt = json.loads(raw)
+        require(receipt['schema'] == 'e04-native-qualified-boot-rollback-subsequent-patch-v1' and
+                receipt['architecture'] == self.arch and receipt['bootId'] == repeated and
+                receipt['branch'] == '3.24' and receipt['flavor'] == 'linux-virt' and receipt['bootloader'] == 'grub' and
+                receipt['rollbackBeforeReboot'] is True and receipt['rollbackAfterReboot'] is True and
+                receipt['subsequentPatchTransaction'] is True and receipt['originalIdentityPreserved'] is True,
+                'Native acceptance receipt mismatch')
+        receipt.update(sourceCommit=os.environ['GITHUB_SHA'], nativeBoots=len({first, base, active, final, repeated}),
+                       qemuStarts=self.boots)
+        (self.dir / 'native-qualified.json').write_text(json.dumps(receipt, sort_keys=True, indent=2) + '\n')
+        print('E04_NATIVE_QUALIFIED ' + json.dumps(receipt, separators=(',', ':')), flush=True)
         self.poweroff()
 
     def close(self):
