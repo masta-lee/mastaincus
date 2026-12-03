@@ -415,7 +415,7 @@ jobs:
           # the upload allowlist. A private filename does not make tee private.
           private_log="$(mktemp "${RUNNER_TEMP}/f141-arm-rollback.XXXXXX")"
           set +e
-          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted UPGRADE_DRILL_INSTALLER_SOURCE=legacy UPGRADE_DRILL_STARTUP_DIAGNOSTICS=true INCUDAL_AGENT_RELEASE_TOKEN=${{ github.token }} INCUDAL_PREVIEW_AGENT_DIR="$PWD/preview-agent" \
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted UPGRADE_DRILL_INSTALLER_SOURCE=legacy UPGRADE_DRILL_STARTUP_DIAGNOSTICS=true UPGRADE_DRILL_STARTUP_RELOAD_CONTROL=true INCUDAL_AGENT_RELEASE_TOKEN=${{ github.token }} INCUDAL_PREVIEW_AGENT_DIR="$PWD/preview-agent" \
             bash scripts/smoke-legacy-online-upgrade.sh "$candidate" "$PWD/old-artifact/incudal-v1.8.14-linux-arm64.tar.gz" rollback > "$private_log" 2>&1
           original_status=$?
           set -e
@@ -425,7 +425,7 @@ jobs:
           import json,pathlib,sys
           root=pathlib.Path('diagnostic-results')
           snapshots=[]
-          allowed={'phase','mode','completed','normalizer','unit','readonly','sourceCommit','expectedNormalizerSha256'}
+          allowed={'phase','mode','completed','nativeCompleted','reloadControl','normalizer','unit','readonly','sourceCommit','expectedNormalizerSha256'}
           with pathlib.Path(sys.argv[1]).open(errors='replace') as raw:
               for line in raw:
                   try:value=json.loads(line)

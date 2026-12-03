@@ -188,9 +188,10 @@ def observe_startup():
             or os.environ.get('GITHUB_ACTIONS') != 'true'
             or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'):
         refused()
-    expected = observed_normalizer_pin('--observe')
-    helper, _ = record(TARGET, required=True)
-    verify_observed_normalizer(helper, expected)
+    mode = sys.argv[1]
+    if mode not in ('--observe', '--observe-installed'):
+        refused()
+    expected = observed_normalizer_pin(mode)
     stopped = False
 
     def stop(signum, frame):
@@ -213,6 +214,21 @@ def observe_startup():
             refused()
         print(line, flush=True)
 
+    # The genuine old installer predates this guard. Start the read-only child
+    # before its worker, accepting only absence until the candidate installs
+    # these exact signed bytes. The original 300-second window includes this
+    # wait; an existing invalid file is never treated as pending installation.
+    helper, _ = record(TARGET, required=mode == '--observe')
+    if helper.get('missing'):
+        emit({'phase': 'current-startup-observer-await-install', 'readonly': True,
+              'expectedNormalizerSha256': expected[0], 'expectedNormalizerBytes': expected[1],
+              'deadlineSeconds': 300})
+        while helper.get('missing'):
+            if stopped or time.monotonic() - start > 300:
+                refused()
+            time.sleep(0.1)
+            helper, _ = record(TARGET)
+    verify_observed_normalizer(helper, expected)
     emit({'phase': 'current-startup-observer-ready', 'normalizer': helper,
           'sourceCommit': SOURCE_COMMIT if expected == (EXPECTED, EXPECTED_BYTES) else None,
           'expectedNormalizerSha256': expected[0], 'readonly': True,
@@ -491,7 +507,7 @@ def run():
 
 if __name__ == '__main__':
     try:
-        if sys.argv[1:2] == ['--observe']:
+        if sys.argv[1:2] in (['--observe'], ['--observe-installed']):
             status = observe_startup()
         elif sys.argv[1:2] == ['--snapshot']:
             status = report_startup_snapshot()

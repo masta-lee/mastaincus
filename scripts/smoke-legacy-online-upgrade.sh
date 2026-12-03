@@ -31,7 +31,11 @@ startup_observer_bytes=''
 start_startup_observer() {
   [[ ${UPGRADE_DRILL_STARTUP_OBSERVE:-true} == true ]] || return 0
   [[ -z "$startup_observer_pid" ]]
-  [[ $1 == startup-preflight-observation.jsonl || $1 == startup-observation.jsonl ]]
+  [[ $1 == startup-preflight-observation.jsonl || $1 == startup-observation.jsonl ||
+     $1 == startup-legacy-upgrade-observation.jsonl || $1 == startup-legacy-retry-observation.jsonl ||
+     $1 == startup-post-upgrade-observation.jsonl ]]
+  local startup_observer_mode=${2:---observe}
+  [[ $startup_observer_mode == --observe || $startup_observer_mode == --observe-installed ]]
   startup_observer_output="$work/$1"
   [[ ! -e "$startup_observer_output" && ! -L "$startup_observer_output" ]]
   if [[ -z "$startup_observer_sha" ]]; then
@@ -49,15 +53,22 @@ print(hashlib.sha256(body).hexdigest(),len(body))')
   fi
   (
     umask 077
-    exec /usr/bin/python3 -I -B "$repo/scripts/test-repository-current-rollback-native-trace.py" --observe \
+    exec /usr/bin/python3 -I -B "$repo/scripts/test-repository-current-rollback-native-trace.py" "$startup_observer_mode" \
       --expected-sha256 "$startup_observer_sha" --expected-bytes "$startup_observer_bytes" > "$startup_observer_output"
   ) &
   startup_observer_pid=$!
   for ((observer_ready_attempt=0; observer_ready_attempt<80; observer_ready_attempt++)); do
     grep -Fq '"phase": "current-startup-observer-snapshot"' "$startup_observer_output" && break
+    if [[ $startup_observer_mode == --observe-installed ]] &&
+      grep -Fq '"phase": "current-startup-observer-await-install"' "$startup_observer_output"; then break; fi
     kill -0 "$startup_observer_pid" 2>/dev/null || break
     sleep 0.1
   done
+  if [[ $startup_observer_mode == --observe-installed ]] &&
+    grep -Fq '"phase": "current-startup-observer-await-install"' "$startup_observer_output"; then
+    kill -0 "$startup_observer_pid"
+    return 0
+  fi
   grep -Fq '"phase": "current-startup-observer-ready"' "$startup_observer_output"
   grep -Fq '"phase": "current-startup-observer-snapshot"' "$startup_observer_output"
 }
@@ -69,6 +80,7 @@ stop_startup_observer() {
     startup_observer_pid=''
     cat "$startup_observer_output"
     printf '{"phase":"current-startup-observer-exit","exitCode":%d}\n' "$observer_status"
+    [[ $observer_status -eq 0 ]]
   fi
 }
 trap stop_startup_observer EXIT
@@ -277,20 +289,27 @@ fi
   # Refresh deliberately changed only the disposable test origin configuration.
   # Keep the same hardened filesystem and sealed source checks as real OTA.
   /usr/local/libexec/incudal/incudal-online-task seal
+  start_startup_observer startup-legacy-upgrade-observation.jsonl --observe-installed
   if NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/incudal-upgrade.crt \
     node "$repo/scripts/smoke-legacy-online-upgrade.mjs" worker "$candidate" > "$work/worker.log" 2>&1; then
+    stop_startup_observer
     [[ $scenario != rollback ]]
   else
+    stop_startup_observer
     [[ $scenario == rollback && -f "$work/failure-injected" ]]
     node "$repo/scripts/smoke-legacy-online-upgrade.mjs" rolled-back "$candidate"
     UPGRADE_DRILL_RETRY=true node "$repo/scripts/smoke-legacy-online-upgrade.mjs" before "$candidate"
+    start_startup_observer startup-legacy-retry-observation.jsonl
     NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/incudal-upgrade.crt \
       node "$repo/scripts/smoke-legacy-online-upgrade.mjs" worker "$candidate" > "$work/retry-worker.log" 2>&1
+    stop_startup_observer
   fi
   /usr/local/libexec/incudal/incudal-online-task seal
 )
 stage=post-upgrade-verification
+start_startup_observer startup-post-upgrade-observation.jsonl
 systemctl restart incudal-backend
+stop_startup_observer
 systemctl is-active --quiet incudal-backend
 node "$repo/scripts/smoke-legacy-online-upgrade.mjs" after "$candidate"
 if tar -xOf "$candidate" ./version.json | python3 -c 'import json,sys,re; sys.exit(0 if re.fullmatch(r"v1\.8\.14-test\.[a-f0-9]{7}",json.load(sys.stdin)["version"]) else 1)'; then

@@ -80,17 +80,28 @@ async function verifyRootLauncherGitGate() {
     assert.equal(candidateInstaller.split(end).length,2)
     const candidateStartup=Buffer.from(candidateInstaller.split(marker)[1].split(end)[0]+'\n')
     assert.ok((await readFile(startup)).equals(candidateStartup),'the active startup guard must match its independently signed candidate installer in complete bytes')
-    const snapshot=JSON.parse(execFileSync('/usr/bin/python3',['-I','-B',
+    const readStartupSnapshot=()=>JSON.parse(execFileSync('/usr/bin/python3',['-I','-B',
       fileURLToPath(new URL('./test-repository-current-rollback-native-trace.py',import.meta.url)),'--snapshot',
       '--expected-sha256',hash(candidateStartup),'--expected-bytes',String(candidateStartup.length)],
       {encoding:'utf8',maxBuffer:1024*1024,timeout:60000}))
+    const reloadControl=mode==='rolled-back'&&process.env.UPGRADE_DRILL_STARTUP_RELOAD_CONTROL==='true'
+    if(reloadControl) {
+      assert.ok(hasCompletedRepositoryStartup(readStartupSnapshot()),'reload control requires a genuine completed native startup before reloading')
+      execFileSync('/usr/bin/systemctl',['daemon-reload'],{timeout:30000})
+    }
+    const snapshot=readStartupSnapshot()
     let completed=hasCompletedRepositoryStartup(snapshot)
-    if(!completed&&['root-rollback-prepare','root-rollback-wait','root-duplicate-after'].includes(mode)) {
+    const nativeCompleted=completed
+    if(reloadControl)assert.equal(nativeCompleted,false,'the unchanged native unit reload must reproduce the strict execution-tuple rejection')
+    const legacyRetryBefore=mode==='before'&&process.env.UPGRADE_DRILL_RETRY==='true'
+    if(!completed&&(legacyRetryBefore||['rolled-back','after','root-rollback-prepare','root-rollback-wait','root-duplicate-after'].includes(mode))) {
       const work=process.env.UPGRADE_DRILL_WORK
       assert.match(work||'',/^\/root\/incudal-upgrade-drill-[A-Za-z0-9]{6}$/)
       const directoryInfo=await lstat(work)
       assert.ok(directoryInfo.isDirectory()&&!directoryInfo.isSymbolicLink()&&directoryInfo.uid===0&&directoryInfo.gid===0&&(directoryInfo.mode&0o777)===0o700)
-      const observation=mode==='root-rollback-prepare'?'startup-preflight-observation.jsonl':'startup-observation.jsonl'
+      let observation=mode==='root-rollback-prepare'?'startup-preflight-observation.jsonl':'startup-observation.jsonl'
+      if(mode==='rolled-back'||legacyRetryBefore)observation='startup-legacy-upgrade-observation.jsonl'
+      if(mode==='after')observation='startup-post-upgrade-observation.jsonl'
       const proof=await open(work+'/'+observation,fileFlags.O_RDONLY|fileFlags.O_NOFOLLOW|fileFlags.O_NONBLOCK)
       try {
         const before=await proof.stat()
@@ -100,13 +111,20 @@ async function verifyRootLauncherGitGate() {
         for(const key of ['dev','ino','size','mtimeMs','ctimeMs','mode','uid','gid','nlink'])assert.equal(after[key],before[key])
         assert.equal(named.dev,before.dev);assert.equal(named.ino,before.ino)
         const reports=bytes.toString('utf8').trimEnd().split('\n').map(line=>JSON.parse(line))
+        if(reports[0]?.phase==='current-startup-observer-await-install') {
+          assert.ok(mode==='rolled-back'||legacyRetryBefore)
+          const pending=reports.shift()
+          assert.equal(pending.readonly,true);assert.equal(pending.deadlineSeconds,300)
+          assert.equal(pending.expectedNormalizerSha256,hash(candidateStartup))
+          assert.equal(pending.expectedNormalizerBytes,candidateStartup.length)
+        }
         completed=hasRecordedRepositoryStartup(snapshot,reports)
       } finally { await proof.close() }
     }
     if(!completed || process.env.UPGRADE_DRILL_STARTUP_DIAGNOSTICS==='true') {
       // The native reader exposes only validated unit fields, hashed command
       // arguments and protected file metadata, never environment or file bodies.
-      console.error(JSON.stringify({...snapshot,phase:'repository-startup-execution-snapshot',mode,completed}))
+      console.error(JSON.stringify({...snapshot,phase:'repository-startup-execution-snapshot',mode,completed,nativeCompleted,reloadControl}))
     }
     assert.ok(completed,'actual root startup correction must complete through the loaded backend unit')
     for(const unit of ['incudal-online-update@1.service','incudal-online-rollback@1.service']) {
