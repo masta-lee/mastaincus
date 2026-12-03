@@ -250,6 +250,50 @@ def wait_original_backend_start(module, before, identity):
         module.command=original_command
 
 
+def wait_faulted_database_stop(module, database, original, deadline):
+    """Observe an owned kill through deactivation; validate only its stable result."""
+    properties = 'MainPID,ActiveState,Result,InvocationID,ExecMainPID,ExecMainStartTimestampMonotonic'
+    states = []
+    while True:
+        remaining = deadline - time.monotonic()
+        check(remaining > 0, 'PG_FAULT_UNCONFIRMED')
+        body = module.command(['systemctl', 'show', database['unit'], '--property=' + properties], min(20, remaining))
+        check(type(body) is str and len(body) <= 8192, 'PG_FAULT_NATIVE_STATE_INVALID')
+        pairs = [line.split('=', 1) for line in body.splitlines()]
+        check(all(len(row) == 2 for row in pairs) and len(pairs) == len(set(row[0] for row in pairs)) == 6,
+              'PG_FAULT_NATIVE_STATE_INVALID')
+        raw = dict(pairs)
+        check(set(raw) == set(properties.split(',')) and
+              all(re.fullmatch('[0-9]{1,19}', raw[key]) for key in
+                  ('MainPID', 'ExecMainPID', 'ExecMainStartTimestampMonotonic')), 'PG_FAULT_NATIVE_STATE_INVALID')
+        current = {'pid': int(raw['MainPID']), 'active': raw['ActiveState'], 'result': raw['Result'],
+                   'invocationId': raw['InvocationID'] or '0'*32, 'mainPID': int(raw['ExecMainPID']),
+                   'startedUsec': int(raw['ExecMainStartTimestampMonotonic'])}
+        check(all(0 <= current[key] < 2**63 for key in ('pid', 'mainPID', 'startedUsec')) and
+              re.fullmatch('[a-f0-9]{32}', current['invocationId']) and current['result'] in
+              ('success', 'exit-code', 'signal', 'core-dump', 'timeout', 'resources', 'protocol',
+               'start-limit-hit', 'watchdog', 'oom-kill'), 'PG_FAULT_NATIVE_STATE_INVALID')
+        terminal = current['active'] in ('failed', 'inactive') and current['pid'] == 0
+        check(current['active'] in ('active', 'deactivating', 'failed', 'inactive') and
+              current['pid'] in (0, original['pid']) and current['mainPID'] in (0, original['mainPID']) and
+              current['startedUsec'] in (0, original['startedUsec']) and
+              current['invocationId'] in ({original['invocationId'], '0'*32} if terminal else {original['invocationId']}),
+              'PG_FAULT_PROCESS_CHANGED')
+        if current['active'] == 'active':
+            check(current == original, 'PG_FAULT_PROCESS_CHANGED')
+        if current['active'] == 'deactivating':
+            check(current['mainPID'] == original['mainPID'] and current['startedUsec'] == original['startedUsec'],
+                  'PG_FAULT_PROCESS_CHANGED')
+        if not states or states[-1] != current['active']:
+            states.append(current['active'])
+        if terminal:
+            check(current['result'] != 'success', 'PG_FAULT_UNCONFIRMED')
+            stable = module.runtime_boot_database_execution(database, current)
+            check(stable == current, 'PG_FAULT_PROCESS_CHANGED')
+            return {'execution': stable, 'states': states, 'readOnly': True, 'serviceActions': 0}
+        time.sleep(min(.25, remaining))
+
+
 def fault(module, before, cut, identity, saved, report=None):
     events = []
 
@@ -288,7 +332,8 @@ def fault(module, before, cut, identity, saved, report=None):
     progress('configuration', 'after')
     unit = journal['database']['unit']
     progress('native', 'before')
-    native = module.runtime_boot_database_native(journal['database'], module.runtime_boot_database_execution(journal['database']))
+    native_execution = module.runtime_boot_database_execution(journal['database'])
+    native = module.runtime_boot_database_native(journal['database'], native_execution)
     check(current['pid'] == native['pid'] and current['start'] == native['start'], 'NATIVE_PG_BEFORE_CHANGED')
     progress('native', 'after')
     progress('client-baseline', 'before')
@@ -300,13 +345,15 @@ def fault(module, before, cut, identity, saved, report=None):
     progress('client-baseline', 'after')
     with lane(module):
         progress('kill', 'before')
+        check(module.runtime_boot_database_execution(journal['database']) == native_execution, 'NATIVE_PG_BEFORE_CHANGED')
         module.command(['systemctl', 'kill', '--kill-whom=main', '--signal=SIGKILL', unit], 8)
         until = time.monotonic() + 20
-        while time.monotonic() < until:
-            execution = module.runtime_boot_database_execution(journal['database'])
-            if not execution['pid'] and execution['active'] in ('failed', 'inactive'):
-                break
-            time.sleep(.25)
+        stopped = wait_faulted_database_stop(module, journal['database'], native_execution, until)
+        try:
+            saved(ROOT / 'fault-pg-stop-observation.private.json', stopped)
+        except BaseException:
+            pass
+        execution = stopped['execution']
         check(not execution['pid'] and execution['active'] in ('failed', 'inactive') and
               execution['result'] != 'success', 'PG_FAULT_UNCONFIRMED')
         progress('kill', 'after')

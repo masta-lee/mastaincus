@@ -34,6 +34,86 @@ inventory = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(inventory)
 
 
+class OwnedDatabaseFaultStopTests(unittest.TestCase):
+    def setUp(self):
+        self.original = {'pid': 100, 'active': 'active', 'result': 'success',
+                         'invocationId': 'a'*32, 'mainPID': 100, 'startedUsec': 500}
+        self.database = {'major': 16, 'unit': 'postgresql@16-main.service', 'sharedReadOnly': False}
+        self.clock = SimpleNamespace(now=0)
+        self.clock.monotonic = lambda: self.clock.now
+        self.clock.sleep = lambda seconds: setattr(self.clock, 'now', self.clock.now + seconds)
+        self.calls, self.validated = [], []
+
+    def runner(self, rows, deadline=1):
+        def command(argv, seconds):
+            self.calls.append((argv, seconds))
+            row = rows[min(len(self.calls)-1, len(rows)-1)]
+            if isinstance(row, str):
+                return row
+            names = {'pid': 'MainPID', 'active': 'ActiveState', 'result': 'Result',
+                     'invocationId': 'InvocationID', 'mainPID': 'ExecMainPID',
+                     'startedUsec': 'ExecMainStartTimestampMonotonic'}
+            return '\n'.join(names[key] + '=' + str(value) for key, value in row.items())
+        def stable(database, proof):
+            self.validated.append(copy.deepcopy(proof))
+            return inventory.runtime_boot_database_execution(database, proof)
+        subject = SimpleNamespace(command=command, runtime_boot_database_execution=stable)
+        with patch.object(transaction, 'time', self.clock):
+            return transaction.wait_faulted_database_stop(subject, self.database, self.original, deadline)
+
+    def test_owned_kill_can_pass_through_deactivation_before_stable_confirmation(self):
+        before = copy.deepcopy(self.original)
+        pending = {**before, 'pid': 0, 'active': 'deactivating', 'result': 'signal'}
+        ended = {**pending, 'active': 'failed'}
+        result = self.runner([before, pending, ended])
+        self.assertEqual(result['states'], ['active', 'deactivating', 'failed'])
+        self.assertEqual(result['execution'], ended)
+        self.assertEqual(self.validated, [ended])
+        self.assertEqual(self.original, before)
+        self.assertTrue(all(argv[:3] == ['systemctl', 'show', self.database['unit']] for argv, _ in self.calls))
+        self.assertEqual(result['serviceActions'], 0)
+
+    def test_only_terminal_absence_may_clear_the_original_execution_fields(self):
+        ended = {**self.original, 'pid': 0, 'mainPID': 0, 'startedUsec': 0,
+                 'invocationId': '0'*32, 'active': 'inactive', 'result': 'signal'}
+        self.assertEqual(self.runner([ended])['execution'], ended)
+
+    def test_restarts_changed_birth_or_foreign_pid_are_refused(self):
+        for change in [{'active': 'activating'}, {'pid': 101}, {'mainPID': 101},
+                       {'startedUsec': 501}, {'invocationId': 'b'*32},
+                       {'active': 'deactivating', 'invocationId': '0'*32}]:
+            with self.subTest(change=change):
+                self.calls.clear()
+                with self.assertRaisesRegex(ValueError, 'PG_FAULT_PROCESS_CHANGED'):
+                    self.runner([{**self.original, **change}])
+
+    def test_duplicate_fields_and_non_native_values_are_refused(self):
+        for row in ['MainPID=0\nMainPID=0\n',
+                    {**self.original, 'pid': -1},
+                    {**self.original, 'invocationId': 'not-an-invocation'},
+                    {**self.original, 'result': 'unknown-result'}]:
+            with self.subTest(row=row):
+                self.calls.clear()
+                with self.assertRaisesRegex(ValueError, 'PG_FAULT_NATIVE_STATE_INVALID'):
+                    self.runner([row])
+
+    def test_success_is_not_a_confirmed_failure(self):
+        with self.assertRaisesRegex(ValueError, 'PG_FAULT_UNCONFIRMED'):
+            self.runner([{**self.original, 'pid': 0, 'active': 'inactive'}])
+
+    def test_wait_uses_the_original_deadline_and_does_not_retry_forever(self):
+        with self.assertRaisesRegex(ValueError, 'PG_FAULT_UNCONFIRMED'):
+            self.runner([self.original])
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(self.clock.now, 1)
+        self.assertEqual([seconds for _, seconds in self.calls], [1, .75, .5, .25])
+        self.assertEqual(self.validated, [])
+
+    def test_product_execution_validator_keeps_rejecting_transitional_state(self):
+        with self.assertRaisesRegex(ValueError, 'SYSTEM_SECURITY_DATABASE_PROCESS_CHANGED'):
+            inventory.runtime_boot_database_execution(self.database, {**self.original, 'active': 'deactivating'})
+
+
 class NetworkProfileTests(unittest.TestCase):
     def setUp(self):
         self.scope = {'id': 'abcdef' + '0' * 26}
@@ -1437,19 +1517,34 @@ class FaultCheckpointTests(unittest.TestCase):
         self.client=SimpleNamespace(with_name=lambda name:self.retained,rename=Mock(),exists=lambda:self.restored)
         self.retained=SimpleNamespace(exists=lambda:False,rename=Mock())
         self.native={'pid':42,'start':'100'}
+        self.active_execution={'pid':42,'active':'active','result':'success',
+            'invocationId':'1'*32,'mainPID':42,'startedUsec':100}
+        self.stopped_execution={'pid':0,'active':'failed','result':'signal',
+            'invocationId':'1'*32,'mainPID':42,'startedUsec':100}
         self.launch={'state':'started','database':None,'native':{'pid':43,'start':'200'}}
         self.sql=Mock(return_value=dict(self.native))
         self.module=SimpleNamespace(verify_runtime_original_dumps=Mock(),
             verify_runtime_financial_integrity=Mock(),database_runtime_proof=self.sql,
             verify_runtime_database_configuration=Mock(),
-            runtime_boot_database_execution=Mock(side_effect=lambda database:
-                {'pid':0,'active':'failed','result':'signal'} if self.killed else {'pid':42,'active':'active','result':'success'}),
+            runtime_boot_database_execution=Mock(side_effect=lambda database,proof=None:
+                dict(proof) if proof is not None else (dict(self.stopped_execution) if self.killed else dict(self.active_execution))),
             runtime_boot_database_native=Mock(return_value=dict(self.native)),
             runtime_payload_regular=Mock(return_value={'type':'file','sha256':'a'*64,'size':2048,'mode':0o755,'uid':0,'gid':0}),
             command=Mock(side_effect=self.command),recover_runtime_maintenance=Mock(side_effect=self.recover))
 
+    def show_execution(self,execution):
+        names={'pid':'MainPID','active':'ActiveState','result':'Result',
+            'invocationId':'InvocationID','mainPID':'ExecMainPID','startedUsec':'ExecMainStartTimestampMonotonic'}
+        return '\n'.join(names[key]+'='+str(value) for key,value in execution.items())
+
     def command(self,args,timeout):
-        self.commands.append((args,timeout));self.killed=True
+        self.commands.append((args,timeout))
+        if args[:2]==['systemctl','kill']:
+            self.killed=True
+            return ''
+        if args[:3]==['systemctl','show','postgresql@16-main.service']:
+            return self.show_execution(self.stopped_execution if self.killed else self.active_execution)
+        raise AssertionError(args)
 
     def recover(self,path):
         self.journal['bootRecoveries']={self.boot:{'databaseServiceRecoveryLaunches':[self.launch],
@@ -1471,10 +1566,15 @@ class FaultCheckpointTests(unittest.TestCase):
     def test_complete_fault_keeps_exact_command_deadline_and_method_restoration(self):
         result=self.invoke()
         self.assertEqual(result,(self.client,self.retained))
-        self.assertEqual(self.commands,[(['systemctl','kill','--kill-whom=main','--signal=SIGKILL','postgresql@16-main.service'],8)])
+        self.assertEqual(len(self.commands),2)
+        self.assertEqual(self.commands[0],(['systemctl','kill','--kill-whom=main','--signal=SIGKILL','postgresql@16-main.service'],8))
+        self.assertEqual(self.commands[1][0],['systemctl','show','postgresql@16-main.service',
+            '--property=MainPID,ActiveState,Result,InvocationID,ExecMainPID,ExecMainStartTimestampMonotonic'])
+        self.assertTrue(0<self.commands[1][1]<=20)
         self.module.recover_runtime_maintenance.assert_called_once_with(transaction.JOURNAL)
         self.assertIs(self.module.database_runtime_proof,self.sql)
         self.assertEqual(self.events,[(step,position) for step in transaction.FAULT_STEPS for position in ('before','after')])
+        self.assertIn('fault-pg-stop-observation.private.json',[name for name,_ in self.saved])
         self.assertTrue(all(set(value)=={'version','sequence','events'} for name,value in self.saved if name.startswith('fault-progress-')))
 
     def test_unqualified_backend_never_injects_a_fault_or_writes_a_recovery_receipt(self):
@@ -1484,17 +1584,19 @@ class FaultCheckpointTests(unittest.TestCase):
         self.assertIs(caught.exception,original);self.assertEqual(self.commands,[]);self.assertEqual(self.saved,[])
 
     def test_kill_confirmation_keeps_original_twenty_seconds_and_quarter_second_poll(self):
-        self.module.runtime_boot_database_execution.side_effect = None
-        self.module.runtime_boot_database_execution.return_value = {
-            'pid': 42, 'active': 'active', 'result': 'success'}
+        self.stopped_execution = dict(self.active_execution)
         clock = SimpleNamespace(monotonic=Mock(side_effect=[100.0, 100.0, 119.999, 120.0]), sleep=Mock())
         with patch.object(transaction, 'time', clock), self.assertRaisesRegex(ValueError, '^PG_FAULT_UNCONFIRMED$'):
             self.invoke()
         self.assertEqual(clock.monotonic.call_count, 4)
-        self.assertEqual([call.args for call in clock.sleep.call_args_list], [(0.25,), (0.25,)])
-        self.assertEqual(self.commands, [(['systemctl', 'kill', '--kill-whom=main', '--signal=SIGKILL',
-                                          'postgresql@16-main.service'], 8)])
-        self.assertEqual(self.module.runtime_boot_database_execution.call_count, 3)
+        self.assertEqual([call.args for call in clock.sleep.call_args_list], [(0.25,), (120.0 - 119.999,)])
+        self.assertEqual(self.commands[0], (['systemctl', 'kill', '--kill-whom=main', '--signal=SIGKILL',
+                                             'postgresql@16-main.service'], 8))
+        self.assertEqual([args for args, _ in self.commands[1:]], [
+            ['systemctl', 'show', 'postgresql@16-main.service',
+             '--property=MainPID,ActiveState,Result,InvocationID,ExecMainPID,ExecMainStartTimestampMonotonic']] * 2)
+        self.assertEqual([timeout for _, timeout in self.commands[1:]], [20.0, 120.0 - 119.999])
+        self.assertEqual(self.module.runtime_boot_database_execution.call_count, 2)
         self.client.rename.assert_not_called()
         self.module.recover_runtime_maintenance.assert_not_called()
         self.assertEqual(self.events[-1], ('kill', 'before'))
@@ -1507,18 +1609,20 @@ class FaultCheckpointTests(unittest.TestCase):
             self.setUp()
             error=KeyError('fileHashes')
             getattr(self.module,function).side_effect=error
-            with self.subTest(step=step),self.assertRaises(KeyError) as caught:self.invoke()
-            self.assertIs(caught.exception,error)
-            self.assertEqual(self.events[-1],(step,'before'))
-            self.assertIs(self.module.database_runtime_proof,self.sql)
+            with self.subTest(step=step):
+                with self.assertRaises(KeyError) as caught:self.invoke()
+                self.assertIs(caught.exception,error)
+                self.assertEqual(self.events[-1],(step,'before'))
+                self.assertIs(self.module.database_runtime_proof,self.sql)
 
     def test_failed_progress_writer_and_serial_do_not_change_existing_fault(self):
         def saved(path,value):
-            if path.name.startswith('fault-progress-'):raise OSError('PRIVATE_PROGRESS_ERROR')
+            if path.name.startswith('fault-progress-') or path.name=='fault-pg-stop-observation.private.json':
+                raise OSError('PRIVATE_PROGRESS_ERROR')
             self.save(path,value)
         result=self.invoke(saved=saved,report=Mock(side_effect=OSError('PRIVATE_SERIAL_ERROR')))
         self.assertEqual(result,(self.client,self.retained))
-        self.assertEqual(len(self.commands),1)
+        self.assertEqual(len(self.commands),2)
         self.assertEqual([name for name,value in self.saved],['backend-readiness.private.json','injected-client.json'])
 
     def test_missing_actual_recovery_row_remains_keyerror_with_last_fixed_checkpoint(self):

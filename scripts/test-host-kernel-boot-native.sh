@@ -498,8 +498,13 @@ def owned_preparation_retry(wire, error):
             return False
         journal_path = module.ROOT / 'kernel-maintenance.json'
         journal = module.validate_journal(module.strict_json(module.read(journal_path, private=True, limit=module.MAX_JOURNAL_BYTES))) if module.journal_present(journal_path) else None
+        if journal is not None and journal['identity']['requestId'] == wire['requestId']:
+            return (journal['phase'] in {'prepared-artifacts', 'packages-installed', 'boot-staged', 'prepared'}
+                    and journal['identity'] == module.identity_fields(wire)
+                    and journal['plan']['planHash'] == wire['expectedPlanHash']
+                    and wire['prepareHash'] in {module.ZERO, journal['prepareHash']})
         if journal is not None and (journal['phase'] not in {'activated', 'rolled-back'} or
-                journal['identity']['requestId'] == wire['requestId'] or any(journal['identity'][key] != wire[key]
+                any(journal['identity'][key] != wire[key]
                     for key in ('nodeId', 'identityHash', 'recipe', 'architecture'))):
             return False
         return True

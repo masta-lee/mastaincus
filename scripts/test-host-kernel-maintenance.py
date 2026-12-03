@@ -5803,6 +5803,27 @@ class KernelNativePreparationResumeTests(unittest.TestCase):
                 self.prior = journal
                 self.assertFalse(self.retry(self.wire, self.error))
 
+    def test_expiry_can_resume_the_same_owned_current_preparation(self):
+        for phase in ('prepared-artifacts', 'packages-installed', 'boot-staged', 'prepared'):
+            with self.subTest(phase=phase):
+                self.prior = {**copy.deepcopy(self.saved), 'phase': phase, 'prepareHash': 'b'*64}
+                before = copy.deepcopy((self.wire, self.saved, self.prior))
+                self.assertTrue(self.retry(self.wire, self.error))
+                self.assertEqual((self.wire, self.saved, self.prior), before)
+
+    def test_current_preparation_identity_plan_phase_and_unknown_hash_remain_bound(self):
+        current = {**copy.deepcopy(self.saved), 'phase': 'packages-installed'}
+        for change in [{'phase': 'activated'}, {'phase': 'unknown'},
+                       {'plan': {'planHash': 'c'*64}},
+                       {'identity': {**current['identity'], 'bootId': str(uuid.uuid4())}},
+                       {'identity': {**current['identity'], 'identityHash': 'c'*64}},
+                       {'identity': {**current['identity'], 'requestId': str(uuid.uuid4())}}]:
+            with self.subTest(change=change):
+                self.prior = {**current, **change}
+                self.assertFalse(self.retry(self.wire, self.error))
+        self.prior = current
+        self.assertFalse(self.retry({**self.wire, 'prepareHash': 'c'*64}, self.error))
+
     def test_helper_uses_only_existing_product_module_readers(self):
         referenced = {node.attr for node in ast.walk(self.helper_node) if isinstance(node, ast.Attribute)
             and isinstance(node.value, ast.Name) and node.value.id == 'module'}
