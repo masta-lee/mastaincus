@@ -12,6 +12,7 @@ import { PrismaPg } from '@prisma/adapter-pg'
 import { protectFinancialClient, initializeFinancialIntegrity } from '../lib/financial-integrity.js'
 import { protectAuthenticationClient, initializeAuthenticationIntegrity } from '../lib/authentication-integrity.js'
 import { waitForStartupDatabase } from '../lib/database-startup.js'
+import { utcPostgresPoolConfig } from '../lib/postgres-utc.js'
 
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined
@@ -40,8 +41,7 @@ if (!process.env.DATABASE_URL) {
 // 创建 PostgreSQL 连接池
 // 优化配置以提高性能和稳定性
 const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  options: '-c timezone=UTC',
+  ...utcPostgresPoolConfig(process.env.DATABASE_URL),
   // 连接池大小：根据应用负载调整
   max: parseInt(process.env.DB_POOL_MAX || '20', 10), // 最大连接数
   min: parseInt(process.env.DB_POOL_MIN || '5', 10),  // 最小连接数

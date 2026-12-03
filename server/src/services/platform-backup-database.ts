@@ -11,6 +11,7 @@ import type { BackupMigration } from './platform-backup-compatibility.js'
 import { ensureBackupLocales } from './platform-backup-locale.js'
 import { verifyFinancialDatabaseSeals } from '../lib/financial-integrity.js'
 import { retainedMigrationIdentity } from '../lib/database-migration-identity.js'
+import { utcPostgresPoolConfig } from '../lib/postgres-utc.js'
 
 const exec = promisify(execFile)
 export function postgresConnection() {
@@ -49,14 +50,14 @@ export async function pgQuery<T extends import('pg').QueryResultRow>(sql: string
   let { url } = postgresConnection()
   if (database && process.platform === 'linux' && process.getuid?.() === 0 && /^incudal_(check|restore|verify)_[a-f0-9]{32}$/.test(database)) url = await retainedMigrationIdentity(url)
   if (database) url.pathname = `/${database}`
-  const pool = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 15000, statement_timeout: 60000, options: '-c timezone=UTC', types: utcTypes })
+  const pool = new Pool({ ...utcPostgresPoolConfig(url.toString()), max: 1, connectionTimeoutMillis: 15000, statement_timeout: 60000, types: utcTypes })
   try { return (await pool.query<T>(sql, params)).rows } finally { await pool.end() }
 }
 // Reuse a single connection and snapshot for final recovery gates and changes.
 export async function pgRecoveryTransaction<T>(action: (query: typeof pgQuery) => Promise<T>, database?: string): Promise<T> {
   const url = postgresConnection().url
   if (database) url.pathname = `/${database}`
-  const pool = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 15000, statement_timeout: 60000, options: '-c timezone=UTC', types: utcTypes })
+  const pool = new Pool({ ...utcPostgresPoolConfig(url.toString()), max: 1, connectionTimeoutMillis: 15000, statement_timeout: 60000, types: utcTypes })
   const client = await pool.connect().catch(async error => { await pool.end(); throw error })
   try {
     await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE')

@@ -20,6 +20,8 @@ import { retainGatewayEndpoints, reconcileArchivedGatewayPeers } from '../src/se
 import { mergeBackupEnvironment } from '../src/services/platform-backup-environment.js'
 import { localRecoveryGateway } from '../src/services/platform-recovery-local-gateway.js'
 import { parse as parseEnv } from 'dotenv'
+import { Client } from 'pg'
+import { utcPostgresPoolConfig } from '../src/lib/postgres-utc.js'
 import { restoreControllerIdentity } from '../src/services/platform-backup-controller.js'
 import { controllerSigningKeyId } from '../src/lib/controller-config.js'
 import { ensureBackupLocales } from '../src/services/platform-backup-locale.js'
@@ -391,8 +393,27 @@ try {
   await verifyPgToolProcessIdentity(databaseRuntime)
   assert.ok(databaseRuntime.includes("NODE_ENV: 'production', JITI_FS_CACHE:'false'"),'root staging migrations must not write executable TypeScript caches into the installed release')
   const prismaRuntime=await readFile(new URL('../src/db/prisma.ts',import.meta.url),'utf8')
-  assert.ok(prismaRuntime.includes("options: '-c timezone=UTC'"),'Prisma pool must pin PostgreSQL session timezone to UTC on non-UTC OS hosts')
-  assert.equal((databaseRuntime.match(/options: '-c timezone=UTC', types: utcTypes/g)||[]).length,2,'backup pgQuery and pgRecoveryTransaction must pin PostgreSQL session timezone to UTC and decode TIMESTAMP as UTC')
+  assert.ok(prismaRuntime.includes('...utcPostgresPoolConfig(process.env.DATABASE_URL)'),'Prisma must use the UTC connection configuration')
+  assert.equal((databaseRuntime.match(/\.\.\.utcPostgresPoolConfig\(url.toString\(\)\)/g)||[]).length,2,'backup query and recovery transaction must use the same UTC connection configuration')
+  const pgFixture = 'postgresql://fixture:fixture@127.0.0.1:55449/fixture?application_name=fixture&connect_timeout=15'
+  const pgCases = [
+    { url: pgFixture, expected: '-c timezone=UTC' },
+    { url: pgFixture + '&options=' + encodeURIComponent('-c timezone=Asia/Shanghai'), expected: '-c timezone=Asia/Shanghai -c timezone=UTC' },
+    { url: pgFixture + '&options=' + encodeURIComponent('-c statement_timeout=7000 -c application_name=two\\ words'), expected: '-c statement_timeout=7000 -c application_name=two\\ words -c timezone=UTC' },
+    { url: pgFixture + '&options=' + encodeURIComponent('-c application_name=trailing\\'), expected: '-c application_name=trailing -c timezone=UTC' },
+    { url: pgFixture + '&options=' + encodeURIComponent('-c application_name=one\\\\two'), expected: '-c application_name=one\\\\two -c timezone=UTC' },
+    { url: pgFixture + '&options=' + encodeURIComponent('-c timezone=Asia/Tokyo') + '&options=' + encodeURIComponent('-c statement_timeout=8000'), expected: '-c statement_timeout=8000 -c timezone=UTC' },
+    { url: pgFixture + '&options=', expected: '-c timezone=UTC' },
+  ]
+  for (const entry of pgCases) {
+    const config = utcPostgresPoolConfig(entry.url)
+    const client = new Client(config) as unknown as { connectionParameters: { options: string; application_name: string; connectionTimeoutMillis: number } }
+    assert.equal(client.connectionParameters.options, entry.expected, 'the actual pg client must retain valid options and apply UTC last')
+    assert.equal(client.connectionParameters.application_name, 'fixture')
+    assert.equal(new URL(config.connectionString!).searchParams.has('options'), false, 'the connection URL must not override the UTC options')
+  }
+  assert.throws(() => utcPostgresPoolConfig(pgFixture + '&options=' + encodeURIComponent('\\')), /^Error: POSTGRES_OPTIONS_INVALID$/)
+  assert.throws(() => utcPostgresPoolConfig('postgresql://private-fixture@[invalid'), /^Error: POSTGRES_CONNECTION_INVALID$/)
   const publicBlock='\n--\n-- Name: public; Type: SCHEMA; Schema: -; Owner: -\n--\n\n-- *not* creating schema, since initdb creates it\n'
   const plain='SET row_security = off;\n\nSET default_table_access_method = heap;\nCREATE TABLE test(id integer);'
   const withPublic='SET row_security = off;\n'+publicBlock+'\nSET default_table_access_method = heap;\nCREATE TABLE test(id integer);'
