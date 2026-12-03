@@ -194,7 +194,10 @@ try {
     if (image === 'alpine/3.21/tinycloud') {
       const command = async (script: string, timeout = 15000) => {
         const result = await execWithOutput(transport, name, ['/bin/sh', '-c', `set -e\n${script}`], {}, timeout)
-        assert.equal((result.metadata as { return?: number }).return, 0)
+        const diagnostics = `${result.stdout}\n${result.stderr}`.replaceAll(password, '[redacted]')
+          .replace(/(password|passwd|secret|token)[^\n]*/gi, '[redacted line]').slice(-4096)
+        assert.equal((result.metadata as { return?: number }).return, 0,
+          `${image}: native guest command failed\n${diagnostics}`)
         return result.stdout
       }
       await command('command -v resolvconf; test ! -L /etc/runlevels/default/dhcpcd; grep -q "^nameserver " /etc/resolv.conf')
@@ -214,7 +217,7 @@ try {
       await command(': > /etc/resolv.conf')
       const oldBoot = await command('cat /proc/sys/kernel/random/boot_id')
       assert.equal(await reconcilePoolInstanceDns(instance.id),true,'normal pool maintenance repairs DNS on IPv4-only hosts')
-      await command('command -v resolvconf; test ! -L /etc/runlevels/default/dhcpcd; grep -q "^nameserver " /etc/resolv.conf; timeout 8 nslookup dl-cdn.alpinelinux.org')
+      await command('set -x; command -v resolvconf; test ! -L /etc/runlevels/default/dhcpcd; grep -q "^nameserver " /etc/resolv.conf; timeout 8 nslookup dl-cdn.alpinelinux.org')
       assert.equal(await command('cat /proc/sys/kernel/random/boot_id'), oldBoot, 'DNS repair does not reboot the guest')
       // A customer-managed symlink must remain a symlink during reconciliation.
       await command('cp /etc/resolv.conf /etc/customer-resolver; rm /etc/resolv.conf; ln -s /etc/customer-resolver /etc/resolv.conf')

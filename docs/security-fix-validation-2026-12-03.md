@@ -39,6 +39,10 @@ UTC提交的CI 47110270256已终态29项成功、1项失败。唯一失败为`te
 
 误调用不存在的`test:system-security-fix-guards`未计作通过；正确的`security-repair-guards`已执行通过。63e42d17预览47110879756为17必需成功、Release skipped，但其助手仍为5ab，不代替本批C2候选。新同提交CI、双架构预览、实际签名包及R35分别验收；链接优化尚未证明解决原B1受保护启动失败。
 
+源码已以`f718eb330d1f9973da4e7432640b911ec5841320`原子推送main和工作分支并核远端SHA。[CI 47129344081](https://github.com/masta-lee/mastaincus/actions/runs/47129344081)和[预览47129516582](https://github.com/masta-lee/mastaincus/actions/runs/47129516582)已绑定此完整提交。
+
+该CI的Tiny Cloud原生job144334443422在`smoke-provisioning-six-incus.ts:220`的DNS修复后组合检查返回1，实例创建／密码SSH／资源检查已通过，具体失败子步骤和stderr未被旧断言保留。完整日志114375B／SHA256 `24f4bfea8636fe792514041f8ca66517e5217d820a9d4711d1b638aed825fe36`仅仓库外保存。后续只补测试的末尾4KiB脱敏诊断与该固定无凭据检查的shell跟踪；原检查条件、15秒命令及8秒解析期限保持。server类型和`test:dedicated-delivery`均自然exit 0。尚未确认DNS根因，不以没有诊断的重复运行或放宽期限称已修。
+
 ## 原B1仍需收口
 
 R34保持正常停止、原磁盘和已恢复数据库／身份、recovery hold。原restore结果为 `manual_recovery_required / OSS_BACKEND_SERVICE_FAILED`。

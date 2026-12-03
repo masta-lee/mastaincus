@@ -6,7 +6,11 @@ Owner明确：Codex完成本批验证、提交推送后，由Gemini接手R35。�
 
 UTC修复已经以 `63e42d17b371190e5dcb42c739ec9bbfe86e2d1e` 原子推送main和工作分支。CI 47110270256已终态29项成功、1项失败，唯一失败为Pool delivery and deletion integration (3)中的登录刷新浏览器夹具；双架构预览47110879756已17必需成功、Release skipped，实际包独审尚未执行。
 
-后续代码包含两个小批修复，提交号以本文件所在Git历史和远端核验为准：
+链接批处理和浏览器夹具已以`f718eb330d1f9973da4e7432640b911ec5841320`原子推送main及`codex/financial-integrity-audit`，两个远端完整SHA均已核对。同提交[CI 47129344081](https://github.com/masta-lee/mastaincus/actions/runs/47129344081)与[双架构预览47129516582](https://github.com/masta-lee/mastaincus/actions/runs/47129516582)均已派发；终态另核，不能提前记通过。
+
+该CI的Alpine 3.21 Tiny Cloud原生任务144334443422已失败于DNS修复后的组合检查，原日志只保留命令返回1，尚不足以判断是resolver工具／dhcpcd状态／nameserver或外部解析失败。完整日志114375B／SHA256 `24f4bfea8636fe792514041f8ca66517e5217d820a9d4711d1b638aed825fe36`保存在仓库外`security-fix-20261203/ci-f718eb33-job144334443422.private.log`。后续仅为该原生测试补末尾4KiB脱敏输出和固定无凭据DNS检查的执行跟踪，原断言、15秒命令期限及8秒解析期限保持。server类型和交付守卫已自然exit 0；该测试诊断不等于DNS根因已修复。
+
+已提交的两个小批修复：
 
 - `deploy/incudal-online-task.sh.example` 将逐链接readlink改为GNU readlink的NUL批处理。原两次完整SHA、精确链接清单、外部链接拒绝及共享.env例外保持；批处理捕获退出状态，完整输出后仍返回失败的生产者也必须拒绝。
 - 原完整helper `5ab311eb30e4eff76c6f1fd96939f73bc7315fce9b695a5c10c517d7be4dcf23` 保存于 `scripts/fixtures/recovery-pre-batch-root-helper.sh`。安装器增加该精确历史pin，保留原2c／15fd和a241规则；只有完整已知的较新launcher及逐字节相同的受保护secure copy可在回退时保留，反向降级拒绝。a241仍必须先认证原seal，不获pre-seal豁免。
