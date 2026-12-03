@@ -139,16 +139,21 @@ class AutomaticRuntimeGate(unittest.TestCase):
     def test_native_policy_receipt_preserves_pending_activation_and_deadline(self):
         import json,stat
         real_path=pathlib.Path
-        with tempfile.TemporaryDirectory()as folder:
-            root=real_path(folder);root.chmod(0o700);status=root/'status.json'
-            previous={'version':1,'checkedAt':'2026-11-23T00:00:00Z','patchState':'installed-activation-required','patchPlan':['nodejs=22.23.5-1'],
-                'activationRequired':['nodejs=22.23.5-1'],'databaseActivation':{'state':'pending'},'nextPatchCheckAt':'2026-11-23T01:00:00Z'}
-            status.write_text(json.dumps(previous));status.chmod(0o600);value={**previous}
-            with patch.object(module.pathlib,'Path',side_effect=lambda path:root if str(path)=='/var/lib/incudal-system-security'else real_path(path)):
-                module.persist(value)
-            self.assertEqual(json.loads(status.read_text()),value);self.assertEqual(stat.S_IMODE(status.stat().st_mode),0o600)
-            self.assertEqual(value['automaticRuntimeMaintenance']['state'],'enabled');self.assertEqual(value['patchState'],previous['patchState'])
-            self.assertEqual(value['activationRequired'],previous['activationRequired']);self.assertEqual(value['nextPatchCheckAt'],previous['nextPatchCheckAt'])
+        frozen=1795400000
+        for enabled in (False,True):
+            with self.subTest(enabled=enabled),tempfile.TemporaryDirectory()as folder:
+                root=real_path(folder);root.chmod(0o700);status=root/'status.json'
+                previous={'version':1,'checkedAt':'2026-11-23T00:00:00Z','patchState':'installed-activation-required','patchPlan':['nodejs=22.23.5-1'],
+                    'activationRequired':['nodejs=22.23.5-1'],'databaseActivation':{'state':'pending'},'nextPatchCheckAt':'2026-11-23T01:00:00Z'}
+                status.write_text(json.dumps(previous));status.chmod(0o600);value={**previous}
+                with patch.object(module,'AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED',enabled),patch.object(module.time,'time',return_value=frozen),\
+                    patch.object(module.pathlib,'Path',side_effect=lambda path:root if str(path)=='/var/lib/incudal-system-security'else real_path(path)):
+                    module.persist(value)
+                self.assertEqual(json.loads(status.read_text()),value);self.assertEqual(stat.S_IMODE(status.stat().st_mode),0o600)
+                self.assertEqual(value['automaticRuntimeMaintenance']['state'],'enabled'if enabled else'deferred')
+                self.assertEqual(value['patchState'],previous['patchState']);self.assertEqual(value['activationRequired'],previous['activationRequired'])
+                expected=module.time.strftime('%Y-%m-%dT%H:%M:%SZ',module.time.gmtime(frozen+300))if enabled else previous['nextPatchCheckAt']
+                self.assertEqual(value['nextPatchCheckAt'],expected)
 
 class Plans(unittest.TestCase):
     def test_runtime_library_maps_only_read_exact_host_process(self):

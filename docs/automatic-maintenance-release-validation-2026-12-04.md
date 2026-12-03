@@ -50,3 +50,11 @@ R37 停止盘为 8899395584 字节 / SHA256 `7ed5e17557f6898e62fb92c9179f77c69bf
 3. 一次安全修复守卫名写错，pnpm 对不存在脚本返回 0。该返回未记为守卫通过；读取 `server/package.json` 后执行真实 `test:security-repair-guards` 并核自然 0。以后先核真实脚本键，不以 pnpm 的缺脚本退出码作为测试证据。
 
 原始日志、连接资料、备份与完整运行记录仅保存在仓库外私有目录。原 72h 已失败、真实 OSS/公网灾备及整机可信重建的未验收范围继续保留；软件候选通过不代表所有宿主已恢复可信。
+
+## 6ece4ade 云端检查纠正
+
+已推源码 `6ece4ade86daa65f32277899b0544c4368c9d84d`。源码 CI [47212490811](https://github.com/masta-lee/mastaincus/actions/runs/47212490811) 的固定 job 144633284828 在 Linux 原生回执测试失败；新开启策略会按原 `persist` 逻辑将待激活项目安排在五分钟后重试，旧测试错误要求已过期截止不变。Windows 的该原生方法跳过，不能把本地304通过当此方法已验。
+
+产品不变。本批仅使该方法分别检验关闭与开启，冻结时钟并断言实际策略的精确截止、原权限、pending 项目和计划保持。原 pin ARM 的真实隔离 RAM 单方法（两个布尔分支）自然 0；原后端／PostgreSQL PID保持，零服务动作／零新VM启动。304本机专项再次自然0，79平台skip保留。
+
+完整候选 [47212628482](https://github.com/masta-lee/mastaincus/actions/runs/47212628482) 和实际内核 [47212635936](https://github.com/masta-lee/mastaincus/actions/runs/47212635936) 尚在途，继续读取具体终态。不得仅重跑未修的原 CI 或将其中 Build 的传递 skipped 当成功。
