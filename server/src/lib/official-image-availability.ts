@@ -67,13 +67,18 @@ export async function officialImageAvailable(remoteAlias: string, architecture: 
 export async function filterAvailableOfficialImages<T extends { remoteAlias: string; architecture: string; instanceType: string }>(images: T[], type?: 'container' | 'vm'): Promise<T[]> {
   images = images.filter(image => !retiredDefaultSystemImage(image.remoteAlias))
   if (!images.some(image => image.remoteAlias.startsWith('images:'))) return images
+  const local = await Promise.all(images.map(async image => {
+    if (!image.remoteAlias.startsWith('images:')) return true
+    const target = type || image.instanceType as 'container' | 'vm' | 'both'
+    return target === 'both' ? await cachedSystemImagePresent(image.remoteAlias, image.architecture, 'container') || await cachedSystemImagePresent(image.remoteAlias, image.architecture, 'vm') :
+      await cachedSystemImagePresent(image.remoteAlias, image.architecture, target)
+  }))
+  if (local.every(Boolean)) return images
   const data = await catalog()
   if (!data) return images
-  const available = await Promise.all(images.map(async image => {
+  const available = images.map((image, index) => {
     const target = type || image.instanceType as 'container' | 'vm' | 'both'
-    return officialImagePresent(data, image.remoteAlias, image.architecture, target) ||
-      (target === 'both' ? await cachedSystemImagePresent(image.remoteAlias, image.architecture, 'container') || await cachedSystemImagePresent(image.remoteAlias, image.architecture, 'vm') :
-        await cachedSystemImagePresent(image.remoteAlias, image.architecture, target))
-  }))
+    return local[index] || officialImagePresent(data, image.remoteAlias, image.architecture, target)
+  })
   return images.filter((_image, index) => available[index])
 }

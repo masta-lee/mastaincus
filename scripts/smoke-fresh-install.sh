@@ -68,7 +68,7 @@ PY
 trap 'journalctl -u incudal-backend --no-pager -n 35 > /var/tmp/incudal-fresh-service.log 2>&1 || true; report_failure' ERR
 
 # The endpoint is a documentation DNS name; no customer host is contacted.
-printf 'installer@example.invalid\n3\n' | ONBOARDING_PUBLIC_HOST=gateway.example.com \
+printf 'installer@example.invalid\n3\n' | ONBOARDING_PUBLIC_HOST=gateway.example.com INCUDAL_DOWNLOAD_SYSTEM_IMAGES=later \
   bash "$repo_dir/scripts/install-panel.sh" > /var/tmp/incudal-fresh-install.log 2>&1
 
 if [[ -n "${INCUDAL_PREVIEW_AGENT_DIR:-}" ]]; then

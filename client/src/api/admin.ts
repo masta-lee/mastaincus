@@ -11,6 +11,7 @@ import type { GatewayManagementList, GatewayInspectionInput, GatewayInspectionRe
 import type { ExpiryEnforcementStatus, ExpiryHistoryQuery, ExpiryHistoryResponse } from '@/types/expiry-enforcement'
 import type {GatewayEndpointStatus, GatewayDnsHost, GatewaySetupProgress } from '@/types/gateway-endpoint'
 import { bindAuthSession } from './auth-session'
+import type { SystemImageDownloadStatus } from '@/types/api'
 import { buildApiUrl } from '@/utils/api-url'
 import type { LoginRequest, LoginResponse, UpdateUserResponse, GenerateInviteRequest, InviteListResponse, User, BadgeCatalogItem, BadgeSeriesItem, UserQuota, UpdateUserRequest, Instance, InstanceWithDetails, InstanceStats, CreateInstanceRequest, CreateInstanceResponse, UpdateInstanceRequest, ChangeHostOptionsResponse, PortMapping, CreatePortMappingRequest, IpAddress, Ipv6Subnet, HostAgentStatusResponse, HostAgentInstallCommandResponse, HostAgentUpgradeRequestResponse, Snapshot, Backup, CreateSnapshotRequest, CreateBackupRequest, SnapshotPolicy, BackupPolicy, UpdateSnapshotPolicyRequest, UpdateBackupPolicyRequest, Host, HostWithDetails, AvailableHost, CreateHostRequest, UpdateHostRequest, Package, CreatePackageRequest, UpdatePackageRequest, SshKey, CreateSshKeyRequest, NotificationChannel, CreateNotificationChannelRequest, UpdateNotificationChannelRequest, OAuthConfig, UserOAuthBinding, UpdateOAuthConfigRequest, OAuthClientApp, AdminOAuthAuthorization, UpsertOAuthClientAppRequest, HelpArticle, CreateHelpArticleRequest, UpdateHelpArticleRequest, HostImagePolicy, SystemImage, CreateSystemImageRequest, UpdateSystemImageRequest, Log, PaginatedResponse, Ticket, TicketMessage, TicketStatus, TicketObjectLink, TicketObjectLinkType, TicketSupportContext, TicketInternalNote, CreateTicketRequest, PaginatedTickets, PaginatedTicketMessages, TerminalSavedCommand, CreateTerminalSavedCommandRequest, UpdateTerminalSavedCommandRequest, TelegramBindingStatus, TelegramBindTokenResponse, TelegramAdminBindingsResponse, TelegramWebhookDeleteResponse, TelegramWebhookInfoResponse, TelegramWebhookSetupResponse, VersionMetadata, SystemUpdateCheckResult, SystemUpdateTask, PublicApiScopeMetadata, CreateGiftCardBatchRequest, CreateGiftCardRequest, GiftCardListResponse, GiftCardRecord, GiftCardStats } from '@/types/api.js'
 
@@ -1745,6 +1746,8 @@ const api = {
     // 管理员：获取所有镜像列表
     list: (): Promise<{ success: boolean; images: SystemImage[] }> =>
       http.get('/images/admin'),
+    download: (id: number): Promise<{ success: boolean; download: SystemImageDownloadStatus }> =>
+      http.post(`/images/admin/${id}/download`),
     // 管理员：创建镜像
     create: (data: CreateSystemImageRequest): Promise<{ success: boolean; image: SystemImage }> =>
       http.post('/images/admin', data),

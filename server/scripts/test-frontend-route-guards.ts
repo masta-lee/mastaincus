@@ -1452,6 +1452,8 @@ assert.ok(
 )
 assert.ok(
   adminImagesViewSource.includes('class="space-y-3 lg:hidden"') &&
+    adminImagesViewSource.includes('<SystemImageDownloadControl') &&
+    adminImagesViewSource.includes('@download="downloadImage(image)"') &&
     adminImagesViewSource.includes('class="card hidden overflow-hidden lg:block"') &&
     adminImagesViewSource.includes('table class="w-full table-fixed"') &&
     adminImagesViewSource.includes('@click="toggleHidden(image)"') &&

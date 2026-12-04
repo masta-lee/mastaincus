@@ -1923,6 +1923,14 @@ export interface UpdateHelpArticleRequest {
 
 // ==================== 镜像相关 ====================
 
+export interface SystemImageDownloadStatus {
+  status: 'ready' | 'missing' | 'partial' | 'queued' | 'downloading' | 'failed' | 'unsupported'
+  downloadedBytes: number
+  completedTargets: number
+  totalTargets: number
+  errorCode: string | null
+}
+
 export interface SystemImage {
   id: number
   name: string
@@ -1935,6 +1943,7 @@ export interface SystemImage {
   hidden?: boolean
   createdAt?: string
   updatedAt?: string
+  download?: SystemImageDownloadStatus
 }
 
 export interface CreateSystemImageRequest {

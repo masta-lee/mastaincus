@@ -15,6 +15,8 @@ import {
 import { apiError, ErrorCode } from '../lib/errors.js'
 import { logSuccess } from '../db/logs.js'
 import { filterAvailableOfficialImages } from '../lib/official-image-availability.js'
+import { requestSystemImageDownload, systemImageDownloadStatus } from '../services/system-image-downloads.js'
+import { recoveryHeld } from '../services/platform-backup-core.js'
 
 const POSITIVE_INTEGER_PATTERN = /^[1-9]\d*$/
 
@@ -77,7 +79,26 @@ export default async function imageRoutes(fastify: FastifyInstance) {
     onRequest: [fastify.authenticate, fastify.requireAdmin]
   }, async () => {
     const images = await getAllSystemImages()
-    return { success: true, images }
+    return { success: true, images: await Promise.all(images.map(async image => ({ ...image, download: await systemImageDownloadStatus(image) }))) }
+  })
+
+  fastify.post<{ Params: { id: string } }>('/admin/:id/download', {
+    onRequest: [fastify.authenticate, fastify.requireAdmin]
+  }, async (request, reply) => {
+    const id = parsePositiveRouteId(request.params.id)
+    if (!id) return reply.code(400).send(apiError(ErrorCode.INVALID_ID))
+    if (recoveryHeld()) return reply.code(503).send(apiError(ErrorCode.FEATURE_DISABLED))
+    const image = await getSystemImageById(id)
+    if (!image) return reply.code(404).send(apiError(ErrorCode.IMAGE_NOT_FOUND))
+    try {
+      const download = await requestSystemImageDownload(image)
+      return reply.code(download.status === 'ready' ? 200 : 202).send({ success: true, download })
+    } catch (error) {
+      const code = error instanceof Error ? error.message : ''
+      if (['SYSTEM_IMAGE_TARGET_INVALID', 'SYSTEM_IMAGE_PRELOAD_TARGET_INVALID', 'SYSTEM_IMAGE_ARCHITECTURE_MISMATCH'].includes(code)) return reply.code(400).send(apiError(ErrorCode.INVALID_INPUT))
+      if (code === 'SYSTEM_IMAGE_DOWNLOAD_QUEUE_FULL') return reply.code(429).send(apiError(ErrorCode.TOO_MANY_ATTEMPTS))
+      throw error
+    }
   })
 
   /**

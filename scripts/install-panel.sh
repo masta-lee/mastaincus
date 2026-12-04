@@ -2063,24 +2063,43 @@ run_migrations() {
     log "数据库迁移完成"
 }
 
-# First install prepares every selectable default image before reporting success.
-# A retry resumes the durable marker; ordinary upgrades keep the original library.
+# First install can download now or leave images for the administrator page.
+# Ordinary upgrades keep the existing image library and never fetch it again.
 preload_default_system_images() {
     local mode="${1:---fresh}"
-    [[ "$mode" == --fresh || "$mode" == --resume ]] || return 1
-    [[ "$RELEASE_VERIFIED_THIS_RUN" == true ]] || { error '镜像预取前必须完成完整产物验证'; return 1; }
+    [[ "$mode" == --fresh || "$mode" == --resume || "$mode" == --defer ]] || return 2
+    [[ "$RELEASE_VERIFIED_THIS_RUN" == true ]] || { error '镜像预取前必须完成完整产物验证'; return 2; }
+    [[ "$mode" != --resume ]] || return 0
     if [[ "$VERIFIED_LEGACY_DATABASE_PACKAGE" == v1.8.13 || "$VERIFIED_LEGACY_DATABASE_PACKAGE" == v1.8.14 ]]; then
         return 0
     fi
     local app_dir="$INSTALL_DIR" entry
     [[ ! -L "$INSTALL_DIR/current" ]] || app_dir="$INSTALL_DIR/current"
     entry="$app_dir/server/dist/scripts/preload-default-system-images.js"
-    [[ -f "$entry" && ! -L "$entry" ]] || { error '首装镜像预取程序缺失或不是普通文件'; return 1; }
-    step "准备主控持久镜像库，已校验镜像直接复用..."
-    ( cd "$app_dir/server" && /usr/sbin/runuser -u "$RUN_USER" -- /usr/bin/env -i "PATH=$INSTALLER_SYSTEM_PATH" "ENV_FILE=$ENV_FILE" "HOME=$INSTALL_DIR" NODE_ENV=production /usr/bin/node "$entry" "$mode" ) || {
-        error '主控镜像库未全部准备，安装尚未完成；重新运行安装会保留已下载镜像并继续。'
-        return 1
-    }
+    [[ -f "$entry" && ! -L "$entry" ]] || { error '镜像预取程序缺失或不是普通文件'; return 2; }
+    [[ "$mode" != --fresh ]] || step "下载系统镜像，已保存镜像直接复用..."
+    ( cd "$app_dir/server" && /usr/sbin/runuser -u "$RUN_USER" -- /usr/bin/env -i "PATH=$INSTALLER_SYSTEM_PATH" "ENV_FILE=$ENV_FILE" "HOME=$INSTALL_DIR" NODE_ENV=production /usr/bin/node "$entry" "$mode" )
+}
+
+configure_initial_system_images() {
+    local choice="${INCUDAL_DOWNLOAD_SYSTEM_IMAGES:-ask}" status
+    [[ "$RELEASE_VERIFIED_THIS_RUN" == true ]] || return 2
+    if [[ "$VERIFIED_LEGACY_DATABASE_PACKAGE" == v1.8.13 || "$VERIFIED_LEGACY_DATABASE_PACKAGE" == v1.8.14 ]]; then return 0; fi
+    if [[ "$choice" == ask ]]; then
+        echo ""
+        echo "系统镜像：1) 现在下载  2) 安装后在后台下载"
+        read -r -p "请选择 [2]: " choice || choice=2
+        [[ -n "$choice" ]] || choice=2
+    fi
+    case "$choice" in
+        1|now) choice=--fresh ;;
+        2|later) choice=--defer ;;
+        *) error '系统镜像下载选项无效'; return 2 ;;
+    esac
+    if preload_default_system_images "$choice"; then return 0; else status=$?; fi
+    [[ "$status" -eq 1 ]] || return "$status"
+    warn '有镜像尚未下载完成，可在后台镜像页继续下载。'
+    return 0
 }
 
 # ========================== 创建 systemd 服务 ==========================
@@ -3210,7 +3229,7 @@ do_install() {
     # 运行数据库迁移
     run_migrations || return "$?"
 
-    preload_default_system_images --fresh || return "$?"
+    configure_initial_system_images || return "$?"
 
     # 选择网络方案
     echo ""

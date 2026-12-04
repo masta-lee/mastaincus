@@ -1,4 +1,5 @@
 import { en as instanceRenewalPrice } from './instance-renewal-price'
+import { en as systemImageCache } from './system-image-cache'
 import { en as adminUserEmail } from './admin-user-email'
 import { en as instanceExpiry } from './instance-expiry'
 import { en as securityHardening } from './security-hardening'
@@ -4623,6 +4624,7 @@ pool: {
         },
         // Image management
         images: {
+            cache: systemImageCache,
             title: 'Image Management',
             description: 'Manage system images for users to select when creating instances',
             create: 'Add Image',

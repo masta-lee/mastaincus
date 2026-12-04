@@ -1,4 +1,5 @@
 import { zhCN as instanceRenewalPrice } from './instance-renewal-price'
+import { zhCN as systemImageCache } from './system-image-cache'
 import { zhCN as adminUserEmail } from './admin-user-email'
 import { zhCN as instanceExpiry } from './instance-expiry'
 import { zhCN as securityHardening } from './security-hardening'
@@ -4677,6 +4678,7 @@ pool: {
         },
         // 镜像管理
         images: {
+            cache: systemImageCache,
             title: '镜像管理',
             description: '管理系统镜像库，用户可在创建实例时选择这些镜像',
             create: '添加镜像',

@@ -8,7 +8,7 @@ import { retiredDefaultSystemImage } from '../lib/retired-system-images.js'
 
 export type DefaultImage = { remoteAlias: string; architecture: string; instanceType: string; hidden?: boolean }
 export type PreloadTarget = { alias: string; architecture: 'x86_64' | 'aarch64'; type: 'container' | 'vm' }
-export type PreloadState = { schemaVersion: 1; phase: 'running' | 'failed' | 'complete'; checkedAt: string;
+export type PreloadState = { schemaVersion: 1; phase: 'deferred' | 'running' | 'failed' | 'complete'; checkedAt: string;
   total: number; completed: number; unavailable: number; failures: Array<PreloadTarget & { code: string }> }
 const directory = () => resolve(process.env.SYSTEM_IMAGE_CACHE_DIR || '/var/lib/incudal-images')
 export function defaultImagePreloadTargets(images: DefaultImage[]): PreloadTarget[] {
@@ -43,7 +43,7 @@ export async function readImagePreloadState(): Promise<PreloadState | null> {
       const state = JSON.parse(await descriptor.readFile('utf8')) as PreloadState
       const after = await descriptor.stat()
       if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs || state.schemaVersion !== 1 ||
-        !['running', 'failed', 'complete'].includes(state.phase) || !Number.isSafeInteger(state.total) || state.total < 0 ||
+        !['deferred', 'running', 'failed', 'complete'].includes(state.phase) || !Number.isSafeInteger(state.total) || state.total < 0 ||
         !Number.isSafeInteger(state.completed) || !Number.isSafeInteger(state.unavailable) || state.completed < 0 || state.unavailable < 0 ||
         state.completed + state.unavailable > state.total || !Array.isArray(state.failures) ||
         (state.phase === 'complete' && (!state.completed || state.completed + state.unavailable !== state.total || state.failures.length))) throw Error('SYSTEM_IMAGE_PRELOAD_STATE_INVALID')

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { constants, createReadStream } from 'node:fs'
 import { lstat, mkdir, open, readFile, rename, rm, writeFile, statfs } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -10,8 +10,21 @@ export type CachedSystemImage = { version: 1; alias: string; architecture: 'x86_
   fingerprint: string; parts: CachedImagePart[] }
 const inFlight = new Map<string, Promise<CachedSystemImage>>()
 const downloading = new Map<string, Promise<string>>()
+const partTransfers = new Map<string, number>()
+const diskReservations = new Map<string, number>()
+const transferPlans = new Map<string, { parts: CachedImagePart[]; complete: Set<string> }>()
 const root = () => resolve(process.env.SYSTEM_IMAGE_CACHE_DIR || '/var/lib/incudal-images')
 const imageKey = (alias: string, architecture: string, type: string) => createHash('sha256').update(JSON.stringify([alias, architecture, type])).digest('hex')
+export function systemImageCacheDirectory() { return root() }
+export function imageCacheDiskFits(free: number, size: number, pending: number) {
+  return [free, size, pending].every(value => Number.isSafeInteger(value) && value >= 0) && free >= size + pending + 512 * 1024 ** 2
+}
+export function systemImageTransferProgress(alias: string, architecture: string, type: 'container' | 'vm') {
+  const arch = ['aarch64', 'arm64'].includes(architecture) ? 'aarch64' : 'x86_64'
+  const plan = transferPlans.get(root() + ':' + imageKey(alias, arch, type))
+  return plan ? { receivedBytes: plan.parts.reduce((sum, part) => sum + (plan.complete.has(part.sha256) ? part.size : Math.min(part.size, partTransfers.get(root() + ':' + part.sha256) || 0)), 0),
+    totalBytes: plan.parts.reduce((sum, part) => sum + part.size, 0) } : { receivedBytes: 0, totalBytes: 0 }
+}
 const validHash = (hash: unknown): hash is string => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)
 const transientStatuses = new Set([408, 429, 500, 502, 503, 504])
 class TransientImageSourceError extends Error {}
@@ -72,8 +85,12 @@ async function downloadPart(url: string, sha256: string, size: number, signal?: 
     if (info.isFile() && !info.isSymbolicLink() && info.size === size && await hashImageFile(target) === sha256) return target
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
   const space = await statfs(root())
-  if (space.bavail * space.bsize < size + 512 * 1024 ** 2) throw Error('SYSTEM_IMAGE_CACHE_DISK_LOW')
-  return fetchImageSource(url, 300000, signal, 'follow', async (response, bounded) => {
+  const reservationKey = root() + ':' + sha256
+  const pendingBytes = [...diskReservations].filter(([key]) => key.startsWith(root() + ':'))
+    .reduce((sum, [key, bytes]) => sum + Math.max(0, bytes - (partTransfers.get(key) || 0)), 0)
+  if (!imageCacheDiskFits(space.bavail * space.bsize, size, pendingBytes)) throw Error('SYSTEM_IMAGE_CACHE_DISK_LOW')
+  diskReservations.set(reservationKey, size)
+  try { return await fetchImageSource(url, 300000, signal, 'follow', async (response, bounded) => {
     if (!response.ok || !response.body) throw Error('SYSTEM_IMAGE_DOWNLOAD_FAILED')
     const temporary = target + '.' + randomUUID() + '.download'
     const descriptor = await open(temporary, 'wx', 0o640)
@@ -88,6 +105,7 @@ async function downloadPart(url: string, sha256: string, size: number, signal?: 
           if (!written.bytesWritten) throw Error('SYSTEM_IMAGE_CACHE_WRITE_FAILED')
           offset += written.bytesWritten
         }
+        partTransfers.set(reservationKey, received)
       }
       await descriptor.sync(); await descriptor.close()
       if (received !== size || await hashImageFile(temporary) !== sha256) throw Error('SYSTEM_IMAGE_HASH_MISMATCH')
@@ -95,7 +113,8 @@ async function downloadPart(url: string, sha256: string, size: number, signal?: 
       await rename(temporary, target)
       return target
     } catch (error) { await descriptor.close().catch(() => {}); await rm(temporary, { force: true }); throw error }
-  })
+    finally { partTransfers.delete(root() + ':' + sha256) }
+  }) } finally { diskReservations.delete(reservationKey) }
 }
 async function save(key: string, image: CachedSystemImage) {
   const temporary = join(root(), key + '.' + randomUUID() + '.json')
@@ -145,11 +164,15 @@ async function officialImage(alias: string, architecture: 'x86_64' | 'aarch64', 
   const metadata = Object.values(items || {}).find((item: any) => item.ftype === 'incus.tar.xz') as any
   const filesystem = Object.values(items || {}).find((item: any) => item.ftype === (type === 'container' ? 'root.tar.xz' : 'disk-kvm.img')) as any
   if (!metadata || !filesystem) throw Error('SYSTEM_IMAGE_TYPE_UNAVAILABLE')
+  if ([metadata, filesystem].some(item => !validHash(item.sha256) || !Number.isSafeInteger(item.size) || item.size <= 0 || item.size > 4 * 1024 ** 3)) throw Error('SYSTEM_IMAGE_SOURCE_INVALID')
   const parts: CachedImagePart[] = []
+  const plan = { parts: [metadata, filesystem].map(item => ({ file: item.sha256 + '.image', sha256: item.sha256, size: item.size })), complete: new Set<string>() }
+  transferPlans.set(root() + ':' + imageKey(alias, architecture, type), plan)
   for (const item of [metadata, filesystem]) {
     if (typeof item.path !== 'string' || !/^images\/[a-zA-Z0-9_:./-]+$/.test(item.path) || item.path.split('/').includes('..')) throw Error('SYSTEM_IMAGE_PATH_INVALID')
     const url = 'https://images.linuxcontainers.org/' + item.path
     await download(url, item.sha256, item.size, signal)
+    plan.complete.add(item.sha256)
     parts.push({ file: item.sha256 + '.image', sha256: item.sha256, size: item.size, url })
   }
   const hash = createHash('sha256')
@@ -184,22 +207,48 @@ export async function cacheSystemImage(alias: string, architecture: string, type
       // Exact original URLs/hashes can repair data without changing its pin.
       if (receipt && receipt.parts.every(part =>
         typeof part.url === 'string' && /^https:\/\/images\.linuxcontainers\.org\/images\/[a-zA-Z0-9_:./-]+$/.test(part.url) && !part.url.split('/').includes('..'))) {
-        for (const part of receipt.parts) await download(part.url!, part.sha256, part.size, signal)
+        const plan = { parts: receipt.parts, complete: new Set<string>() }
+        transferPlans.set(flightKey, plan)
+        for (const part of receipt.parts) { await download(part.url!, part.sha256, part.size, signal); plan.complete.add(part.sha256) }
         if (await verifyParts(receipt)) return receipt
       }
       const image = await officialImage(alias, arch, type, signal)
       signal?.throwIfAborted()
       await save(key, image); return image
     })()
-    inFlight.set(flightKey, pending); pending.finally(() => inFlight.delete(flightKey)).catch(() => {})
+    inFlight.set(flightKey, pending); pending.finally(() => { inFlight.delete(flightKey); transferPlans.delete(flightKey) }).catch(() => {})
   }
   return pending
 }
 
-export async function cachedSystemImagePresent(alias: string, architecture: string, type: 'container' | 'vm'): Promise<boolean> {
-  if (retiredDefaultSystemImage(alias) || !['x86_64', 'aarch64', 'amd64', 'arm64'].includes(architecture)) return false
+/** Receipts are written only after complete SHA verification. Listing checks the
+ * original receipt and file metadata; actual use still rechecks every SHA. */
+export async function cachedSystemImageInfo(alias: string, architecture: string, type: 'container' | 'vm'): Promise<{ bytes: number; fingerprint: string } | null> {
+  if (!alias.startsWith('images:') || retiredDefaultSystemImage(alias) || !['x86_64', 'aarch64', 'amd64', 'arm64'].includes(architecture)) return null
   const arch = ['aarch64', 'arm64'].includes(architecture) ? 'aarch64' : 'x86_64'
-  try { const path = join(root(), imageKey(alias, arch, type) + '.json'), info = await lstat(path); if (!info.isFile() || info.isSymbolicLink() || info.size > 8192) return false
-    const image = JSON.parse(await readFile(path, 'utf8')); validateReceipt(image, alias, arch, type); return true
-  } catch { return false }
+  if (process.env.NODE_ENV === 'production' && root() !== '/var/lib/incudal-images') throw Error('SYSTEM_IMAGE_CACHE_DIRECTORY_INVALID')
+  try {
+    const parent = await lstat(root())
+    if (!parent.isDirectory() || parent.isSymbolicLink()) throw Error('SYSTEM_IMAGE_CACHE_DIRECTORY_INVALID')
+    const path = join(root(), imageKey(alias, arch, type) + '.json'), named = await lstat(path)
+    if (!named.isFile() || named.isSymbolicLink() || named.nlink !== 1 || named.size > 8192) throw Error('SYSTEM_IMAGE_RECEIPT_INVALID')
+    const descriptor = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+    let image: CachedSystemImage
+    try {
+      const before = await descriptor.stat()
+      if (before.ino !== named.ino || before.dev !== named.dev || before.size > 8192 || before.nlink !== 1 || (process.platform !== 'win32' && before.mode & 0o022)) throw Error('SYSTEM_IMAGE_RECEIPT_INVALID')
+      image = JSON.parse(await descriptor.readFile('utf8')); validateReceipt(image, alias, arch, type)
+      const after = await descriptor.stat()
+      if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) throw Error('SYSTEM_IMAGE_RECEIPT_INVALID')
+    } finally { await descriptor.close() }
+    for (const part of image.parts) {
+      const info = await lstat(await imagePartPath(part))
+      if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || (process.platform !== 'win32' && info.mode & 0o022)) throw Error('SYSTEM_IMAGE_CACHE_FILE_INVALID')
+      if (info.size !== part.size) return null
+    }
+    return { bytes: image.parts.reduce((sum, part) => sum + part.size, 0), fingerprint: image.fingerprint }
+  } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error }
+}
+export async function cachedSystemImagePresent(alias: string, architecture: string, type: 'container' | 'vm'): Promise<boolean> {
+  try { return Boolean(await cachedSystemImageInfo(alias, architecture, type)) } catch { return false }
 }

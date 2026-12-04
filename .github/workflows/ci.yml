@@ -172,6 +172,9 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      - name: Administrator image downloads and responsive controls
+        run: pnpm --filter server test:system-image-download-ui
+
       - name: Repository and installer guards
         run: |
           node scripts/test-panel-package-signature.mjs

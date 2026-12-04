@@ -69,6 +69,7 @@ const EXCLUDED_FROM_SUITE = new Map([
   ['test:host-recovery-ui', 'requires Chrome/Edge and local Vue fixture; real recovery dialog request, stale receipt, retry, keyboard and desktop/mobile layout'],
   ['test:pool-disk-preparation', 'requires isolated local PostgreSQL and pinned mTLS; real empty host conversion, occupied protection and lost-response continuation'],
   ['test:system-image-transport', 'requires OpenSSL; isolated mTLS official image multipart, dual architecture, concurrent import, offline cache reuse and retired-image rejection'],
+  ['test:system-image-download-ui', 'requires Chrome and Vite; real admin app, image routes and cache files with isolated database/catalog/upstream fixtures; 3 locales and widths, 44px controls, progress/retry, authorization/recovery gates and stale list acceptance'],
   ['test:expiry-enforcement-regressions', 'requires empty local *_expiry_test PostgreSQL and OpenSSL; real expiry worker, PAT, terminal WebSocket, stop/delete, plan/lease/lane failures and renewal restoration'],
   ['test:expiry-concurrency-regressions', 'requires empty local *_expiry_test PostgreSQL and OpenSSL; actual row-lock renew/stop/deletion races, recovery lock ordering, nanosecond identity precision and dedicated-host residual cleanup'],
   ['test:guest-network-clock-transport', 'requires OpenSSL and a local mTLS server; authentic Incus Date, stale receipts, missing pin/header and excessive skew'],

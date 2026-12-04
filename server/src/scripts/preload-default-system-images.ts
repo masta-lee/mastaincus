@@ -4,10 +4,15 @@ import { join } from 'node:path'
 
 async function main() {
   const mode = process.argv[2]
-  if (!['--fresh', '--resume'].includes(mode || '')) throw Error('SYSTEM_IMAGE_PRELOAD_MODE_INVALID')
+  if (!['--fresh', '--resume', '--defer'].includes(mode || '')) throw Error('SYSTEM_IMAGE_PRELOAD_MODE_INVALID')
   const previous = await readImagePreloadState()
-  if (mode === '--resume' && (!previous || previous.phase === 'complete')) {
+  if (mode === '--resume') {
     console.log('[SystemImagePreload] 已有安装保留原镜像库，无需重新预取')
+    return
+  }
+  if (mode === '--defer') {
+    if (previous?.phase !== 'complete') await writeImagePreloadState({ ...(previous || { schemaVersion: 1, total: 0, completed: 0, unavailable: 0, failures: [] }), phase: 'deferred', checkedAt: new Date().toISOString() })
+    console.log('[SystemImagePreload] 稍后可在后台镜像页下载')
     return
   }
   await writeImagePreloadState({ schemaVersion: 1, phase: 'running', checkedAt: new Date().toISOString(), total: 0, completed: 0, unavailable: 0, failures: [] })
@@ -44,5 +49,5 @@ async function main() {
 }
 main().catch(async () => {
   try { const state = await readImagePreloadState(); if (state && state.phase !== 'complete') await writeImagePreloadState({ ...state, phase: 'failed' }) } catch { /* Preserve an invalid or unwritable marker for diagnosis. */ }
-  console.error('SYSTEM_IMAGE_PRELOAD_INCOMPLETE：首装镜像库尚未全部准备，重新运行安装可复用已保存文件并续接'); process.exitCode = 1
+  console.error('SYSTEM_IMAGE_PRELOAD_INCOMPLETE：镜像下载未全部完成，可在后台继续下载；已保存文件保留'); process.exitCode = 1
 })

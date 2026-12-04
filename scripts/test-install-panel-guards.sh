@@ -432,7 +432,7 @@ resume_cases=(
     fresh-apt-failed fresh-dependency-tools-failed fresh-dependency-node-failed fresh-dependency-pnpm-failed
     fresh-dependency-postgres-failed fresh-dependency-redis-failed fresh-dependency-user-failed
     fresh-git-failed fresh-certificate-failed fresh-database-failed fresh-redis-failed fresh-env-failed
-    fresh-controller-failed fresh-service-failed fresh-root-unit-failed fresh-migration-failed fresh-images-failed
+    fresh-controller-failed fresh-service-failed fresh-root-unit-failed fresh-migration-failed fresh-images-choice-failed
     fresh-network-read-failed fresh-nginx-failed fresh-cf-failed fresh-gateway-failed fresh-start-failed fresh-result-failed
 )
 resume_executed=0
@@ -621,7 +621,7 @@ for resume_case in "${resume_cases[@]}"; do
     create_service() { configured_action service; }
     create_online_update_service() { configured_action root-unit; }
     run_migrations() { configured_action migration; }
-    preload_default_system_images() { [[ "$1" == --fresh ]]; configured_action images; }
+    configure_initial_system_images() { configured_action images-choice; }
     configure_host_pool_gateway() { configured_action gateway; }
     start_service() { configured_action start; }
     show_result() { configured_action result; }
@@ -679,7 +679,7 @@ INSTALL_RESUME_GUARD
             first_config=$(grep -n '^configuration:' "$resume_root/trace" | head -n 1 | cut -d: -f1)
             [[ "$verified_line" -lt "$first_config" ]]
             grep -Fxq configuration:result "$resume_root/trace"
-            preload_line=$(grep -nFx configuration:images "$resume_root/trace" | cut -d: -f1)
+            preload_line=$(grep -nFx configuration:images-choice "$resume_root/trace" | cut -d: -f1)
             start_line=$(grep -nFx configuration:start "$resume_root/trace" | cut -d: -f1)
             [[ "$preload_line" -lt "$start_line" ]]
             if [[ "$resume_case" == partial-env* ]]; then grep -Fxq retained-db-password "$resume_root/trace"; fi
@@ -1464,5 +1464,50 @@ done
     ! grep -Fq '部署成功' "$WORK_DIR/cf-result"
     grep -Fq '尚未全部验证通过' "$WORK_DIR/cf-result"
 )
+
+declare -f configure_initial_system_images > "$WORK_DIR/image-choice-function.sh"
+image_choice_cases=(now later default-now default-later default-empty eof download-failed marker-failed invalid-choice unverified unsafe-program legacy)
+for image_choice_case in "${image_choice_cases[@]}"; do
+    choice_root="$WORK_DIR/image-choice-$image_choice_case"
+    mkdir -p "$choice_root"
+    bash -s -- "$WORK_DIR/image-choice-function.sh" "$choice_root" "$image_choice_case" <<'IMAGE_CHOICE_GUARD'
+    set -Eeuo pipefail
+    source "$1"
+    choice_root="$2"; choice_case="$3"
+    RELEASE_VERIFIED_THIS_RUN=true; VERIFIED_LEGACY_DATABASE_PACKAGE=''
+    INCUDAL_DOWNLOAD_SYSTEM_IMAGES=now; answer=''
+    error() { printf 'error:%s\n' "$*" >> "$choice_root/trace"; }
+    warn() { printf 'warn:%s\n' "$*" >> "$choice_root/trace"; }
+    preload_default_system_images() {
+        printf 'mode:%s\n' "$1" >> "$choice_root/trace"
+        [[ "$1" == --fresh || "$1" == --defer ]]
+        case "$choice_case" in download-failed|marker-failed) return 1 ;; unsafe-program) return 2 ;; esac
+        return 0
+    }
+    case "$choice_case" in
+        later|marker-failed) INCUDAL_DOWNLOAD_SYSTEM_IMAGES=later ;;
+        default-now) INCUDAL_DOWNLOAD_SYSTEM_IMAGES=ask; answer=1 ;;
+        default-later) INCUDAL_DOWNLOAD_SYSTEM_IMAGES=ask; answer=2 ;;
+        default-empty|eof) INCUDAL_DOWNLOAD_SYSTEM_IMAGES=ask ;;
+        invalid-choice) INCUDAL_DOWNLOAD_SYSTEM_IMAGES=invalid ;;
+        unverified) RELEASE_VERIFIED_THIS_RUN=false ;;
+        legacy) VERIFIED_LEGACY_DATABASE_PACKAGE=v1.8.14; INCUDAL_DOWNLOAD_SYSTEM_IMAGES=ask ;;
+    esac
+    if [[ "$choice_case" == eof ]]; then
+        if configure_initial_system_images </dev/null > "$choice_root/output" 2>&1; then result=0; else result=$?; fi
+    else
+        if configure_initial_system_images <<< "$answer" > "$choice_root/output" 2>&1; then result=0; else result=$?; fi
+    fi
+    case "$choice_case" in
+        unverified|invalid-choice) [[ "$result" == 2 ]]; ! grep -q '^mode:' "$choice_root/trace" 2>/dev/null ;;
+        unsafe-program) [[ "$result" == 2 ]]; ! grep -q '^warn:' "$choice_root/trace" ;;
+        legacy) [[ "$result" == 0 && ! -e "$choice_root/trace" ]] ;;
+        later|default-later|default-empty|eof|marker-failed) [[ "$result" == 0 ]]; grep -Fxq 'mode:--defer' "$choice_root/trace" ;;
+        *) [[ "$result" == 0 ]]; grep -Fxq 'mode:--fresh' "$choice_root/trace" ;;
+    esac
+    if [[ "$choice_case" == download-failed || "$choice_case" == marker-failed ]]; then grep -q '^warn:' "$choice_root/trace"; fi
+IMAGE_CHOICE_GUARD
+done
+printf 'PASS optional system-image install choice: %s cases; later/default/EOF accepted, unfinished downloads retain cache, signature/program failures still stop\n' "${#image_choice_cases[@]}"
 
 echo "install-panel guards passed (including CF setup, secret handling and layered diagnostics)"

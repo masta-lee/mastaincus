@@ -60,6 +60,11 @@ try {
   assert.equal(again.phase, 'complete'); assert.equal(again.completed, 4); assert.equal(reads, initialReads)
   const program = `import {preloadDefaultSystemImages} from './src/services/system-image-preload.ts'; globalThis.fetch=async()=>{throw Error('upstream download forbidden')}; const state=await preloadDefaultSystemImages(${JSON.stringify(images)}); if(state.phase!=='complete'||state.completed!==4)throw Error('all defaults not available from original cache')`
   await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', program], { cwd: process.cwd(), env: process.env, timeout: 30000 })
+  const deferred = join(directory, 'deferred-install')
+  const deferProgram = `globalThis.fetch=async()=>{throw Error('deferred install cannot download')};process.argv=['node','preload-default-system-images','--defer'];await import('./src/scripts/preload-default-system-images.ts')`
+  await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', deferProgram], { cwd: process.cwd(), env: { ...process.env, NODE_ENV: 'test', SYSTEM_IMAGE_CACHE_DIR: deferred }, timeout: 30000 })
+  const deferredState = JSON.parse(await readFile(join(deferred, 'preload-state.json'), 'utf8'))
+  assert.equal(deferredState.phase, 'deferred'); assert.equal(deferredState.completed, 0)
   const failed = await preloadDefaultSystemImages(images, { available: async () => true, cache: async () => { throw Error('SYSTEM_IMAGE_HASH_MISMATCH') } })
   assert.equal(failed.phase, 'failed'); assert.equal(failed.failures.length, 4); assert.equal(failed.completed, 0)
   const unknown = await preloadDefaultSystemImages(images, { available: async () => null, cache: async () => { throw Error('SYSTEM_IMAGE_CATALOG_UNAVAILABLE') } })
@@ -84,10 +89,10 @@ try {
   } catch (error) { if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code || '')) throw error }
   const installer = await readFile('../scripts/install-panel.sh', 'utf8')
   const fresh = installer.slice(installer.indexOf('\ndo_install()'), installer.indexOf('\nmain()'))
-  assert.ok(fresh.indexOf('preload_default_system_images --fresh') > fresh.indexOf('run_migrations ||'))
-  assert.ok(fresh.indexOf('preload_default_system_images --fresh') < fresh.indexOf('start_service ||'))
-  assert.ok(fresh.indexOf('preload_default_system_images --fresh') < fresh.indexOf('show_result ||'))
+  assert.ok(fresh.indexOf('configure_initial_system_images ||') > fresh.indexOf('run_migrations ||'))
+  assert.ok(fresh.indexOf('configure_initial_system_images ||') < fresh.indexOf('start_service ||'))
+  assert.ok(fresh.indexOf('configure_initial_system_images ||') < fresh.indexOf('show_result ||'))
   const upgrade = installer.slice(installer.indexOf('\ndo_upgrade()'), installer.indexOf('\ndo_uninstall()'))
   assert.ok(upgrade.includes('preload_default_system_images --resume') && !upgrade.includes('preload_default_system_images --fresh'))
-  console.log('PASS first-install default images: both architectures and types ready before success, durable state, upstream-free reuse across processes, strict failure/cancellation and original-cache preservation')
+  console.log('PASS optional first-install images: full architecture/type plan, durable state, upstream-free reuse across processes, explicit download failure/cancellation and original-cache preservation')
 } finally { globalThis.fetch = originalFetch; assert.ok(resolve(directory).startsWith(logs + sep)); await rm(directory, { recursive: true, force: true }) }

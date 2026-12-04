@@ -20,8 +20,8 @@ assert.ok(
 
 assert.equal(
   routeSource.match(/const id = parsePositiveRouteId\(request\.params\.id\)/g)?.length ?? 0,
-  2,
-  'image admin update/delete routes must strictly validate path IDs'
+  3,
+  'image admin update/delete/download routes must strictly validate path IDs'
 )
 
 for (const forbiddenPattern of [

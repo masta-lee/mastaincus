@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, onActivated, onDeactivated, onBeforeUnmount, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import api from '@/api/admin'
 import { useToast } from '@/stores/toast'
 import { useThemeStore } from '@/stores/theme'
 import DistroIcon from '@/components/icons/DistroIcon.vue'
+import SystemImageDownloadControl from '@/components/SystemImageDownloadControl.vue'
+import { useAuthStore } from '@/stores/auth'
 import type { SystemImage, CreateSystemImageRequest, UpdateSystemImageRequest } from '@/types/api'
 
 const { t } = useI18n()
 const toast = useToast()
 const themeStore = useThemeStore()
+const auth = useAuthStore()
 
 // 状态
 const loading = ref(true)
@@ -18,6 +21,20 @@ const images = ref<SystemImage[]>([])
 const showModal = ref(false)
 const editingImage = ref<SystemImage | null>(null)
 const activeArchitecture = ref<'all' | 'x86_64' | 'aarch64'>('all')
+const pendingDownloads = ref<Record<number, number>>({})
+let active = true, viewGeneration = 0, listSequence = 0, downloadSequence = 0, refreshFailures = 0
+let refreshTimer: ReturnType<typeof setTimeout> | undefined
+
+function scheduleRefresh() {
+  if (refreshTimer) clearTimeout(refreshTimer)
+  refreshTimer = undefined
+  if (!active || !images.value.some(image => ['queued', 'downloading'].includes(image.download?.status || ''))) return
+  refreshTimer = setTimeout(() => {
+    if (!active) return
+    if (document.hidden) { scheduleRefresh(); return }
+    void loadImages(true)
+  }, Math.min(30000, 2000 * 2 ** Math.min(refreshFailures, 4)))
+}
 
 // 表单
 interface ImageForm {
@@ -101,16 +118,61 @@ function getInstanceTypeBadgeClass(instanceType?: string): string {
 }
 
 // 加载镜像列表
-async function loadImages(): Promise<void> {
-  loading.value = true
+async function loadImages(background = false): Promise<void> {
+  const sequence = ++listSequence, generation = viewGeneration, context = auth.captureAuthentication()
+  if (!active || !context.aligned || !auth.isAdmin || !auth.token) { loading.value = false; return }
+  if (refreshTimer) clearTimeout(refreshTimer)
+  refreshTimer = undefined
+  if (!background && !images.value.length) loading.value = true
   try {
     const response = await api.images.list()
+    if (!active || generation !== viewGeneration || sequence !== listSequence || !context.current() || !auth.isAdmin) return
+    if (!response.success || !Array.isArray(response.images)) throw Error('IMAGE_LIST_INVALID')
     images.value = response.images || []
+    refreshFailures = 0
   } catch (err: any) {
-    toast.error(err.message || t('admin.images.loadFailed'))
+    if (!active || generation !== viewGeneration || sequence !== listSequence || !context.current()) return
+    refreshFailures++
+    if (!background) toast.error(err.message || t('admin.images.loadFailed'))
+    if ([401, 403].includes(err.response?.status || err.status)) { pauseDownloads(); return }
   } finally {
-    loading.value = false
+    if (active && generation === viewGeneration && sequence === listSequence && context.current()) {
+      loading.value = false
+      scheduleRefresh()
+    }
   }
+}
+
+async function downloadImage(image: SystemImage): Promise<void> {
+  const context = auth.captureAuthentication(), generation = viewGeneration
+  if (!active || !auth.isAdmin || !auth.token || !context.aligned || pendingDownloads.value[image.id] ||
+    ['ready', 'queued', 'downloading', 'unsupported'].includes(image.download?.status || '')) return
+  const request = ++downloadSequence
+  pendingDownloads.value[image.id] = request
+  listSequence++
+  if (refreshTimer) clearTimeout(refreshTimer)
+  refreshTimer = undefined
+  const target = { id: image.id, remoteAlias: image.remoteAlias, architecture: image.architecture, instanceType: image.instanceType }
+  try {
+    const response = await api.images.download(image.id)
+    if (!active || generation !== viewGeneration || !context.current() || !auth.isAdmin) return
+    const current = images.value.find(row => row.id === target.id && row.remoteAlias === target.remoteAlias && row.architecture === target.architecture && row.instanceType === target.instanceType)
+    if (current) current.download = response.download
+    else await loadImages(true)
+    scheduleRefresh()
+  } catch {
+    if (active && generation === viewGeneration && context.current() && auth.isAdmin) toast.error(t('admin.images.cache.failed'))
+  } finally {
+    if (pendingDownloads.value[image.id] === request) delete pendingDownloads.value[image.id]
+    if (active && generation === viewGeneration && context.current()) scheduleRefresh()
+  }
+}
+
+function pauseDownloads() {
+  active = false; viewGeneration++; listSequence++
+  if (refreshTimer) clearTimeout(refreshTimer)
+  refreshTimer = undefined
+  pendingDownloads.value = {}
 }
 
 // 打开创建弹窗
@@ -212,24 +274,21 @@ async function deleteImage(image: SystemImage): Promise<void> {
 onMounted(() => {
   loadImages()
 })
+onActivated(() => {
+  if (active) return
+  active = true
+  void loadImages(true)
+})
+onDeactivated(pauseDownloads)
+onBeforeUnmount(pauseDownloads)
 </script>
 
 <template>
-  <div class="kawaii-page nimbus-view space-y-6 animate-fade-in">
+  <div class="kawaii-page nimbus-view space-y-6">
     <!-- Header -->
-    <header class="flex flex-col gap-4 border-b border-themed pb-5 sm:flex-row sm:items-center sm:justify-between">
-      <div class="flex items-start gap-3">
-        <span class="hidden h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-500/10 text-primary-500 sm:flex">
-          <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909M18 15.75h.008v.008H18v-.008zM6 6h12a2.25 2.25 0 012.25 2.25v9A2.25 2.25 0 0118 19.5H6a2.25 2.25 0 01-2.25-2.25v-9A2.25 2.25 0 016 6z" />
-          </svg>
-        </span>
-        <div>
-          <h1 class="text-xl font-semibold text-themed sm:text-2xl">{{ t('admin.images.title') }}</h1>
-          <p class="mt-1 text-sm text-themed-muted">{{ t('admin.images.description') }}</p>
-        </div>
-      </div>
-      <button class="btn-primary shrink-0 whitespace-nowrap" @click="openCreateModal">
+    <header class="flex items-center justify-between gap-4 border-b border-themed pb-5">
+      <h1 class="text-xl font-semibold text-themed sm:text-2xl">{{ t('admin.images.title') }}</h1>
+      <button type="button" class="btn-primary min-h-11 shrink-0 whitespace-nowrap" @click="openCreateModal">
         <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
         </svg>
@@ -250,9 +309,9 @@ onMounted(() => {
           v-for="tab in architectureTabs"
           :key="tab.value"
           type="button"
-          class="inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors"
+          class="inline-flex min-h-11 items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors"
           :class="activeArchitecture === tab.value
-            ? 'border-primary-500 bg-primary-500/10 text-primary-600 dark:text-primary-300'
+            ? 'border-gray-900 bg-gray-100 text-gray-950 dark:border-gray-100 dark:bg-gray-900 dark:text-gray-50'
             : 'border-themed bg-themed-surface text-themed-muted hover:bg-themed-hover hover:text-themed'"
           @click="activeArchitecture = tab.value"
         >
@@ -260,7 +319,7 @@ onMounted(() => {
           <span
             class="rounded-full px-1.5 py-0.5 font-mono text-2xs tabular-nums"
             :class="activeArchitecture === tab.value
-              ? 'bg-primary-500/15 text-primary-600 dark:text-primary-300'
+              ? 'bg-themed-secondary text-themed'
               : 'bg-themed-secondary text-themed-muted'"
           >
             {{ getArchitectureCount(tab.value) }}
@@ -284,31 +343,28 @@ onMounted(() => {
             v-for="image in filteredImages"
             :key="image.id"
             class="card p-4"
-            :class="image.hidden ? 'opacity-70' : ''"
           >
             <div class="flex items-start justify-between gap-3">
               <div class="flex min-w-0 items-center gap-3">
-                <DistroIcon :distro="image.icon" :size="32" />
+                <DistroIcon class="image-distro-icon" :distro="image.icon" :size="32" />
                 <div class="min-w-0">
-                  <div class="truncate text-sm font-medium text-themed">{{ image.name }}</div>
-                  <div class="truncate font-mono text-xs text-themed-muted">{{ image.remoteAlias }}</div>
+                  <div class="break-words text-sm font-medium text-themed" :title="image.name">{{ image.name }}</div>
+                  <div class="truncate font-mono text-xs text-themed-muted" :title="image.remoteAlias">{{ image.remoteAlias }}</div>
                 </div>
               </div>
               <span
                 class="shrink-0 px-2 py-1 text-xs rounded-full"
-                :class="image.hidden
-                  ? (themeStore.isDark ? 'bg-gray-800 text-gray-400' : 'bg-gray-100 text-gray-600')
-                  : (themeStore.isDark ? 'bg-green-900/50 text-green-400' : 'bg-green-100 text-green-700')"
+                :class="themeStore.isDark ? 'bg-gray-800 text-gray-300' : 'bg-gray-100 text-gray-700'"
               >
                 {{ image.hidden ? t('admin.images.statusHidden') : t('admin.images.statusVisible') }}
               </span>
             </div>
 
-            <div class="mt-4 grid grid-cols-2 gap-3 text-sm">
+            <div class="mt-4 grid grid-cols-3 gap-2 text-sm">
               <div>
                 <div class="text-xs text-themed-muted">{{ t('admin.images.fields.architecture') }}</div>
                 <span
-                  class="mt-1 inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium"
+                  class="mt-1 inline-flex items-center rounded-full px-1.5 py-1 text-xs font-medium"
                   :class="getArchitectureBadgeClass(image.architecture)"
                 >
                   {{ image.architecture }}
@@ -317,7 +373,7 @@ onMounted(() => {
               <div>
                 <div class="text-xs text-themed-muted">{{ t('admin.images.fields.instanceType') }}</div>
                 <span
-                  class="mt-1 inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium"
+                  class="mt-1 inline-flex items-center rounded-full px-1.5 py-1 text-xs font-medium"
                   :class="getInstanceTypeBadgeClass(image.instanceType)"
                 >
                   {{ image.instanceType === 'container' ? t('admin.images.typeContainer') : image.instanceType === 'vm' ? t('admin.images.typeVm') : t('admin.images.typeBoth') }}
@@ -329,9 +385,11 @@ onMounted(() => {
               </div>
             </div>
 
-            <div class="mt-4 flex justify-end gap-2 border-t border-themed pt-3">
+            <div class="mt-4 flex items-start justify-between gap-3 border-t border-themed pt-3">
+              <SystemImageDownloadControl class="min-w-0 flex-1" :download="image.download" :name="image.name" :busy="Boolean(pendingDownloads[image.id])" @download="downloadImage(image)" />
+              <div class="flex shrink-0 items-center gap-1">
               <button
-                class="p-1.5 rounded transition-colors"
+                type="button" class="inline-flex min-h-11 min-w-11 items-center justify-center rounded transition-colors"
                 :class="themeStore.isDark ? 'hover:bg-gray-800' : 'hover:bg-gray-100'"
                 :title="image.hidden ? t('admin.images.show') : t('admin.images.hide')"
                 @click="toggleHidden(image)"
@@ -345,7 +403,7 @@ onMounted(() => {
                 </svg>
               </button>
               <button
-                class="p-1.5 rounded transition-colors"
+                type="button" class="inline-flex min-h-11 min-w-11 items-center justify-center rounded transition-colors"
                 :class="themeStore.isDark ? 'hover:bg-gray-800' : 'hover:bg-gray-100'"
                 :title="t('common.edit')"
                 @click="openEditModal(image)"
@@ -355,7 +413,7 @@ onMounted(() => {
                 </svg>
               </button>
               <button
-                class="p-1.5 rounded transition-colors"
+                type="button" class="inline-flex min-h-11 min-w-11 items-center justify-center rounded transition-colors"
                 :class="themeStore.isDark ? 'hover:bg-rose-900/50' : 'hover:bg-rose-50'"
                 :title="t('common.delete')"
                 @click="deleteImage(image)"
@@ -364,6 +422,7 @@ onMounted(() => {
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                 </svg>
               </button>
+              </div>
             </div>
           </div>
         </div>
@@ -371,15 +430,16 @@ onMounted(() => {
         <div class="card hidden overflow-hidden lg:block">
           <table class="w-full table-fixed">
             <thead>
-              <tr class="border-b border-themed bg-themed-secondary/60 text-left text-2xs font-medium uppercase tracking-wide text-themed-muted">
-                <th class="w-[7%] px-4 py-3">{{ t('admin.images.fields.icon') }}</th>
-                <th class="w-[17%] px-4 py-3">{{ t('admin.images.fields.name') }}</th>
-                <th class="w-[22%] px-4 py-3">{{ t('admin.images.fields.remoteAlias') }}</th>
-                <th class="w-[13%] px-4 py-3">{{ t('admin.images.fields.architecture') }}</th>
-                <th class="w-[13%] px-4 py-3">{{ t('admin.images.fields.instanceType') }}</th>
-                <th class="w-[8%] px-4 py-3">{{ t('admin.images.fields.sortOrder') }}</th>
-                <th class="w-[8%] px-4 py-3">{{ t('admin.images.fields.status') }}</th>
-                <th class="w-[12%] px-4 py-3 text-right">{{ t('common.actions') }}</th>
+              <!-- 6 + 22 + 12 + 10 + 18 + 6 + 8 + 18 = 100%. -->
+              <tr class="border-b border-themed text-left text-xs font-medium text-themed-muted">
+                <th scope="col" class="w-[6%] px-2 py-3">{{ t('admin.images.fields.icon') }}</th>
+                <th scope="col" class="w-[22%] px-3 py-3">{{ t('admin.images.fields.name') }}</th>
+                <th scope="col" class="w-[12%] px-2 py-3">{{ t('admin.images.fields.architecture') }}</th>
+                <th scope="col" class="w-[10%] px-2 py-3">{{ t('admin.images.fields.instanceType') }}</th>
+                <th scope="col" class="w-[18%] px-3 py-3">{{ t('admin.images.cache.title') }}</th>
+                <th scope="col" class="w-[6%] px-2 py-3 text-right">{{ t('admin.images.fields.sortOrder') }}</th>
+                <th scope="col" class="w-[8%] px-2 py-3">{{ t('admin.images.fields.status') }}</th>
+                <th scope="col" class="w-[18%] px-3 py-3 text-right">{{ t('common.actions') }}</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-themed">
@@ -387,44 +447,44 @@ onMounted(() => {
                 v-for="image in filteredImages"
                 :key="image.id"
                 class="transition-colors hover:bg-themed-hover"
-                :class="image.hidden ? 'opacity-60' : ''"
               >
-                <td class="px-4 py-3">
-                  <DistroIcon :distro="image.icon" :size="32" />
+                <td class="px-2 py-3">
+                  <DistroIcon class="image-distro-icon" :distro="image.icon" :size="24" />
                 </td>
-                <td class="px-4 py-3 text-sm text-themed truncate" :title="image.name">{{ image.name }}</td>
-                <td class="px-4 py-3 font-mono text-xs text-themed-muted truncate" :title="image.remoteAlias">{{ image.remoteAlias }}</td>
-                <td class="px-4 py-3">
+                <td class="px-3 py-3">
+                  <div class="truncate text-sm font-medium text-themed" :title="image.name">{{ image.name }}</div>
+                  <div class="mt-1 truncate font-mono text-xs text-themed-muted" :title="image.remoteAlias">{{ image.remoteAlias }}</div>
+                </td>
+                <td class="px-2 py-3">
                   <span
-                    class="inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium"
-                    :class="getArchitectureBadgeClass(image.architecture)"
+                    class="text-xs text-themed-muted"
                   >
                     {{ image.architecture }}
                   </span>
                 </td>
-                <td class="px-4 py-3">
+                <td class="px-2 py-3">
                   <span
-                    class="inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium"
-                    :class="getInstanceTypeBadgeClass(image.instanceType)"
+                    class="text-xs text-themed-muted"
                   >
                     {{ image.instanceType === 'container' ? t('admin.images.typeContainer') : image.instanceType === 'vm' ? t('admin.images.typeVm') : t('admin.images.typeBoth') }}
                   </span>
                 </td>
-                <td class="px-4 py-3 text-sm text-themed-muted">{{ image.sortOrder }}</td>
-                <td class="px-4 py-3">
+                <td class="px-3 py-3">
+                  <SystemImageDownloadControl :download="image.download" :name="image.name" :busy="Boolean(pendingDownloads[image.id])" @download="downloadImage(image)" />
+                </td>
+                <td class="px-2 py-3 text-right text-sm tabular-nums text-themed-muted">{{ image.sortOrder }}</td>
+                <td class="px-2 py-3">
                   <span
-                    class="px-2 py-1 text-xs rounded-full"
-                    :class="image.hidden
-                      ? (themeStore.isDark ? 'bg-gray-800 text-gray-400' : 'bg-gray-100 text-gray-600')
-                      : (themeStore.isDark ? 'bg-green-900/50 text-green-400' : 'bg-green-100 text-green-700')"
+                    class="block truncate text-xs text-themed-muted"
+                    :title="image.hidden ? t('admin.images.statusHidden') : t('admin.images.statusVisible')"
                   >
                     {{ image.hidden ? t('admin.images.statusHidden') : t('admin.images.statusVisible') }}
                   </span>
                 </td>
-                <td class="px-4 py-3 text-right">
-                  <div class="flex items-center justify-end gap-2">
+                <td class="px-3 py-3 text-right">
+                  <div class="flex flex-wrap items-center justify-end gap-1">
                     <button
-                      class="p-1.5 rounded transition-colors"
+                      type="button" class="inline-flex min-h-11 min-w-11 items-center justify-center rounded transition-colors"
                       :class="themeStore.isDark ? 'hover:bg-gray-800' : 'hover:bg-gray-100'"
                       :title="image.hidden ? t('admin.images.show') : t('admin.images.hide')"
                       @click="toggleHidden(image)"
@@ -438,7 +498,7 @@ onMounted(() => {
                       </svg>
                     </button>
                     <button
-                      class="p-1.5 rounded transition-colors"
+                      type="button" class="inline-flex min-h-11 min-w-11 items-center justify-center rounded transition-colors"
                       :class="themeStore.isDark ? 'hover:bg-gray-800' : 'hover:bg-gray-100'"
                       :title="t('common.edit')"
                       @click="openEditModal(image)"
@@ -448,7 +508,7 @@ onMounted(() => {
                       </svg>
                     </button>
                     <button
-                      class="p-1.5 rounded transition-colors"
+                      type="button" class="inline-flex min-h-11 min-w-11 items-center justify-center rounded transition-colors"
                       :class="themeStore.isDark ? 'hover:bg-rose-900/50' : 'hover:bg-rose-50'"
                       :title="t('common.delete')"
                       @click="deleteImage(image)"
@@ -468,7 +528,7 @@ onMounted(() => {
 
     <!-- Modal -->
     <Teleport to="body">
-      <div v-if="showModal" class="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div v-if="showModal" class="image-cache-editor fixed inset-0 z-50 flex items-center justify-center p-4">
         <div class="absolute inset-0 bg-black/50" @click="showModal = false"></div>
         <div class="relative w-full max-w-lg overflow-hidden rounded-xl border border-themed bg-themed-surface shadow-2xl">
           <div class="p-6">
@@ -546,6 +606,72 @@ onMounted(() => {
 </template>
 
 <style scoped>
+:global(.kawaii-app-shell.kawaii-route-admin-images),
+.image-cache-editor {
+  --kawaii-bg: #ffffff;
+  --kawaii-surface: #ffffff;
+  --kawaii-surface-soft: #f5f5f5;
+  --kawaii-line: #e5e5e5;
+  --kawaii-line-strong: #d4d4d4;
+  --kawaii-text: #111111;
+  --kawaii-muted: #606060;
+  --kawaii-faint: #666666;
+  --kawaii-primary: #111111;
+  --kawaii-primary-strong: #000000;
+  --kawaii-lavender: var(--kawaii-primary);
+  --kawaii-pink: var(--kawaii-primary);
+  --kawaii-shadow: none;
+}
+:global(.dark .kawaii-app-shell.kawaii-route-admin-images),
+:global(.dark .image-cache-editor) {
+  --kawaii-bg: #000000;
+  --kawaii-surface: #111111;
+  --kawaii-surface-soft: #171717;
+  --kawaii-line: #2e2e2e;
+  --kawaii-line-strong: #444444;
+  --kawaii-text: #ffffff;
+  --kawaii-muted: #b4b4b4;
+  --kawaii-faint: #949494;
+  --kawaii-primary: #ffffff;
+  --kawaii-primary-strong: #eeeeee;
+}
+:global(.kawaii-route-admin-images .kawaii-topbar.nimbus-topbar) {
+  background: var(--kawaii-surface) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+:global(.kawaii-route-admin-images .nimbus-brand-logo) {
+  background: var(--kawaii-surface-soft) !important;
+  box-shadow: none !important;
+}
+:global(.kawaii-route-admin-images .nimbus-footer) { padding-inline: 16px; }
+:global(.kawaii-route-admin-images .nimbus-group-label) {
+  font-family: inherit;
+  letter-spacing: normal;
+  color: var(--kawaii-muted);
+}
+.nimbus-view :deep(.card) {
+  background: var(--kawaii-surface) !important;
+  background-image: none !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+.nimbus-view :deep(thead) { background: none !important; }
+.nimbus-view :deep(.card)::before,
+.nimbus-view :deep(.card)::after { display: none !important; }
+.nimbus-view :deep(.btn-primary),
+.image-cache-editor :deep(.btn-primary) {
+  color: var(--kawaii-surface) !important;
+  background: var(--kawaii-text) !important;
+  box-shadow: none !important;
+}
+.nimbus-view :deep(.btn-primary)::before,
+.nimbus-view :deep(.btn-primary)::after { display: none !important; }
+.nimbus-view :deep(.image-distro-icon) { filter: grayscale(1); }
+:global(.dark .kawaii-route-admin-images .image-distro-icon) { filter: grayscale(1) brightness(1.8); }
+.nimbus-view h1 { font-weight: 600; }
+
 @media (prefers-reduced-motion: reduce) {
   .nimbus-view *,
   .nimbus-view *::before,

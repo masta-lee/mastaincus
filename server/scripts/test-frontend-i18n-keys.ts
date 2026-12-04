@@ -32,6 +32,9 @@ for (const [localeName, messages] of Object.entries(localeMessages)) {
 }
 assert.equal(zhTW.admin.oauth.title, 'OAuth 設定', 'Traditional Chinese OAuth settings must not silently fall back to English')
 assert.equal(zhTW.admin.oauth.leaveEmptyUnchanged, '（留空表示不變更）')
+assert.equal(zhTW.admin.images.title, '映像檔管理', 'Traditional Chinese image controls must not fall back to English')
+assert.equal(zhTW.admin.images.addImage, '新增映像檔')
+assert.equal(zhTW.admin.images.fields.instanceType, '執行個體類型')
 
 const sensitiveVerificationKeys = [
   'title',

@@ -1,4 +1,5 @@
 import { zhTW as instanceRenewalPrice } from './instance-renewal-price'
+import { zhTW as systemImageCache } from './system-image-cache'
 import { zhTW as adminUserEmail } from './admin-user-email'
 import { zhTW as instanceExpiry } from './instance-expiry'
 import { zhTW as securityHardening } from './security-hardening'
@@ -4807,7 +4808,41 @@ pool: {
             },
         },
         images: {
+            title: '映像檔管理',
+            description: '管理可用的系統映像檔',
+            create: '新增映像檔',
+            edit: '編輯映像檔',
+            noImages: '尚未新增映像檔',
             noImagesForArchitecture: '目前架構下沒有映像檔',
+            addImage: '新增映像檔',
+            confirmDelete: '確定刪除映像檔「{name}」？',
+            deleteSuccess: '映像檔已刪除',
+            deleteFailed: '刪除失敗',
+            show: '顯示',
+            hide: '隱藏',
+            shown: '映像檔已顯示',
+            hidden: '映像檔已隱藏',
+            statusVisible: '可見',
+            statusHidden: '已隱藏',
+            createSuccess: '映像檔已新增',
+            updateSuccess: '映像檔已更新',
+            saveFailed: '儲存失敗',
+            loadFailed: '讀取映像檔失敗',
+            validation: { requiredFields: '請填寫名稱、遠端別名和圖示' },
+            fields: {
+                icon: '圖示', name: '名稱', remoteAlias: '遠端別名', osType: '系統類型',
+                architecture: '架構', instanceType: '執行個體類型', sortOrder: '排序', status: '狀態',
+                hidden: '對使用者隱藏此映像檔',
+            },
+            placeholder: {
+                name: '例如：Ubuntu 24.04 LTS', remoteAlias: '例如：ubuntu/noble/cloud', icon: '請選擇圖示',
+            },
+            hint: {
+                remoteAlias: 'Incus 遠端映像檔別名，例如 ubuntu/noble/cloud',
+                sortOrder: '數值越小排序越靠前', instanceType: '適用於容器、虛擬機或兩者',
+            },
+            typeContainer: '容器', typeVm: '虛擬機', typeBoth: '通用',
+            cache: systemImageCache,
         },
         // 網域郵箱管理
         mail: {
