@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+import ts from 'typescript'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
@@ -64,8 +66,44 @@ assert.notEqual(mailReturnIndex, -1, 'mail expiry scheduler must return the exis
 assert.notEqual(mailSetIntervalIndex, -1, 'mail expiry scheduler must assign the interval handle')
 assert.ok(mailGuardIndex < mailSetIntervalIndex, 'mail expiry scheduler must guard before registering a new interval')
 
-console.log('scheduler startup idempotency checks passed')
 const images = readRepoFile('server/src/workers/systemImageCacheWorker.ts')
 assert.ok(images.includes('if (timer) return') && images.includes('if (active || stopped) return') &&
-  images.includes('if (stopped || recoveryHeld()) return') && appSource.includes('startSystemImageCacheWorker()') &&
-  appSource.includes("fastify.addHook('onClose', stopSystemImageCacheWorker)"), 'image prefetch is single, recovery-protected and closed with the backend')
+  /recoveryHeld\(\)\s*\?\s*stopSystemImageDownloads\(\)\s*:\s*runSystemImageDownloads\(\)/.test(images) &&
+  appSource.includes('startSystemImageCacheWorker()') &&
+  appSource.includes("fastify.addHook('onClose', stopSystemImageCacheWorker)"), 'administrator image downloads are single, cancelled during recovery and closed with the backend')
+
+// Run the shipped worker with controlled queue operations and timers. No
+// application database, real timer or upstream image request is started.
+const compiled = ts.transpileModule(images, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
+  .replace(/^import .*$/gm, '').replace(/^export /gm, '')
+let held = false, drains = 0, stops = 0, releaseDrain: (() => void) | undefined
+const timers = new Map<object, () => void>()
+const worker = vm.runInNewContext(compiled + '\n({startSystemImageCacheWorker,stopSystemImageCacheWorker})', {
+  recoveryHeld: () => held,
+  runSystemImageDownloads: () => { drains++; return new Promise<void>(resolve => { releaseDrain = resolve }) },
+  stopSystemImageDownloads: async () => { stops++ },
+  setInterval: (tick: () => void) => { const id = {}; timers.set(id, tick); return id },
+  clearInterval: (id: object) => { assert.ok(timers.delete(id), 'only the registered worker timer is cleared') },
+  console: { warn: () => { throw Error('unexpected worker failure') } },
+}) as { startSystemImageCacheWorker: () => void; stopSystemImageCacheWorker: () => Promise<void> }
+const settle = () => new Promise<void>(resolve => setImmediate(resolve))
+worker.startSystemImageCacheWorker()
+worker.startSystemImageCacheWorker()
+assert.equal(timers.size, 1); assert.equal(drains, 1)
+const tick = [...timers.values()][0]
+tick(); assert.equal(drains, 1, 'an active queue read cannot overlap another tick')
+releaseDrain!(); await settle()
+held = true; tick(); await settle()
+assert.equal(stops, 1, 'entering recovery cancels active downloads')
+assert.equal(drains, 1, 'recovery never drains the queue')
+held = false; tick(); assert.equal(drains, 2)
+const stopping = worker.stopSystemImageCacheWorker()
+assert.equal(timers.size, 0); assert.equal(stops, 1, 'shutdown awaits the current queue read before cancellation')
+tick(); assert.equal(drains, 2, 'a cleared or late timer cannot drain after shutdown')
+releaseDrain!(); await stopping
+assert.equal(stops, 2)
+held = true; worker.startSystemImageCacheWorker(); await settle()
+assert.equal(timers.size, 1); assert.equal(drains, 2); assert.equal(stops, 3)
+await worker.stopSystemImageCacheWorker()
+assert.equal(timers.size, 0); assert.equal(stops, 4)
+console.log('scheduler startup idempotency and administrator image queue lifecycle checks passed')

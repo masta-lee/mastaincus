@@ -13,8 +13,12 @@ import { probe, layout, app } from '../../.agents/skills/design-taste-frontend/s
 import { judge, judgeLayout, judgeApp, APP_SKIP } from '../../.agents/skills/design-taste-frontend/scripts/lib/rules.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
-const out = resolve(root, 'logs/admin-image-download-ui-' + new Date().toISOString().replace(/[:.]/g, '-'))
-assert.ok(out.startsWith(resolve(root, 'logs') + sep))
+const logRoot = resolve(root, 'logs')
+await mkdir(logRoot, { recursive: true, mode: 0o700 })
+const logFolder = await lstat(logRoot)
+assert.ok(logFolder.isDirectory() && !logFolder.isSymbolicLink(), 'UI artifacts stay inside the real checkout log directory')
+const out = resolve(logRoot, 'admin-image-download-ui-' + new Date().toISOString().replace(/[:.]/g, '-'))
+assert.ok(out.startsWith(logRoot + sep))
 await mkdir(out, { recursive: false, mode: 0o700 })
 const profiles = resolve(out, 'profiles'); await mkdir(profiles, { mode: 0o700 })
 const cache = resolve(out, 'image-cache'), backup = resolve(out, 'recovery-state')
