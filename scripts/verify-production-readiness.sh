@@ -5,6 +5,9 @@ ENV_FILE="${ENV_FILE:-.env}"
 RUN_LIVE_CHECKS="${RUN_LIVE_CHECKS:-1}"
 RUN_DB_CHECKS="${RUN_DB_CHECKS:-$RUN_LIVE_CHECKS}"
 ALLOW_MISSING_AGENT_RELEASE="${ALLOW_MISSING_AGENT_RELEASE:-false}"
+VERIFY_RECOVERY_HELD="${VERIFY_RECOVERY_HELD:-0}"
+export VERIFY_RECOVERY_HELD
+RECOVERY_VERIFIER="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)/verify-recovery-readiness.mjs"
 
 log() {
   printf '[verify-production] %s\n' "$*"
@@ -166,6 +169,11 @@ NODE
 
 require_command node
 require_command curl
+case "$VERIFY_RECOVERY_HELD" in
+  0) ;;
+  1) require_equals RUN_LIVE_CHECKS "$RUN_LIVE_CHECKS" 1; require_equals RUN_DB_CHECKS "$RUN_DB_CHECKS" 1 ;;
+  *) fail 'VERIFY_RECOVERY_HELD must be 0 or 1' ;;
+esac
 
 NODE_ENV_VALUE="$(config_value NODE_ENV)"
 PORT_VALUE="$(config_value PORT)"
@@ -257,7 +265,7 @@ fi
 
 FRONTEND_URL="$FRONTEND_URL_VALUE" ADMIN_FRONTEND_URL="$ADMIN_FRONTEND_URL_VALUE" BACKEND_URL="$BACKEND_URL_VALUE" bash scripts/verify-split-host.sh
 
-if [[ -z "$AGENT_BINARY_URL_VALUE" ]]; then
+if [[ -z "$AGENT_BINARY_URL_VALUE" || "$VERIFY_RECOVERY_HELD" == 1 ]]; then
   manifest_body="$(mktemp)"
   manifest_headers="$(mktemp)"
   trap 'rm -f "$manifest_body" "$manifest_headers"' EXIT
@@ -271,7 +279,9 @@ if [[ -z "$AGENT_BINARY_URL_VALUE" ]]; then
       || true
   )"
 
-  if [[ "$manifest_status" == "404" && "$ALLOW_MISSING_AGENT_RELEASE" == "true" ]]; then
+  if [[ "$VERIFY_RECOVERY_HELD" == 1 ]]; then
+    node "$RECOVERY_VERIFIER" blocked "$manifest_status" "$manifest_body" "$manifest_headers" || fail 'Agent manifest recovery protection was not verified'
+  elif [[ "$manifest_status" == "404" && "$ALLOW_MISSING_AGENT_RELEASE" == "true" ]]; then
     warn "Agent manifest returned 404, allowed by ALLOW_MISSING_AGENT_RELEASE=true"
   elif [[ "$manifest_status" != "200" ]]; then
     fail "Agent manifest must return 200 before production Agent install, got HTTP ${manifest_status}"
@@ -298,4 +308,8 @@ else
   log "Agent manifest check skipped because INCUDAL_AGENT_BINARY_URL is configured"
 fi
 
-log "Production readiness verification passed"
+if [[ "$VERIFY_RECOVERY_HELD" == 1 ]]; then
+  log "Recovery-protected readiness verified; business activation remains pending"
+else
+  log "Production readiness verification passed"
+fi

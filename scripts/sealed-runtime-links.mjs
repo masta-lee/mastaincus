@@ -1,5 +1,24 @@
 import { execFileSync } from 'node:child_process'
 
+// The shipped root verifier compares both %q line sets with LC_ALL=C sort.
+// Preserve every byte and duplicate; only locale-dependent enumeration order
+// and the final LF accepted by that existing verifier are canonicalized.
+function sortedLinkLines(value) {
+  const bytes = Buffer.isBuffer(value) ? value : typeof value === 'string' ? Buffer.from(value, 'utf8') : null
+  if (!bytes || bytes.length > 4 * 1024 * 1024) throw Error('SEALED_RUNTIME_LINK_INPUT_INVALID')
+  const rows = []
+  let start = 0
+  for (let i = 0; i < bytes.length; i++) if (bytes[i] === 10) { rows.push(bytes.subarray(start, i)); start = i + 1 }
+  if (start < bytes.length) rows.push(bytes.subarray(start))
+  rows.sort(Buffer.compare)
+  const lf = Buffer.from('\n')
+  return Buffer.concat(rows.flatMap(row => [row, lf]))
+}
+
+export function sealedRuntimeLinksMatch(observed, sealed) {
+  return sortedLinkLines(observed).equals(sortedLinkLines(sealed))
+}
+
 // Preserve the launcher's exact Bash %q format and locale-aware sort ordering. Read every
 // target with one find instead of spawning readlink for each package entry.
 export function sealedRuntimeLinks(app) {

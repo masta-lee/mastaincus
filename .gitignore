@@ -102,6 +102,10 @@ docs/*
 !docs/security-incident-2026-12-03.md
 !docs/gemini-fix-review-2026-12-03.md
 !docs/security-fix-validation-2026-12-03.md
+!docs/arm-rollback-receipt-validation-2026-12-04.md
+!docs/arm-native-backup-recovery-2026-12-04.md
+!docs/automatic-maintenance-release-validation-2026-12-04.md
+!docs/b1-command-transport-recovery-2026-12-04.md
 !docs/security-advisories-2026-11-22.md
 !docs/security-repair-2026-11-22.md
 !docs/security-handoff-2026-11-23.md

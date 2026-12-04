@@ -6,6 +6,8 @@ ADMIN_FRONTEND_URL="${ADMIN_FRONTEND_URL:-}"
 BACKEND_URL="${BACKEND_URL:-http://127.0.0.1:3001}"
 VERIFY_RETRIES="${VERIFY_RETRIES:-8}"
 VERIFY_RETRY_DELAY="${VERIFY_RETRY_DELAY:-2}"
+VERIFY_RECOVERY_HELD="${VERIFY_RECOVERY_HELD:-0}"
+RECOVERY_VERIFIER="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)/verify-recovery-readiness.mjs"
 
 trim_slash() {
   local value="$1"
@@ -128,6 +130,22 @@ fetch_websocket_probe() {
   fi
 }
 
+assert_websocket_response() {
+  local name="$1" output="$2"
+  if [[ "$VERIFY_RECOVERY_HELD" == 1 ]]; then
+    node "$RECOVERY_VERIFIER" websocket "$output" || fail "$name recovery protection was not verified"
+  else
+    grep -Eq '^HTTP/[0-9.]+ 101 ' "$output" || fail "$name /api/ws did not upgrade to WebSocket"
+    grep -Eiq '^upgrade:[[:space:]]*websocket' "$output" || fail "$name /api/ws response missing WebSocket upgrade header"
+  fi
+}
+
+assert_recovery_health() {
+  if [[ "$VERIFY_RECOVERY_HELD" == 1 ]]; then
+    node "$RECOVERY_VERIFIER" health "$1" || fail 'Backend is not in verified recovery protection'
+  fi
+}
+
 assert_header() {
   local headers="$1"
   local header="$2"
@@ -147,6 +165,7 @@ assert_no_frontend_backend_origin_leaks() {
 }
 
 require_command curl
+case "$VERIFY_RECOVERY_HELD" in 0) ;; 1) require_command node ;; *) fail 'VERIFY_RECOVERY_HELD must be 0 or 1' ;; esac
 
 FRONTEND_URL="$(trim_slash "$FRONTEND_URL")"
 ADMIN_FRONTEND_URL="$(trim_slash "$ADMIN_FRONTEND_URL")"
@@ -182,10 +201,10 @@ done < "$tmp_dir/frontend-assets.txt"
 
 fetch_url "frontend proxied API" "$FRONTEND_URL/api/health" "$tmp_dir/frontend-api.json"
 grep -q '"status":"ok"' "$tmp_dir/frontend-api.json" || fail "frontend proxied /api/health did not return ok"
+assert_recovery_health "$tmp_dir/frontend-api.json"
 
 fetch_websocket_probe "frontend proxied WebSocket" "$FRONTEND_URL/api/ws/instances/1/terminal?ticket=invalid" "$tmp_dir/frontend-ws.txt" "$tmp_dir/frontend-ws.err"
-grep -Eq '^HTTP/[0-9.]+ 101 ' "$tmp_dir/frontend-ws.txt" || fail "frontend /api/ws did not upgrade to WebSocket"
-grep -Eiq '^upgrade:[[:space:]]*websocket' "$tmp_dir/frontend-ws.txt" || fail "frontend /api/ws response missing WebSocket upgrade header"
+assert_websocket_response frontend "$tmp_dir/frontend-ws.txt"
 
 if [[ -n "$ADMIN_FRONTEND_URL" ]]; then
   fetch_url "admin frontend health" "$ADMIN_FRONTEND_URL/healthz" "$tmp_dir/admin-frontend-health.txt"
@@ -217,13 +236,18 @@ if [[ -n "$ADMIN_FRONTEND_URL" ]]; then
 
   fetch_url "admin frontend proxied API" "$ADMIN_FRONTEND_URL/api/health" "$tmp_dir/admin-frontend-api.json"
   grep -q '"status":"ok"' "$tmp_dir/admin-frontend-api.json" || fail "admin frontend proxied /api/health did not return ok"
+  assert_recovery_health "$tmp_dir/admin-frontend-api.json"
 
   fetch_websocket_probe "admin frontend proxied WebSocket" "$ADMIN_FRONTEND_URL/api/ws/instances/1/terminal?ticket=invalid" "$tmp_dir/admin-frontend-ws.txt" "$tmp_dir/admin-frontend-ws.err"
-  grep -Eq '^HTTP/[0-9.]+ 101 ' "$tmp_dir/admin-frontend-ws.txt" || fail "admin frontend /api/ws did not upgrade to WebSocket"
-  grep -Eiq '^upgrade:[[:space:]]*websocket' "$tmp_dir/admin-frontend-ws.txt" || fail "admin frontend /api/ws response missing WebSocket upgrade header"
+  assert_websocket_response 'admin frontend' "$tmp_dir/admin-frontend-ws.txt"
 fi
 
 fetch_url "backend direct API" "$BACKEND_URL/api/health" "$tmp_dir/backend-api.json"
 grep -q '"status":"ok"' "$tmp_dir/backend-api.json" || fail "backend direct /api/health did not return ok"
+assert_recovery_health "$tmp_dir/backend-api.json"
 
-log "Host-process split deployment verification passed"
+if [[ "$VERIFY_RECOVERY_HELD" == 1 ]]; then
+  log "Recovery-protected split deployment verified; business traffic remains blocked"
+else
+  log "Host-process split deployment verification passed"
+fi

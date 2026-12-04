@@ -17,6 +17,7 @@ def check(archive_path, root):
     for name in ['package.json', 'server/package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
                  'scripts/ensure-time-sync.py', 'scripts/install-platform-backup.sh',
                  'scripts/install-panel.sh',
+                 'scripts/verify-recovery-readiness.mjs',
                  'scripts/harden-database.py', 'scripts/migrate-database.sh',
                  'scripts/system-security-inventory.py',
                  'scripts/harden-nginx-logging.py',

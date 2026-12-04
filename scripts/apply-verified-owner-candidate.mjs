@@ -7,7 +7,7 @@ import {createHash,createPublicKey,verify} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
 import {Readable} from 'node:stream'
 import {resolve,basename,join} from 'node:path'
-import {sealedRuntimeLinks} from './sealed-runtime-links.mjs'
+import {sealedRuntimeLinks,sealedRuntimeLinksMatch} from './sealed-runtime-links.mjs'
 import {drainLegacyOwnerBackend} from './drain-legacy-owner-backend.mjs'
 
 assert.equal(process.platform,'linux');assert.equal(process.getuid(),0)
@@ -33,7 +33,7 @@ const sourceManifest='/var/lib/incudal-ota/manifests/'+createHash('sha256').upda
 for(const file of[sourceManifest,sourceManifest+'.links']){const s=lstatSync(file);assert.ok(s.isFile()&&!s.isSymbolicLink()&&s.uid===0&&s.gid===0&&!(s.mode&0o022))}
 execFileSync('sha256sum',['--check','--strict','--quiet',sourceManifest],{cwd:app,stdio:'pipe'})
 const links=sealedRuntimeLinks(app)
-assert.ok(links===readFileSync(sourceManifest+'.links','utf8'),'SEALED_RUNTIME_LINKS_MISMATCH')
+assert.ok(sealedRuntimeLinksMatch(links,readFileSync(sourceManifest+'.links')),'SEALED_RUNTIME_LINKS_MISMATCH')
 const originalOrigins=execFileSync('git',['-C','/opt/incudal','config','--local','--get-all','remote.origin.url'],{encoding:'utf8'}).trim().split(/\r?\n/)
 assert.ok(originalOrigins.length===1&&['https://github.com/masta-lee/mastaincus.git','https://github.com/mastalee928/payincus.git'].includes(originalOrigins[0]),'OWNER_CANDIDATE_ORIGIN_UNTRUSTED')
 assert.ok(execFileSync('git',['-C','/opt/incudal','remote','get-url','origin'],{encoding:'utf8'}).trim()===originalOrigins[0],'OWNER_CANDIDATE_ORIGIN_REWRITTEN')
@@ -103,7 +103,7 @@ process.once('beforeExit',()=>{
   const current=realpathSync(existsSync('/opt/incudal/current')?'/opt/incudal/current':'/opt/incudal')
   if(current===app){
    execFileSync('sha256sum',['--check','--strict','--quiet',sourceManifest],{cwd:app,stdio:'pipe'})
-   assert.equal(sealedRuntimeLinks(app),readFileSync(sourceManifest+'.links','utf8'))
+   assert.ok(sealedRuntimeLinksMatch(sealedRuntimeLinks(app),readFileSync(sourceManifest+'.links')),'SEALED_RUNTIME_LINKS_MISMATCH')
    execFileSync('/usr/bin/systemctl',['start','incudal-backend.service'],{stdio:'pipe',timeout:600000})
   }
   return

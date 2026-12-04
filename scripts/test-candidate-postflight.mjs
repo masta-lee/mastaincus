@@ -5,7 +5,21 @@ import{createRequire}from'node:module'
 import{tmpdir}from'node:os'
 import{execFileSync}from'node:child_process'
 import{verifyInstalledCandidate,assertRepositoryConfigurationMigration}from'./finalize-verified-owner-candidate.mjs'
-import{sealedRuntimeLinks}from'./sealed-runtime-links.mjs'
+import{sealedRuntimeLinks,sealedRuntimeLinksMatch}from'./sealed-runtime-links.mjs'
+const sealedPairs=Buffer.from('./node_modules/@scope/pkg -> ../../store/pkg\n./node_modules/pkg -> ../store/pkg\n')
+const reorderedPairs=Buffer.from('./node_modules/pkg -> ../store/pkg\n./node_modules/@scope/pkg -> ../../store/pkg\n')
+assert.ok(sealedRuntimeLinksMatch(reorderedPairs,sealedPairs),'the root verifier accepts the same link records enumerated under a different locale')
+assert.ok(sealedRuntimeLinksMatch(sealedPairs.subarray(0,sealedPairs.length-1),sealedPairs),'retain the existing root sort final-LF behavior')
+const changedLinkPairs=[
+ Buffer.from(reorderedPairs.toString().replace('../../store/pkg','../../store/other')),
+ Buffer.concat([reorderedPairs,Buffer.from('./node_modules/extra -> ../store/pkg\n')]),
+ Buffer.concat([reorderedPairs,Buffer.from('./node_modules/pkg -> ../store/pkg\n')]),
+ Buffer.from('./node_modules/pkg -> ../store/pkg\n'),
+ Buffer.concat([reorderedPairs,Buffer.from('\n')]),
+ Buffer.concat([reorderedPairs,Buffer.from([255,10])])
+]
+for(const changed of changedLinkPairs)assert.equal(sealedRuntimeLinksMatch(changed,sealedPairs),false,'target, missing/extra/duplicate/blank records and raw invalid bytes must still fail')
+assert.throws(()=>sealedRuntimeLinksMatch(Buffer.alloc(4*1024*1024+1),sealedPairs),/SEALED_RUNTIME_LINK_INPUT_INVALID/)
 const originalConfig=Buffer.from('SYSTEM_UPDATE_RELEASE_REPOSITORY="MASTALEE928/PAYINCUS" # retired\r\nINCUDAL_AGENT_RELEASE_REPOSITORY=mastalee928/payincus\r\nJWT_SECRET=fixture-unchanged\r\nGITHUB_REPOSITORY=custom/agent\r\n')
 const migratedConfig=Buffer.from('SYSTEM_UPDATE_RELEASE_REPOSITORY="masta-lee/mastaincus" # retired\r\nINCUDAL_AGENT_RELEASE_REPOSITORY=masta-lee/mastaincus\r\nJWT_SECRET=fixture-unchanged\r\nGITHUB_REPOSITORY=custom/agent\r\n')
 assertRepositoryConfigurationMigration(originalConfig,migratedConfig)
@@ -186,6 +200,10 @@ try{
 }finally{assert.ok(envRoot.startsWith(join(tmpdir(),'incudal-source-env-')));rmSync(envRoot,{recursive:true,force:true})}
 console.log('PASS actual Bash/dotenv repository data cases',envChecks,'(CRLF, no final LF, multiline/fallback credentials, Unicode records, duplicate priority, exact defaults and concurrent edits)')
 if(process.platform==='linux'&&process.getuid()===0){
+ const rootSort=bytes=>execFileSync('sort',['--'],{input:bytes,env:{...process.env,LC_ALL:'C'},maxBuffer:4*1024*1024})
+ for(const observed of[reorderedPairs,sealedPairs.subarray(0,sealedPairs.length-1),...changedLinkPairs]){
+  assert.equal(sealedRuntimeLinksMatch(observed,sealedPairs),rootSort(observed).equals(rootSort(sealedPairs)),'match the unchanged GNU root verifier for complete byte records')
+ }
  const root=mkdtempSync(join(tmpdir(),'incudal-postflight-'));try{
   const source=join(root,'source'),app=join(root,'app'),archive=join(root,'candidate.tar.gz'),version='v1.8.14-test.abcdef1'
   for(const dir of[source,app]){mkdirSync(dir);writeFileSync(join(dir,'runtime.js'),'exact original code\n');symlinkSync('runtime.js',join(dir,'runtime-link'))}

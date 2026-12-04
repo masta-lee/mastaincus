@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, extname, join, resolve } from 'node:path'
+import { spawnSync } from 'node:child_process'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
@@ -66,6 +67,7 @@ const systemctlWrapper = readRepoFile('deploy/incudal-systemctl-wrapper.sh.examp
 const otaChownWrapper = readRepoFile('deploy/incudal-ota-chown-wrapper.sh.example')
 const verifySplitHost = readRepoFile('scripts/verify-split-host.sh')
 const verifyProductionReadiness = readRepoFile('scripts/verify-production-readiness.sh')
+const recoveryReadinessVerifier = readRepoFile('scripts/verify-recovery-readiness.mjs')
 const verifyLogHeaderExposure = readRepoFile('scripts/verify-log-header-exposure.sh')
 const verifyLiveAcceptance = readRepoFile('scripts/verify-live-acceptance.sh')
 const rootPackage = readRepoFile('package.json')
@@ -346,6 +348,13 @@ assert.ok(
     verifySplitHost.includes("grep -Eiq '^upgrade:[[:space:]]*websocket'"),
   'split verify script must verify frontend /api/ws WebSocket upgrade proxy'
 )
+for (const script of [verifySplitHost, verifyProductionReadiness]) assert.ok(script.includes('VERIFY_RECOVERY_HELD="${VERIFY_RECOVERY_HELD:-0}"') && script.includes('verify-recovery-readiness.mjs'), 'protected-maintenance readiness requires an explicit mode; ordinary readiness remains strict')
+assert.ok(verifySplitHost.includes('assert_recovery_health "$tmp_dir/frontend-api.json"') && verifySplitHost.includes('assert_recovery_health "$tmp_dir/admin-frontend-api.json"') && verifySplitHost.includes('assert_recovery_health "$tmp_dir/backend-api.json"'), 'protected mode verifies both public origins and the direct backend')
+assert.ok(verifyProductionReadiness.includes('require_equals RUN_DB_CHECKS "$RUN_DB_CHECKS" 1') && verifyProductionReadiness.includes('node "$RECOVERY_VERIFIER" blocked "$manifest_status" "$manifest_body" "$manifest_headers"'), 'protected readiness preserves DB checks and verifies actual Agent API rejection')
+assert.ok(recoveryReadinessVerifier.includes("const markerPath = '/var/lib/incudal-backup/recovery-hold.json'") && recoveryReadinessVerifier.includes('constants.O_NOFOLLOW') && recoveryReadinessVerifier.includes("reply?.code === 'PLATFORM_RECOVERY_HELD'") && recoveryReadinessVerifier.includes('health.businessStartupReady === false'), 'protected mode requires the root-owned marker and exact protected health/gate responses, without activating business')
+assert.ok(releaseWorkflow.includes('cp scripts/verify-recovery-readiness.mjs release/scripts/') && readRepoFile('scripts/check-release-runtime-files.py').includes("'scripts/verify-recovery-readiness.mjs'"), 'the protected readiness dependency must be checked in both real release packages')
+const recoveryControls = spawnSync(process.execPath, ['scripts/test-recovery-readiness.mjs'], { cwd: repoRoot, encoding: 'utf8', windowsHide: true })
+assert.equal(recoveryControls.status, 0, recoveryControls.stdout + recoveryControls.stderr)
 assert.ok(
   verifySplitHost.includes('assert_no_frontend_backend_origin_leaks "$tmp_dir/frontend.html" "frontend index"') &&
     verifySplitHost.includes('fetch_static_asset "$asset_path" "$asset_output"') &&
