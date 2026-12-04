@@ -299,10 +299,11 @@ jobs:
     name: Publish Agent Release
     runs-on: ubuntu-latest
     needs:
+      - legacy-repositories
       - version
       - build-agent
       - guest-protection
-    if: needs.version.outputs.should_release == 'true'
+    if: needs.version.outputs.should_release == 'true' && needs.legacy-repositories.result == 'success'
     permissions:
       contents: write
     concurrency:

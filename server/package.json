@@ -431,6 +431,7 @@
     "test:image-route-guards": "node --import tsx scripts/test-image-route-guards.ts",
     "test:system-image-transport": "node --import tsx scripts/test-system-image-transport.ts",
     "test:system-image-cache": "node --import tsx scripts/test-system-image-cache.ts",
+    "test:system-image-preload": "node --import tsx scripts/test-system-image-preload.ts",
     "test:inbox-query-guards": "node --import tsx scripts/test-inbox-query-guards.ts",
     "test:instance-route-id-guards": "node --import tsx scripts/test-instance-route-id-guards.ts",
     "test:invite-generation-accounting-guards": "node --import tsx scripts/test-invite-generation-accounting-guards.ts",

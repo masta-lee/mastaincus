@@ -2063,6 +2063,26 @@ run_migrations() {
     log "数据库迁移完成"
 }
 
+# First install prepares every selectable default image before reporting success.
+# A retry resumes the durable marker; ordinary upgrades keep the original library.
+preload_default_system_images() {
+    local mode="${1:---fresh}"
+    [[ "$mode" == --fresh || "$mode" == --resume ]] || return 1
+    [[ "$RELEASE_VERIFIED_THIS_RUN" == true ]] || { error '镜像预取前必须完成完整产物验证'; return 1; }
+    if [[ "$VERIFIED_LEGACY_DATABASE_PACKAGE" == v1.8.13 || "$VERIFIED_LEGACY_DATABASE_PACKAGE" == v1.8.14 ]]; then
+        return 0
+    fi
+    local app_dir="$INSTALL_DIR" entry
+    [[ ! -L "$INSTALL_DIR/current" ]] || app_dir="$INSTALL_DIR/current"
+    entry="$app_dir/server/dist/scripts/preload-default-system-images.js"
+    [[ -f "$entry" && ! -L "$entry" ]] || { error '首装镜像预取程序缺失或不是普通文件'; return 1; }
+    step "准备主控持久镜像库，已校验镜像直接复用..."
+    ( cd "$app_dir/server" && /usr/sbin/runuser -u "$RUN_USER" -- /usr/bin/env -i "PATH=$INSTALLER_SYSTEM_PATH" "ENV_FILE=$ENV_FILE" "HOME=$INSTALL_DIR" NODE_ENV=production /usr/bin/node "$entry" "$mode" ) || {
+        error '主控镜像库未全部准备，安装尚未完成；重新运行安装会保留已下载镜像并继续。'
+        return 1
+    }
+}
+
 # ========================== 创建 systemd 服务 ==========================
 create_service() {
     step "创建 systemd 服务..."
@@ -2973,6 +2993,8 @@ do_upgrade() {
     # 运行迁移
     run_migrations || return "$?"
 
+    preload_default_system_images --resume || return "$?"
+
     # 重启服务
     start_service || return "$?"
 
@@ -3187,6 +3209,8 @@ do_install() {
 
     # 运行数据库迁移
     run_migrations || return "$?"
+
+    preload_default_system_images --fresh || return "$?"
 
     # 选择网络方案
     echo ""

@@ -126,6 +126,7 @@
     "pnpm --filter server test:host-notification-email-task-guards",
     "pnpm --filter server test:image-route-guards",
     "pnpm --filter server test:system-image-cache",
+    "pnpm --filter server test:system-image-preload",
     "pnpm --filter server test:resource-size",
     "pnpm --filter server test:inbox-query-guards",
     "pnpm --filter server test:instance-route-id-guards",

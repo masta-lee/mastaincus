@@ -22,6 +22,8 @@ for (const architecture of ['amd64', 'arm64']) {
 const legacyHashCheck = legacyCloudStep.indexOf('sha256sum -c -')
 assert.ok(legacyHashCheck > legacyCloudStep.indexOf('fixtures-legacy-cloud-python31410r1') && legacyHashCheck < legacyCloudStep.indexOf('sudo tar -xJf'), 'every selected source must pass its checksum before privileged extraction')
 assert.ok(legacyCloudStep.includes("TestNativeSecurityOldPythonSplit|TestSecurityPythonOldGroupRequiresCompleteAlignedPlan") && !legacyCloudStep.includes('continue-on-error'), 'retained fixtures still execute the complete original world and signed Python split tests')
+const agentPublication = agentReleaseWorkflowSource.split('\n  release-agent:\n')[1] || ''
+assert.ok(agentPublication.includes('      - legacy-repositories') && agentPublication.includes("needs.legacy-repositories.result == 'success'"), 'both real legacy repository/Python recovery jobs must succeed before Agent publication')
 assert.ok(agentReleaseWorkflowSource.includes('overwrite_files: false') && agentReleaseWorkflowSource.includes("if: steps.existing.outputs.exists != 'true'"), 'stable Agent assets must not be overwritten by a later main push')
 execFileSync(process.execPath, [resolve(__dirname, '../../scripts/test-agent-release-state.mjs')], { stdio: 'inherit' })
 const onlineUpdateUnitSource = readFileSync(resolve(__dirname, '../../deploy/incudal-online-update@.service.example'), 'utf8')

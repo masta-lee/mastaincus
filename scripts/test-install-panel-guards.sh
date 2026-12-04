@@ -432,7 +432,7 @@ resume_cases=(
     fresh-apt-failed fresh-dependency-tools-failed fresh-dependency-node-failed fresh-dependency-pnpm-failed
     fresh-dependency-postgres-failed fresh-dependency-redis-failed fresh-dependency-user-failed
     fresh-git-failed fresh-certificate-failed fresh-database-failed fresh-redis-failed fresh-env-failed
-    fresh-controller-failed fresh-service-failed fresh-root-unit-failed fresh-migration-failed
+    fresh-controller-failed fresh-service-failed fresh-root-unit-failed fresh-migration-failed fresh-images-failed
     fresh-network-read-failed fresh-nginx-failed fresh-cf-failed fresh-gateway-failed fresh-start-failed fresh-result-failed
 )
 resume_executed=0
@@ -621,6 +621,7 @@ for resume_case in "${resume_cases[@]}"; do
     create_service() { configured_action service; }
     create_online_update_service() { configured_action root-unit; }
     run_migrations() { configured_action migration; }
+    preload_default_system_images() { [[ "$1" == --fresh ]]; configured_action images; }
     configure_host_pool_gateway() { configured_action gateway; }
     start_service() { configured_action start; }
     show_result() { configured_action result; }
@@ -678,6 +679,9 @@ INSTALL_RESUME_GUARD
             first_config=$(grep -n '^configuration:' "$resume_root/trace" | head -n 1 | cut -d: -f1)
             [[ "$verified_line" -lt "$first_config" ]]
             grep -Fxq configuration:result "$resume_root/trace"
+            preload_line=$(grep -nFx configuration:images "$resume_root/trace" | cut -d: -f1)
+            start_line=$(grep -nFx configuration:start "$resume_root/trace" | cut -d: -f1)
+            [[ "$preload_line" -lt "$start_line" ]]
             if [[ "$resume_case" == partial-env* ]]; then grep -Fxq retained-db-password "$resume_root/trace"; fi
             ;;
         partial-env-checksum-failed)
@@ -839,7 +843,7 @@ ORIGINAL_RELEASE_COMMAND_GUARD
 done
 printf 'PASS original install_release command controls: %s cases; partial restore writes, empty/hidden certificates and paid identity retained\n' "${#release_failure_cases[@]}"
 
-upgrade_failure_cases=(success config-git config-keys config-service config-root-unit migration start)
+upgrade_failure_cases=(success config-git config-keys config-service config-root-unit migration image-resume start)
 for upgrade_failure_case in "${upgrade_failure_cases[@]}"; do
     upgrade_guard_root="$WORK_DIR/upgrade-command-$upgrade_failure_case"
     mkdir -p "$upgrade_guard_root/install"
@@ -863,6 +867,7 @@ for upgrade_failure_case in "${upgrade_failure_cases[@]}"; do
     configure_git_metadata() { action config-git; }; ensure_env_keys() { action config-keys; }
     create_service() { action config-service; }; create_online_update_service() { action config-root-unit; }
     run_migrations() { action migration; }; start_service() { action start; }
+    preload_default_system_images() { [[ "$1" == --resume ]]; action image-resume; }
     if do_upgrade > "$guard_root/output.log" 2>&1; then result=0; else result=$?; fi
     if [[ "$guard_case" == success ]]; then
         [[ "$result" -eq 0 ]]
