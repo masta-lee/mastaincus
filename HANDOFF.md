@@ -1,5 +1,17 @@
 # MastaIncus 当前交接
 
+2026-12-05最终发行完成：[v1.8.15](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.15)固定源码7816e8390352f2a0cdb93625409f4e2fd307881b；源码CI47406507440为30/30、预览47407143565为17必需成功、正式47431926765为17必需成功／候选Agent准备预期skip，全部终态success。正式双包原签名、完整ZIP／tar、322固定Git文件、8个ELF、权限／链接／尾块及8个公开下载／API摘要大小／两份相同OTA清单均独立通过；AMD包221483291B／SHA1696199293c2281840fd1739d78ddf3aef73a71e48613b4f515ac967aa84f4e4，ARM包220508968B／SHA6e78bc023e5d40e862d125d4e6107e12573a7ac8cdad1201fd6f835739f34f41。审计deb219f6…、公开下载731f4ef7…在忽略logs目录，公开证据见docs/release-v1.8.15-validation.md。Agent v1.0.17保持原f2e0f183来源与正式资产，不覆盖。
+
+ARM已实际安装正式v1.8.15，原签名平面安装／精确文件／seal／完整DB／双站保护就绪自然成功；backend3438117健康，PG2017429保持。147表中145严格不变，两张原d10d恢复诊断表变化逐条审计；230原身份、环境、hold、角色／序列／大对象及原更新任务保持。正式安装后27缓存文件及receipt完全保持，原118145420B／11557686…指纹由真实缓存重核SHA，列表／下载状态ready，新进程禁源请求0。完成证据logs/security-arm-native-recovery-20261204-r1/formal-arm-v1.8.15-completion-r1.json，SHAd561b27b056fae0c96d685d404bf870dfde3f1fbc5921bf0af5d6ffbef62236f。原d10d仍awaiting_review／hold；本轮生产、客户实例、DNS操作0。真实云OSS、公网DNS、A整机失联、原宿主自动接管、完整网关／72h及整机可信重建仍未验；B1原正常停止盘／45次、R43未消费及旧失败保持。以下在途文字为当时阶段记录，不代表当前仍待发行。
+
+2026-12-05最新：源码 `7816e8390352f2a0cdb93625409f4e2fd307881b` 的 CI47406507440 已30/30终态success，预览47407143565已17必需成功／Release skipped；双包独审完成，322份固定Git文件、8个ELF、原签名、权限／链接及完整归档通过。Linux镜像界面18组三语／明暗／三宽0FAIL、中文可读、下载／重试最小44×44、根filter=none，UI artifact15880113351完整核验。原Windows全238为237通过／旧scheduler失败，修后专项及最终Linux全238通过；b185 CI终态failure、其预览cancelled，5dd CI及预览均终态success，原失败和缺字截图保留。
+
+ARM实际已安装v1.8.15-test.7816e83。r2完整签名安装／精确文件校验／seal／真实启动完成，后续网页检查因工具遗漏原loopback代理而退出1；r3只续接已安装候选的原CLI、完整DB和数据／身份核验，自然成功，不重装或重做restore。147表中146严格保持，只有原批次platform_recovery_evidence诊断变化经逐条审计；230份身份、角色／序列／大对象、原更新任务、环境、hold、PG及输出隔离保持。原r1在写入前与正常恢复监督任务争锁失败，r2通过systemd After排序保留原非阻塞锁和45分钟上限；所有失败回执保留。原d10d0336-c75c-4d00-97f7-e043d92a8082仍awaiting_review／hold。后端3363795健康，PG2017429未重启。
+
+ARM镜像r5真实下载Rocky Linux9 ARM容器（记录66），118145420B，指纹115576861066aad99363c8b28784a6473a81ae1a03e1a62ab61e93926e0de085；实际字节进度、完整hash、同进程及新进程禁fetch复用通过。此前超时是测试隔离只允许入口、未允许HTTPS302指定的官方fra1镜像站；仅本次cgroup增补确证官方站及DNS，结束精确撤两条规则、原NFT指纹恢复。原23份缓存文件／receipt、原镜像记录、backend／PG／tunnel、hold保持，只更新本测试先前失败请求的明确state并保全旧字节。未创建／重装客户实例，未开放业务出口。实际OCI首页首帧品牌／SEO／图标、桌面地图及手机球体已加载；管理员原密码登录直达恢复页、冷开其他管理页回恢复页、5个API和桌面／手机无横溢出通过，用户列表请求0。浏览器旧控件ID、截图过早及未按实际JSON请求头的失败保留，最终管理验收为browser-admin-7816e83-r4。合并候选证据：logs/security-arm-native-recovery-20261204-r1/final-candidate-7816e839-completion.json（SHA0a98e21b250eee90c3455123005041ac7f813ce0659358c0ffca1a6547c5c95c）。
+
+v1.8.15标签已指向该固定源码并推送，正式47431926765正在构建／后续首装和十条旧升级；未把标签或在途流程记为发行完成。正式独审工具已仅绑定run／版本并准备在logs/mastaincus-formal-v1.8.15-7816e839-artifacts/，尚未执行prepare或下载。继续核17必需job和Release成功，再独审双包、核8公开资产／OTA清单，使用新绑定的正式安装工具把ARM从本次已验候选升至正式版并复核离线缓存。Agent v1.0.17保持原f2e0f183来源及已验正式资产，不覆盖。原B1停止盘／45次、R43未消费及旧失败／72h保持，本轮生产／客户／DNS操作0；真实云OSS、A整机失联、公网DNS、原宿主自动接管、完整网关及可信整机重建未验范围继续保留。
+
 2026-12-05最新5dd8949608d6224358034ce393b2aabc67517acf的Linux镜像界面／Lint job已success，18组0FAIL、所有行内最小44×44、根filter=none。CI47401906895当前24success／6集成在途，预览47402461023在打包，尚未记完整通过。实际UI artifact15877257823／1313186B／API SHA9ec5e631…已完整核验，59顶层JSON／PNG，无profile／凭据／缓存；照片在logs/ui-ci-5dd89496-r1。人工截图复核发现该CI缺CJK字体，中文为缺字方框，不能作为可读中文视觉验收；已仅补CI的Noto CJK字体依赖，产品布局／行为保持5dd，随后新来源重取可读截图与完整发行证据。原b185预览47398795055已终态cancelled，原失败及原ARM／生产／B1事实保持。
 
 2026-12-05新来源b185a5c9693407daa3836d1285e813f74ad1e34a的CI47398326749已进入真实Linux界面，job145269706596在44px控件断言失败；89738B完整日志／SHA99034457…私有保全。下载／重试按钮原来只有最小高度，宽度随字体变化，已补同样44px最小宽度；测试保留原严格尺寸条件，并在失败时保存真实尺寸、字体及祖先transform，CI只归档顶层测量JSON／PNG，不归档profile、cookie或缓存。新本地18组自然0，latest为logs/admin-image-download-ui-2026-12-04T18-44-48-764Z；对应前端守卫、双端build和dist边界自然0。b185预览47398795055因该源被后续尺寸修复取代已请求取消，终态继续核；不部署该包。原1beb CI已30job终态（28success、Lint failure、Build skip）；原Windows全238已自然1，237通过／唯一旧scheduler守卫失败，修后真实worker生命周期专项自然0。当前产品仅补下载按钮宽度，原恢复／镜像服务不再改动，继续新来源完整CI／双包／ARM及正式v15。
@@ -293,12 +305,12 @@ Owner最新要求停止新增修复、详细交接给Gemini。交接入口：[�
 | 内容 | 当前事实 |
 | --- | --- |
 | 唯一维护仓库 | [masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，公开；main 与工作分支分批同步 |
-| 原正式版 | [v1.8.14](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.14)；原 tar、签名、校验及 tag 保持 |
-| 原配套 Agent | [v1.0.16](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.16) |
-| 最近已核源码 CI | f14182a1652f98fb6460c9bc33dd2a20552e6b11的[CI](https://github.com/masta-lee/mastaincus/actions/runs/47132492232)终态30/30成功 |
-| 最近完整预览 | f14182a1的[预览](https://github.com/masta-lee/mastaincus/actions/runs/47134301023)有ARM／legacy／rollback启动回执断言失败；终态及缺口见顶部，未放行 |
-| 最近完整成功预览 | f718eb33的[双架构具名预览](https://github.com/masta-lee/mastaincus/actions/runs/47129516582)17必需成功／Release skipped；含C2助手，包未独审 |
-| 最近独立核过的测试包 | v1.8.14-test.3cecce5；321份固定Git源码、8个ELF、原签名、权限／链接／完整归档通过，证据为logs/mastaincus-named-3cecce56-independent-artifacts/completion.json；不代替C2助手候选 |
+| 最新正式版 | [v1.8.15](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.15)，固定7816e839；原v1.8.14资产与tag保持 |
+| 配套 Agent | [v1.0.17](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.17)，原f2e0f183来源与已核资产保持 |
+| 最近已核产品源码 CI | 7816e839的[CI](https://github.com/masta-lee/mastaincus/actions/runs/47406507440)终态30/30成功；后续台账提交CI单列 |
+| 最近完整预览 | 7816e839的[预览](https://github.com/masta-lee/mastaincus/actions/runs/47407143565)17必需成功／Release skipped，终态success |
+| 最近正式发行验证 | 7816e839的[正式运行](https://github.com/masta-lee/mastaincus/actions/runs/47431926765)17必需成功，Release已发布且8公开资产独审通过 |
+| 最近独立核过的测试包 | v1.8.15-test.7816e83；322固定Git源码、8个ELF、原签名、权限／链接／完整归档通过，合并ARM候选及正式实机结果见本文件顶部 |
 | 本批产品修复 | E03 Before索引续接b466c6f7…；完整认证缓存只减少下一次原重试的索引网络读取，不改20秒或原安装权限。E04模板8801fb45…／空许可矩阵保持，完整ARM事务及内核冷准备接续继续；未新发行／部署 |
 | 已保存 CI 修复 | 47accbab：原 v1.8.14 两个固定资产下载最多 3 次、每次独立临时目录；原 SHA 保持。真实 Bash 故障控制、同提交 CI／完整预览通过；线上该轮首次下载成功，不冒称发生过真实重试 |
 | 当前安装精修 | 31b10f94已推送main和工作分支。installer 3cc6304b…、guard 221a4506…；完整包认证后续接、原配置／证书保持、真实身份残留写前拒绝及失败传播。Windows完整守卫自然0（877.934秒），同提交Linux双架构各69续接／25文件操作／7升级控制通过且无跳过；未正式发布或生产部署 |
@@ -318,7 +330,7 @@ Owner最新要求停止新增修复、详细交接给Gemini。交接入口：[�
 
 | 未闭环项 | 当前剩余 |
 | --- | --- |
-| S11：低权限数据库与备份恢复 | 独立PG22、两端6个原生客户端及独立NS双架构控制已有通过证据。原B1交接锚为R34正常停止／37次启动，原3116已恢复至protected_start但结果仍failed／manual_recovery_required，hold保持；ARM的147表／资金／身份核对使用systemctl适配器，不代替原B1完整原生启动。R35归Gemini，原失败及72h保持 |
+| S11：低权限数据库与备份恢复 | 独立PG22／客户端／NS控制及Debian13 ARM真实备份恢复、147表与230身份、正式v1.8.15原生安装及保护就绪已有证据。ARM仍原d10d awaiting_review／hold；云OSS、A完全失联、宿主自动接管与解除保护后营业验收未完成。原B1为正常停止／45次、R43未消费，3116旧失败和72h保持 |
 | E03：主控/网关系统补丁 | b718调用器／3cec候选的47017448570与47017453325已分别AMD64／ARM64完整演练成功；自然service／timer自动资格及生产生效仍待，不把底层事务或包验收成功当自动许可已开放 |
 | E04：宿主补丁及内核 | 47017457874双架构实际内核启动及回滚成功，独立备份ACK清理job skipped；生产自动许可仍关闭，完整生产生效与客户保护分别验收 |
 
@@ -529,10 +541,10 @@ Debian 历史包取证修复：5bafea47 已用原发行身份完成 [30 项源�
 
 ## 接下来的顺序
 
-1. Gemini沿GEMINI_R35_HANDOFF.md的原R34正常停止锚与37份真实启动回执接续R35，保原a241同版签名包、3116、金额／权限／身份、hold及原失败；旧ENTRY已消费，不直接重复执行。
-2. 发版前核f141预览唯一ARM／legacy／rollback失败的实际systemd执行字段，保原启动／绑定历史回执判定，修复确证问题后核匹配来源的完整预览与实际包。f141源码CI30/30、f718预览17成功分别保留；不扩预算或以health替代启动回执。
+1. 本批v1.8.15发行及ARM正式安装已完成。继续首要网关／恢复目标时先读OWNER_REQUIREMENTS及最新证据，原B1正常停止盘／45次、R43未消费和原失败保留；核唯一执行人及有效新入口，不重放已消费的restore／旧升级任务。
+2. 云OSS、A整机完全失联、公网DNS及原宿主自动重连仍未实证，保持owner既定边界及恢复保护；隔离模拟或本版发行不代表这些场景完成。
 3. E03已过双架构完整演练，继续验原systemd service／自然timer自动资格、幂等及held／坏回执拒绝；E04双架构实启／回滚已过，生产自动许可仍须实际范围验收，不重复已过不变分项。
-4. 主控任务68与指定账户95.00实购回归已完成，沿用其证据。剩余相关验收通过后原可信worker更新最终候选、复验受影响流程，最后正式发新版；当前正式版仍为v1.8.14。
+4. 原生产主控任务68及指定账户95.00回归沿用历史证据；本批没有生产OTA。生产生效、失陷系统可信重建及身份轮换继续与源码、发行及测试机证据分开记录。
 
 本阶段 owner 已明确采用真实主控备份保存本机后的隔离模拟。真实阿里OSS传输、A整机失联后公网原宿主重连、独立备用/切回、千台/72小时与外部生产存储等未做范围继续单列，不冒充本轮模拟通过。
 

@@ -4,7 +4,7 @@
 
 ## 维护来源与正式资产
 
-唯一仓库：[masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，PUBLIC，默认main。原正式v1.8.14、配套Agent v1.0.16及原签名/校验/tag保持；开发源码的后续安全修复尚未正式发行。新仓库延续原分批提交、CI、候选测试、正式发行流程。
+唯一仓库：[masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，PUBLIC，默认main。最新正式[v1.8.15](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.15)固定7816e839，配套Agent v1.0.17保持原f2e0f183来源；原v1.8.14／Agent16资产、签名及tag保持。正式CI、双包、8公开资产及Debian13 ARM正式安装证据见HANDOFF与[发行验证](docs/release-v1.8.15-validation.md)。本批未OTA生产，真实云OSS／公网灾备及整机可信重建未验范围保持。
 
 匿名首装：
 
