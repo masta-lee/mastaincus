@@ -71,7 +71,12 @@ jobs:
           set -euo pipefail
           arch=amd64; digest=46cfc12d85bc6dd3a2df384f9b1d39ba89528e3d31cbc812265eca23bf2f0a55
           if [[ '${{ matrix.runner }}' == ubuntu-24.04-arm ]]; then arch=arm64; digest=0b44571fdbfd9a2179371e06c16dea89e5d57d0407e772685f323f27524d1a78; fi
-          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 -o old-root.tar.xz "https://images.linuxcontainers.org/images/alpine/3.24/$arch/cloud/20261117_13:00/rootfs.tar.xz"
+          if ! curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 -o old-root.tar.xz "https://images.linuxcontainers.org/images/alpine/3.24/$arch/cloud/20261117_13:00/rootfs.tar.xz"; then
+            # Retained official roots still contain Python 3.14.10-r1 and its original world.
+            digest=bf0424a19098629b04f20d2eaa247f615b5cfbd1fd786cf71bbdb757005c7ebd
+            if [[ '${{ matrix.runner }}' == ubuntu-24.04-arm ]]; then digest=0b44571fdbfd9a2179371e06c16dea89e5d57d0407e772685f323f27524d1a78; fi
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 -o old-root.tar.xz "https://github.com/masta-lee/mastaincus/releases/download/fixtures-legacy-cloud-python31410r1/alpine-3.24-python3.14.10-r1-$arch-rootfs.tar.xz"
+          fi
           printf '%s  old-root.tar.xz\n' "$digest" | sha256sum -c -
           root=$(mktemp -d)
           sudo tar -xJf old-root.tar.xz -C "$root"

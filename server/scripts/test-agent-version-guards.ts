@@ -7,6 +7,8 @@ for (const [current, target, needed] of [
   ['v1.0.3-ipv6.1', 'v1.0.3', true],
   ['v1.0.3', 'v1.0.3-ipv6.2', false],
   ['v1.0.9', 'v1.0.10', true],
+  ['v1.0.17-security.11', 'v1.0.17', true],
+  ['v1.0.17', 'v1.0.17-security.11', false],
   ['v2.0.0', 'v1.99.99', false],
   ['1.0.3', 'v1.0.3', false],
   ['v1.0.3+build.1', 'v1.0.3+build.2', false],

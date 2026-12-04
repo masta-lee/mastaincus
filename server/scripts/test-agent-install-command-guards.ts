@@ -12,6 +12,16 @@ const installScriptSource = readFileSync(resolve(__dirname, '../templates/agent-
 const hostAgentCredentialsSource = readFileSync(resolve(__dirname, '../src/lib/host-agent-credentials.ts'), 'utf8')
 const agentBuildReleaseScriptSource = readFileSync(resolve(__dirname, '../../agent/scripts/build-release.sh'), 'utf8')
 const agentReleaseWorkflowSource = readFileSync(resolve(__dirname, '../../.github/workflows/agent-release.yml'), 'utf8')
+const legacyCloudFixtures = JSON.parse(readFileSync(resolve(__dirname, '../../scripts/fixtures/legacy-cloud-roots.json'), 'utf8'))
+const legacyCloudStep = agentReleaseWorkflowSource.split('      - name: Recover the original signed cloud Python split without changing world')[1]?.split('  incus-compat:')[0] || ''
+assert.ok(legacyCloudStep.includes('20261117_13:00/rootfs.tar.xz') && legacyCloudStep.includes('46cfc12d85bc6dd3a2df384f9b1d39ba89528e3d31cbc812265eca23bf2f0a55'), 'the original retired source and digest remain a separate first choice')
+assert.ok(legacyCloudStep.includes(`https://github.com/masta-lee/mastaincus/releases/download/${legacyCloudFixtures.releaseTag}/`) && legacyCloudFixtures.releaseTag.startsWith('fixtures-'), 'the retained official roots use the fixed repository fixture source without matching platform version tags')
+for (const architecture of ['amd64', 'arm64']) {
+  assert.ok(legacyCloudStep.includes(legacyCloudFixtures.files[architecture].sha256), `the ${architecture} retained root remains pinned to its exact original bytes`)
+}
+const legacyHashCheck = legacyCloudStep.indexOf('sha256sum -c -')
+assert.ok(legacyHashCheck > legacyCloudStep.indexOf('fixtures-legacy-cloud-python31410r1') && legacyHashCheck < legacyCloudStep.indexOf('sudo tar -xJf'), 'every selected source must pass its checksum before privileged extraction')
+assert.ok(legacyCloudStep.includes("TestNativeSecurityOldPythonSplit|TestSecurityPythonOldGroupRequiresCompleteAlignedPlan") && !legacyCloudStep.includes('continue-on-error'), 'retained fixtures still execute the complete original world and signed Python split tests')
 assert.ok(agentReleaseWorkflowSource.includes('overwrite_files: false') && agentReleaseWorkflowSource.includes("if: steps.existing.outputs.exists != 'true'"), 'stable Agent assets must not be overwritten by a later main push')
 execFileSync(process.execPath, [resolve(__dirname, '../../scripts/test-agent-release-state.mjs')], { stdio: 'inherit' })
 const onlineUpdateUnitSource = readFileSync(resolve(__dirname, '../../deploy/incudal-online-update@.service.example'), 'utf8')
