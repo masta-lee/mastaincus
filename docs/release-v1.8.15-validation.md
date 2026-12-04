@@ -30,3 +30,5 @@ Owner进一步要求项目首装完成前一次性备齐全部可用默认镜像
 1bebf169已推两分支。CI47393647766新界面job在浏览器启动前因checkout没有logs父目录而ENOENT，已补真实非链接父目录初始化；最新18组自然0，0FAIL，目录logs/admin-image-download-ui-2026-12-04T18-19-11-580Z。该来源预览47394006985终态failure：AMD全238为237通过，旧scheduler守卫仍要求已经退役的全目录预取early-return；ARM构建成功不能替代AMD／首装／旧升级（后续skip）。已补当前实际worker在受控timer／队列依赖下的恢复取消、重复启动、忙时去重和关闭等待验证，专项自然0；原Windows全量同一旧失败保留并继续核自然终态。两份原完整失败日志只存仓库外私有档案，新来源继续完整CI／双包及ARM，不重用这批未通过发行门槛的候选。
 
 b185的新Linux界面job进入了页面，随后44px行内控件断言失败；原下载按钮只设最小高度，已补最小宽度，测试记录实际字体／尺寸／祖先transform并保留严格条件，CI归档顶层JSON和PNG。新本地18组、双端build、前端守卫及dist边界自然0；最新图片目录logs/admin-image-download-ui-2026-12-04T18-44-48-764Z。原Windows全238自然退出1，237通过／唯一旧scheduler失败；修后专项通过，不能把原轮记成全绿。1beb CI已终态28success／1failure／Build skip；b185完整预览因源被替代请求取消，终态继续核。新来源Linux全238、完整候选和ARM／正式资产继续。
+
+5dd的真实Linux镜像界面已经18组0FAIL、最小44×44、根filter=none，实际UI artifact15877257823的API摘要／大小及59个顶层文件完整验证，目录logs/ui-ci-5dd89496-r1；人工查看中文截图发现CI没有CJK字体，汉字为方框，不能将检查器成功当作可读中文照片验收。仅补CI的fonts-noto-cjk依赖，产品源码保持5dd，按新来源重新取得完整CI、候选与可读截图。旧b185预览已cancelled；5dd整套CI／预览终态继续核，不重用在途结果。
