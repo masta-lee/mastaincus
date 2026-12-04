@@ -178,7 +178,16 @@ try {
     await page.eval(async () => { await document.fonts.ready })
     const frame = await page.eval(() => {
       const view = document.querySelector('.nimbus-view')!
-      const buttons = [...view.querySelectorAll('button')].filter((node: any) => node.checkVisibility()).map(node => ({ text: node.textContent!.trim(), title: node.getAttribute('aria-label') || node.getAttribute('title'), width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height }))
+      const buttons = [...view.querySelectorAll('button')].filter((node: any) => node.checkVisibility()).map(node => {
+        const style = getComputedStyle(node), transforms = []
+        for (let parent: Element | null = node; parent; parent = parent.parentElement) {
+          const transform = getComputedStyle(parent).transform
+          if (transform !== 'none') transforms.push({ element: parent.tagName, classes: parent.getAttribute('class'), transform })
+        }
+        return { text: node.textContent!.trim(), title: node.getAttribute('aria-label') || node.getAttribute('title'),
+          width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height,
+          font: style.fontFamily, size: style.fontSize, padding: [style.paddingLeft, style.paddingRight], transforms }
+      })
       const overflow = [...view.querySelectorAll('td,th')].filter((node: any) => node.checkVisibility() && node.scrollWidth > node.clientWidth + 1).map(node => ({ text: node.textContent!.trim(), extra: node.scrollWidth - node.clientWidth }))
       return { pageOverflow: document.documentElement.scrollWidth > innerWidth, buttons, overflow, title: document.title,
         rootFilter: getComputedStyle(document.documentElement).filter }
@@ -189,7 +198,8 @@ try {
     assert.equal(frame.pageOverflow, false); assert.deepEqual(frame.overflow, [])
     assert.equal(frame.rootFilter, 'none', 'icon treatment must never filter the full page or remove status colors')
     const rowButtons = frame.buttons.filter((button: any) => button.title)
-    assert.ok(rowButtons.every((button: any) => button.height >= 43.9 && button.width >= 43.9), 'row controls keep 44px targets throughout every language and width')
+    const shortTargets = rowButtons.filter((button: any) => !(button.height >= 43.9 && button.width >= 43.9))
+    assert.deepEqual(shortTargets, [], 'row controls keep 44px targets: ' + JSON.stringify({ locale, theme, width, shortTargets }))
     const metrics = await page.eval(probe), grid = await page.eval(layout), screen = await page.eval(app)
     const pageChecks = [...judge(metrics, { width, allow: [] }), ...judgeLayout(grid, { width, allow: [] })]
       .filter((finding: any) => !APP_SKIP.has(finding.id) && !['no-title', 'small-title'].includes(finding.id))

@@ -36,7 +36,7 @@ const bytes = computed(() => {
     </span>
     <span v-if="status === 'failed'" class="order-last basis-full break-words text-xs text-themed-muted">{{ error }}</span>
     <button v-if="status !== 'ready' && status !== 'unsupported'" type="button"
-      class="inline-flex min-h-11 max-w-full items-center justify-center gap-1.5 rounded-md border border-themed bg-themed-surface px-2.5 py-2 text-xs font-medium text-themed transition-colors hover:bg-themed-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-wait"
+      class="inline-flex min-h-11 min-w-11 max-w-full items-center justify-center gap-1.5 rounded-md border border-themed bg-themed-surface px-2.5 py-2 text-xs font-medium text-themed transition-colors hover:bg-themed-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-wait"
       :disabled="busy || running" :aria-busy="busy || running"
       :aria-label="running ? label + ' ' + name : t(status === 'failed' ? 'admin.images.cache.retryNamed' : 'admin.images.cache.downloadNamed', { name })"
       @click="emit('download')">
