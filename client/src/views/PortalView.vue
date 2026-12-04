@@ -8,8 +8,8 @@ defineOptions({ name: 'PortalView' })
 const { t } = useI18n()
 const brand = useBrand()
 usePageSeo(() => ({
-  title: brand.brandName + ' - ' + t('publicSite.seo.homeTitle'),
-  description: t('publicSite.seo.homeDescription'),
+  title: brand.brandName + ' - ' + brand.brandSubtitle,
+  description: brand.brandSubtitle,
   canonical: window.location.origin + '/',
   keywords: t('publicSite.seo.keywords')
 }))

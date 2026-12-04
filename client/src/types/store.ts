@@ -11,6 +11,7 @@ export interface AuthUser {
   avatarBadgeId?: string | null
   hasCreatedHostBefore?: boolean
   canAccessHostingFeature?: boolean
+  recoveryOperator?: boolean
 }
 
 export interface ThemeMode {

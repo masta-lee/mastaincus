@@ -419,6 +419,12 @@ router.beforeEach(async (to: RouteLocationNormalized, _from: RouteLocationNormal
     return
   }
 
+  // This account serves only recovery progress while normal queries are held.
+  if (authStore.isAuthenticated && authStore.isAdmin && authStore.user?.recoveryOperator && to.name !== 'admin-aliyun-oss') {
+    next({ name: 'admin-aliyun-oss' })
+    return
+  }
+
   // Authenticated admins accessing the admin login page
   if (to.meta.guest && authStore.isAuthenticated && authStore.isAdmin) {
     // 根据用户角色跳转

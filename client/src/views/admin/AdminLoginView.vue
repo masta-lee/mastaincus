@@ -121,7 +121,9 @@ async function handleLogin(): Promise<void> {
     }
 
     // 安全改进：验证 redirect 参数防止开放重定向漏洞
-    const safeRedirect = getSafeRedirectUrl(route.query.redirect as string, '/admin/users')
+    const safeRedirect = authStore.user?.recoveryOperator
+      ? '/admin/aliyun-oss'
+      : getSafeRedirectUrl(route.query.redirect as string, '/admin/users')
     await router.push(safeRedirect)
   } catch (err: any) {
     error.value = err?.message || String(err)

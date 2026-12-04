@@ -53,9 +53,9 @@ configStore.loadPublicConfig().then(() => {
   if (appleTouchIcon) {
     appleTouchIcon.href = logoUrl
   }
+  // Render once the site identity is known, including the bounded error fallback.
+  app.mount('#app')
 })
-
-app.mount('#app')
 
 // 注册 Service Worker（仅生产环境）
 if ('serviceWorker' in navigator && import.meta.env.PROD) {

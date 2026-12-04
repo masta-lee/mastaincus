@@ -16,7 +16,7 @@ function fixture() {
   const values = new Map([['token', token()]]), pending = [], timers = [], listeners = {}
   const storage = { getItem: k => values.get(k) ?? null, setItem: (k,v) => values.set(k,String(v)), removeItem: k => values.delete(k), clear: () => values.clear() }
   const request = kind => new Promise((resolve,reject) => pending.push({kind,resolve,reject}))
-  const modules = { vue, pinia, '@/api': { default: { auth: { me: () => request('me'), logout: () => request('logout') } } } }
+  const modules = { vue, pinia, '@/api': { default: { auth: { login: () => request('login'), me: () => request('me'), logout: () => request('logout') } } } }
   const exports = {}
   vm.runInNewContext(compiled, { exports, require: name => { assert.ok(modules[name],name); return modules[name] },
     localStorage: storage, window: { addEventListener: (name,fn) => { listeners[name]=fn } }, atob,
@@ -80,3 +80,52 @@ console.log('PASS 16 obsolete success/401 responses preserve account, session, r
   f.switch(2);f.pending[1].resolve({});await logout;assert.notEqual(f.auth.token,null)
 }
 console.log('PASS replacement read isolation, shared current 401, retry after transport loss, token refresh and late logout')
+
+{
+  const f=fixture(),login=f.auth.login('fixture-1','isolated-fixture-password')
+  f.pending[0].resolve({token:token(1,'recovery-session'),user:{...user(),recoveryOperator:true}})
+  await login
+  assert.equal(f.auth.user.recoveryOperator,true,'the verified recovery identity must survive password login')
+  const refreshed=f.auth.fetchCurrentUser()
+  f.pending[1].resolve({user:user()});await refreshed
+  assert.equal(f.auth.user.recoveryOperator,false,'a later verified ordinary identity clears the recovery restriction')
+}
+for(const raw of ['true',1,false,undefined]){
+  const f=fixture(),read=f.auth.fetchCurrentUser()
+  f.pending[0].resolve({user:{...user(),recoveryOperator:raw}});await read
+  assert.equal(f.auth.user.recoveryOperator,false,'only the verified boolean marker is accepted')
+}
+{
+  const f=fixture(),old=f.auth.fetchCurrentUser();f.switch(2)
+  f.pending[0].resolve({user:{...user(),recoveryOperator:true}});await old
+  assert.equal(f.auth.user,null,'an old recovery identity cannot restrict a replacement account')
+  const current=f.auth.fetchCurrentUser();f.pending[1].resolve({user:user(2)});await current
+  assert.equal(f.auth.user.recoveryOperator,false)
+}
+console.log('PASS recovery marker on login/current identity, strict boolean handling and account replacement')
+
+const routerSource=readFileSync(new URL('../client/src/router/admin.ts',import.meta.url),'utf8')
+const guardStart=routerSource.indexOf('router.beforeEach('),guardEnd=routerSource.indexOf('\n\n// 预加载',guardStart)
+assert.ok(guardStart>=0&&guardEnd>guardStart)
+const routerGuard=ts.transpileModule(routerSource.slice(guardStart,guardEnd),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText
+async function destination(auth,to){
+  let guard
+  vm.runInNewContext(routerGuard,{useAuthStore:()=>auth,handleOAuthCode:async()=>{},URLSearchParams,window:{location:{search:''}},router:{beforeEach:fn=>{guard=fn}}})
+  const calls=[];await guard(to,{},target=>calls.push(structuredClone(target)));assert.equal(calls.length,1)
+  return calls[0]
+}
+for(const recoveryOperator of [true,false]){
+  const f=fixture(),read=f.auth.fetchCurrentUser();f.pending[0].resolve({user:{...user(),recoveryOperator}});await read
+  const users={name:'admin-users',fullPath:'/admin/users',meta:{requiresAuth:true,requiresAdmin:true}}
+  assert.deepEqual(await destination(f.auth,users),recoveryOperator?{name:'admin-aliyun-oss'}:undefined)
+  assert.deepEqual(await destination(f.auth,{name:'login',fullPath:'/admin/login',meta:{guest:true}}),{name:recoveryOperator?'admin-aliyun-oss':'admin-users'})
+  assert.equal(await destination(f.auth,{name:'admin-aliyun-oss',fullPath:'/admin/aliyun-oss',meta:{requiresAuth:true,requiresAdmin:true}}),undefined,'the recovery page must not redirect to itself')
+}
+{
+  const f=fixture();f.switch(1,'customer-session','user')
+  const read=f.auth.fetchCurrentUser();f.pending[0].resolve({user:{...user(1,'user'),recoveryOperator:true}});await read
+  assert.equal(f.auth.user.recoveryOperator,false)
+  const to={name:'admin-users',fullPath:'/admin/users',meta:{requiresAuth:true,requiresAdmin:true}}
+  assert.deepEqual(await destination(f.auth,to),{name:'login',query:{redirect:'/admin/users'}},'a recovery marker cannot grant a customer admin access')
+}
+console.log('PASS actual admin guard: recovery destination, ordinary admin routes, no redirect loop and customer refusal')
