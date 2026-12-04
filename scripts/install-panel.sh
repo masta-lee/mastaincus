@@ -1712,7 +1712,7 @@ install_release() {
         fi
 
         # 清理旧文件（保留 .env 和 certs）
-        rm -rf "${INSTALL_DIR}/client" "${INSTALL_DIR}/server/dist" "${INSTALL_DIR}/server/node_modules" || return "$?"
+        rm -rf "${INSTALL_DIR}/client" "${INSTALL_DIR}/node_modules" "${INSTALL_DIR}/server/dist" "${INSTALL_DIR}/server/node_modules" || return "$?"
 
         # 解压新版本
         tar -xzf "$tar_file" -C "$INSTALL_DIR" --strip-components=0 || return "$?"

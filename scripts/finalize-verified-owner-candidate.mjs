@@ -78,7 +78,8 @@ with tarfile.open(archive,'r|gz')as t:
    old=t.extractfile(m).read();digests[name]=hashlib.sha256(old).digest()
    if name=='version.json':
     a=json.loads(old);b=json.loads(current);assert a['version']==version and b['version']==version
-    assert b.get('deployedAt')and a.get('deployedAt')is None;a.pop('deployedAt',None);b.pop('deployedAt',None);assert a==b
+    if current!=old:
+     assert b.get('deployedAt')and a.get('deployedAt')is None;a.pop('deployedAt',None);b.pop('deployedAt',None);assert a==b
    else:assert hashlib.sha256(old).digest()==hashlib.sha256(current).digest(),name
    count+=1
   elif m.issym():
@@ -90,7 +91,7 @@ for folder,dirs,files in __import__('os').walk(root,followlinks=False):
   p=pathlib.Path(folder)/name;relative=p.relative_to(root).as_posix()
   if any(relative==x or relative.startswith(x+'/')for x in exclusions):continue
   if (p.is_file()or p.is_symlink())and relative not in seen:
-   s=p.lstat();assert p.is_file()and not p.is_symlink()and s.st_uid==0 and not(s.st_mode&0o022)
+   s=p.lstat();assert p.is_file()and not p.is_symlink()and s.st_uid==0 and not(s.st_mode&0o022),relative
    if relative=='server/node_modules/.cache/jiti/server-prisma.config.a586debf.mjs':assert generatedcache and hashlib.sha256(p.read_bytes()).hexdigest()==generatedcache,relative
    else:assert relative in previous and hashlib.sha256(p.read_bytes()).hexdigest()==previous[relative],relative
  dirs[:]=[name for name in dirs if not any((pathlib.Path(folder)/name).relative_to(root).as_posix()==x for x in exclusions)]
@@ -101,7 +102,7 @@ async function main(){
 assert.equal(process.platform,'linux');assert.equal(process.getuid(),0)
 assert.equal(process.env.INCUDAL_OWNER_CANDIDATE_DEPLOY,'authorized-test')
 const archive=resolve(process.argv[2]||''),version=String(process.argv[3]||''),taskId=Number(process.argv[4])
-assert.ok(process.argv.length===5||process.argv.length===6&&process.argv[5]==='--check');assert.match(version,/^v1\.8\.14-test\.[a-f0-9]{7}$/);assert.ok(Number.isSafeInteger(taskId)&&taskId>0)
+assert.ok(process.argv.length===5||process.argv.length===6&&process.argv[5]==='--check');assert.match(version,/^v1\.8\.(?:14|15)-test\.[a-f0-9]{7}$/);assert.ok(Number.isSafeInteger(taskId)&&taskId>0)
 const arch=process.arch==='arm64'?'arm64':'amd64',bytes=readFileSync(archive),sha=createHash('sha256').update(bytes).digest('hex')
 assert.ok(verifyPanelDigest(version,arch,sha,readFileSync(archive+'.sig','utf8').trim()))
 const app=realpathSync(existsSync('/opt/incudal/current')?'/opt/incudal/current':'/opt/incudal');assert.ok(app==='/opt/incudal'||app.startsWith('/opt/incudal/releases/'))

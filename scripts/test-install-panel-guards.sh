@@ -729,6 +729,11 @@ for release_failure_case in "${release_failure_cases[@]}"; do
         mkdir "$release_guard_root/install/server/certs/empty"
     fi
     cp -a "$release_guard_root/install/server/certs" "$release_guard_root/original-certs"
+    mkdir -p "$release_guard_root/install/node_modules/stale" "$release_guard_root/payload/node_modules/current" "$release_guard_root/retained-outside"
+    printf 'obsolete dependency\n' > "$release_guard_root/install/node_modules/stale/index.js"
+    printf 'retained outside package\n' > "$release_guard_root/retained-outside/keep.txt"
+    ln -s "$release_guard_root/retained-outside" "$release_guard_root/install/node_modules/stale-link"
+    printf 'signed current dependency\n' > "$release_guard_root/payload/node_modules/current/index.js"
     printf 'fixture new app\n' > "$release_guard_root/payload/server/dist/app.js"
     tar -czf "$release_guard_root/archive.tar.gz" -C "$release_guard_root/payload" .
     bash -s -- "$WORK_DIR" "$release_guard_root" "$release_failure_case" <<'ORIGINAL_RELEASE_COMMAND_GUARD'
@@ -819,6 +824,8 @@ for release_failure_case in "${release_failure_cases[@]}"; do
         [[ "$result" -eq 0 && "$RELEASE_VERIFIED_THIS_RUN" == true ]]
         grep -Fq 'success:产物包安装完成' "$guard_root/actions"
         [[ "$(cat "$guard_root/hardens")" -eq 2 ]]
+        [[ ! -e "$INSTALL_DIR/node_modules/stale" && ! -L "$INSTALL_DIR/node_modules/stale-link" ]]
+        [[ "$(cat "$INSTALL_DIR/node_modules/current/index.js")" == 'signed current dependency' ]]
     else
         [[ "$result" -eq 42 && "$RELEASE_VERIFIED_THIS_RUN" == false ]] || { printf 'original install_release failure case %s returned %s/receipt=%s\n' "$guard_case" "$result" "$RELEASE_VERIFIED_THIS_RUN" >&2; exit 1; }
         ! grep -Fq 'success:产物包安装完成' "$guard_root/actions"
@@ -826,6 +833,7 @@ for release_failure_case in "${release_failure_cases[@]}"; do
     fi
     command cmp "$guard_root/original.env" "$INSTALL_DIR/.env"
     command diff -r "$guard_root/original-certs" "$INSTALL_DIR/server/certs"
+    [[ "$(cat "$guard_root/retained-outside/keep.txt")" == 'retained outside package' ]]
     record checked-original-identity-and-paid-expiry
 ORIGINAL_RELEASE_COMMAND_GUARD
 done

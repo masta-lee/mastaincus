@@ -19,7 +19,7 @@ const archive=resolve(process.argv[2]||''),version=String(process.argv[3]||'')
 assert.ok(process.argv.length===4||process.argv.length===5&&process.argv[4]==='--preflight')
 const finalizeTool=join(import.meta.dirname,'finalize-verified-owner-candidate.mjs')
 const finalizer=lstatSync(finalizeTool);assert.ok(finalizer.isFile()&&!finalizer.isSymbolicLink()&&finalizer.uid===0&&!(finalizer.mode&0o022))
-assert.match(version,/^v1\.8\.14-test\.[a-f0-9]{7}$/)
+assert.match(version,/^v1\.8\.(?:14|15)-test\.[a-f0-9]{7}$/)
 const arch=process.arch==='arm64'?'arm64':'amd64',name=`incudal-${version}-linux-${arch}.tar.gz`
 assert.equal(basename(archive),name)
 const bytes=readFileSync(archive),sha256=createHash('sha256').update(bytes).digest('hex'),signature=readFileSync(archive+'.sig','utf8').trim()
