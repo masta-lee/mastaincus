@@ -239,6 +239,8 @@ async function verifyRechargeOrder(orderNo: string) {
       toast.success(t('wallet.rechargeSuccess'))
       // 刷新余额
       loadBalance()
+    } else if (res.verificationMode === 'callback_only') {
+      toast.warning(t('paymentQuery.unavailable'), 10_000)
     } else if (res.status === 'pending') {
       // 订单待支付，可能回调还没到
       toast.info(t('wallet.paymentProcessing'))

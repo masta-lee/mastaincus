@@ -45,9 +45,9 @@ async function main(): Promise<void> {
   if (!isValidReleaseTag(targetVersion)) {
     throw new Error('Usage: pnpm update:online v1.2.3')
   }
-  // artifact 模式不需要 Git；只有必须回退到源码构建时才需要 Git 工作区。
+  // Reject missing/invalid release identities before creating a task, regardless of Git metadata.
   if (!(await canApplyUpdate(targetVersion, appDir))) {
-    throw new Error('No usable OTA artifact for this platform and the deployment directory is not a Git working tree; online updates need either a release artifact or a Git checkout.')
+    throw new Error('Online updates require a usable signed release artifact for this platform; unsigned source fallback is disabled.')
   }
   if (await hasRunningSystemUpdateTask()) {
     throw new Error('Another system update task is already running')

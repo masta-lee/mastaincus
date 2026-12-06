@@ -6,6 +6,7 @@ import { ArrowRight, Check, Cpu, Globe2, HardDrive, Loader2, MemoryStick, Minus,
 import api from '@/api'
 import FlagIcon from '@/components/FlagIcon.vue'
 import ImageSelector from '@/components/instance/ImageSelector.vue'
+import InitCommandSelector from '@/components/extensions/InitCommandSelector.vue'
 import SelectionTabs from '@/components/ui/SelectionTabs.vue'
 import CartAddedNotice from '@/components/purchase/CartAddedNotice.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -24,6 +25,8 @@ const directPurchase = useDirectPurchaseStore()
 const regions = ref<PoolCatalogRegion[]>([])
 const regionId = ref<number | null>(null), productId = ref<number | null>(null)
 const image = ref(''), name = ref(''), quantity = ref(1), maxInstances = ref(100)
+const customInitCommandIds = ref<number[]>([])
+const selectedImageDistro = computed(() => images.value.find(value => value.value === image.value)?.icon || image.value.split('/')[0] || '')
 const loading = ref(true), error = ref(''), imagesLoading = ref(false)
 const images = ref<Array<{ value: string; label: string; icon: string | null }>>([])
 const region = computed(() => regions.value.find(value => value.id === regionId.value))
@@ -140,13 +143,14 @@ async function loadImages() {
   finally { if (current === imageSequence && validContext()) imagesLoading.value = false }
 }
 watch(product, () => { quantity.value = 1; void loadImages() }, { flush: 'sync' })
+watch(image, () => { customInitCommandIds.value = [] }, { flush: 'sync' })
 function login() {
   void router.push({ path: '/login', query: { redirect: `/purchase?region=${regionId.value ?? ''}&product=${productId.value ?? ''}` } })
 }
 function add(checkout = false) {
   if (!(checkout ? canBuyDirect.value : canAddToCart.value) || !context()() || !product.value || !region.value) return
   const chosen = product.value
-  const input = { poolPriceId: chosen.id, quantity: quantity.value, namePrefix: name.value.trim(), image: image.value, customInitCommandIds: [],
+  const input = { poolPriceId: chosen.id, quantity: quantity.value, namePrefix: name.value.trim(), image: image.value, customInitCommandIds: [...customInitCommandIds.value],
     snapshot: { regionId: region.value.id, regionName: region.value.name, countryCode: region.value.countryCode,
       resourcePreset: chosen.resourcePreset, diskGiB: chosen.diskGiB, cpu: chosen.cpu, memoryMiB: chosen.memoryMiB,
       monthlyPrice: chosen.monthlyPrice, setupFee: chosen.setupFee, imageLabel: images.value.find(value => value.value === image.value)?.label ?? image.value }
@@ -165,7 +169,7 @@ onDeactivated(() => { active.value = false }); onUnmounted(() => { active.value 
 watch([session, active, () => route.fullPath], () => {
   generation++; imageSequence++; catalogSequence++; catalogReady.value = false
   continentFilter.value = null; regionSearch.value = ''; clearSelection()
-  regions.value = []; images.value = []; image.value = ''; name.value = ''; quantity.value = 1; error.value = ''; imagesLoading.value = false
+  regions.value = []; images.value = []; image.value = ''; customInitCommandIds.value = []; name.value = ''; quantity.value = 1; error.value = ''; imagesLoading.value = false
   if (active.value) void load()
 }, { flush: 'sync' })
 </script>
@@ -257,6 +261,7 @@ watch([session, active, () => route.fullPath], () => {
               <ImageSelector v-else-if="images.length" v-model:selected-image="image" :available-images="images" :images-loading="imagesLoading" :title="t('poolPurchase.system')" embedded />
               <p v-else class="purchase-field-notice text-amber-600 dark:text-amber-400">{{ t('poolPurchase.noImages') }}</p>
             </div>
+            <InitCommandSelector v-if="image && !imagesLoading" v-model="customInitCommandIds" :distro="selectedImageDistro" />
             <p v-if="queuedQuantity" class="purchase-queued"><ShoppingBag :size="14" aria-hidden="true" />{{ t('poolPurchase.inCart', { count: queuedQuantity }) }}</p>
           </div>
         </section>
@@ -389,7 +394,7 @@ watch([session, active, () => route.fullPath], () => {
 .purchase-empty { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 20px; min-height: 270px; padding: 32px 22px; color: var(--text-secondary); font-size: 14px; text-align: center; }
 .purchase-alert { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 14px 18px; border: 1px solid rgb(239 68 68 / 0.25); border-radius: 12px; background: rgb(239 68 68 / 0.045); color: #dc2626; font-size: 13px; line-height: 1.65; }
 .purchase-alert button { font-weight: 600; text-decoration: underline; flex-shrink: 0; }
-:is(:global(.dark)) .purchase-alert { color: #f87171; }
+.dark .purchase-alert { color: #f87171; }
 .purchase-options-move, .purchase-options-enter-active { transition: transform 180ms ease-out, opacity 180ms ease-out; }
 .purchase-options-enter-from { opacity: 0; transform: translateY(5px); }
 .purchase-number-enter-active { transition: transform 180ms ease-out, opacity 180ms ease-out; }

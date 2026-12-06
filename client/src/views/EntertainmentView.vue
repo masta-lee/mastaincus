@@ -924,7 +924,7 @@ function getWheelTextTransform(index: number, total: number): string {
 </script>
 
 <template>
-  <div class="kawaii-page animate-fade-in">
+  <div data-game-colors class="kawaii-page animate-fade-in">
     <!-- 页面标题 -->
     <header class="mb-6 flex flex-col gap-4 border-b border-themed pb-5 sm:flex-row sm:items-end sm:justify-between">
       <div class="min-w-0">
@@ -1939,7 +1939,7 @@ function getWheelTextTransform(index: number, total: number): string {
         enter-from-class="opacity-0"
         leave-to-class="opacity-0"
       >
-        <div 
+        <div data-game-colors
           v-if="showResultModal" 
           class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
           @click.self="closeResultModal"
@@ -2016,7 +2016,7 @@ function getWheelTextTransform(index: number, total: number): string {
         enter-from-class="opacity-0"
         leave-to-class="opacity-0"
       >
-        <div 
+        <div data-game-colors
           v-if="showMultiDrawModal" 
           class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
           @click.self="closeMultiDrawModal"

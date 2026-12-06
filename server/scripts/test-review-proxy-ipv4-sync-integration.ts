@@ -59,7 +59,7 @@ const server = createServer({ key: await readFile(keyPath), cert: certificate, c
       return incus(state)
     }
     if (url === `/1.0/instances/${tag}`) return incus({ name: tag, status: observedStatus, devices: {}, config: {} })
-    return send({ type: 'error', error: 'fixture instance absent' }, 404)
+    return send({ type: 'error', error: 'fixture instance absent', error_code: 404 }, 404)
   }
   assert.equal(request.headers.authorization, `Basic ${Buffer.from(`${credentials.username}:${credentials.password}`).toString('base64')}`,
     'Caddy writes use current host credentials')

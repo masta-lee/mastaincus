@@ -61,6 +61,7 @@ import { RechargePaymentSelectionChangedError } from '../db/recharge-records.js'
 import { createRechargeOnce, findRechargeCreation, rechargeCreationIntent, RechargeCreationError } from '../services/recharge-creation.js'
 import { isPaymentAmountWithinTolerance, parsePositivePaymentMoney } from '../lib/payment-money.js'
 import { apiError, ErrorCode } from '../lib/errors.js'
+import { callbackOnlyPaymentQuery } from '../lib/payment-query-policy.js'
 import { assertSafeHttpUrl, isIpPrivateOrReserved } from '../lib/outbound-security.js'
 
 const MANUAL_PROVIDER_TYPE = 'manual'
@@ -1676,8 +1677,9 @@ export default async function rechargeRoutes(app: FastifyInstance): Promise<void
           success: true,
           verified: false,
           status: record.status,
-          // UPAY's public check-status endpoint has no signed order or amount evidence.
-          message: provider.type === 'upaypro' ? '等待 UPAY Pro 支付通知，请稍后刷新' : '订单待支付，请稍后重试',
+          // An unsigned public status page is not evidence that funds were received.
+          ...(provider.type === 'upaypro' ? { code: 'PAYMENT_ACTIVE_QUERY_UNAVAILABLE', verificationMode: 'callback_only' } : {}),
+          message: provider.type === 'upaypro' ? '此渠道未启用可信主动查单。如果已付款但未到账，请核对原交易并在支付平台重发签名回调；不要重复付款。' : '订单待支付，请稍后重试',
           order: {
             orderNo: record.orderNo,
             amount: Number(record.amount),
@@ -1713,7 +1715,8 @@ export default async function rechargeRoutes(app: FastifyInstance): Promise<void
             success: true,
             verified: false,
             status: record.status,
-            message: '订单待支付，请稍后重试',
+            ...(callbackOnlyPaymentQuery(provider.type, effectiveConfig) ? { code: 'PAYMENT_ACTIVE_QUERY_UNAVAILABLE', verificationMode: 'callback_only' } : {}),
+            message: callbackOnlyPaymentQuery(provider.type, effectiveConfig) ? '此渠道未启用可信主动查单。如果已付款但未到账，请核对原交易并在支付平台重发签名回调；不要重复付款。' : '订单待支付，请稍后重试',
             order: {
               orderNo: record.orderNo,
               amount: Number(record.amount),

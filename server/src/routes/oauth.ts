@@ -360,16 +360,7 @@ export default async function oauthRoutes(fastify: FastifyInstance) {
     const { code, state, error } = request.query
     const callbackStartedAt = Date.now()
 
-    // 错误处理
-    if (error) {
-      await logSecurityEvent(SecurityEventType.LOGIN_FAILED, null, {
-        ip: request.ip,
-        action: 'oauth_callback',
-        reason: `OAuth error: ${error}`
-      })
-      return reply.redirect(`/login?error=${encodeURIComponent(error)}`)
-    }
-
+    // Even cancellation must validate and consume state before choosing its return path.
     if (!state) {
       await logSecurityEvent(SecurityEventType.SUSPICIOUS_ACTIVITY, null, {
         ip: request.ip,
@@ -396,6 +387,16 @@ export default async function oauthRoutes(fastify: FastifyInstance) {
     // 根据 mode 确定错误跳转目标
     const loginRedirectBase = getLoginPathForRedirect(redirectUrl)
     const errorRedirectBase = stateData.mode === 'bind' ? redirectUrl : loginRedirectBase
+
+    if (error) {
+      const callbackError = error === 'access_denied' ? 'access_denied' : 'oauth_error'
+      await logSecurityEvent(SecurityEventType.LOGIN_FAILED, null, {
+        ip: request.ip,
+        action: 'oauth_callback',
+        reason: callbackError === 'access_denied' ? 'OAuth authorization cancelled' : 'OAuth provider returned an error'
+      })
+      return reply.redirect(redirectWithQuery(errorRedirectBase, { error: callbackError }))
+    }
 
     if (!code) {
       return reply.redirect(redirectWithQuery(errorRedirectBase, { error: 'missing_code' }))

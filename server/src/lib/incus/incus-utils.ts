@@ -3,7 +3,7 @@
  */
 
 
-import { IncusApiError, type IncusClient } from './incus-client.js'
+import { IncusApiError, IncusTransportError, type IncusClient } from './incus-client.js'
 import type { IncusOperation } from '../../types/incus.js'
 
 export class IncusOperationFailedError extends Error {
@@ -46,7 +46,7 @@ export async function waitForOperation(
       // Incus 6 returns a sync/error envelope when this bounded wait expires,
       // although the image/create operation is still running. Read that same
       // operation receipt; never repeat POST or extend the overall deadline.
-      if (!(error instanceof IncusApiError) || ![200, 408, 504].includes(error.statusCode) ||
+      if (!(error instanceof IncusApiError || error instanceof IncusTransportError) || ![200, 408, 504].includes(error.statusCode) ||
         error.path !== `${operationUrl}/wait?timeout=${waitSeconds}` || error.message !== 'context deadline exceeded' ||
         signal?.aborted || Date.now() - startTime >= timeout) throw error
       op = await client.request<IncusOperation>('GET', operationUrl, null, timeout - (Date.now() - startTime), signal)

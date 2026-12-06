@@ -471,7 +471,29 @@ export interface PublicApiToken {
 export interface CreatePublicApiTokenRequest {
   name: string
   scopes: PublicApiScope[]
-  expiresAt?: string | null
+  /** Omission defaults to 30 days; explicit lifetimes are 1 hour to 365 days. */
+  expiresAt?: string
+  /** Required for write/operation scopes; enabled 2FA additionally requires current TOTP. */
+  currentPassword?: string
+  totpCode?: string
+}
+
+export interface PublicApiTokenPolicy {
+  defaultLifetimeSeconds: number
+  minLifetimeSeconds: number
+  maxLifetimeSeconds: number
+  stepUpScopes: PublicApiScope[]
+}
+
+export interface ApiCredentialRevocationResult {
+  revoked: true
+  counts: {
+    apiTokens: number
+    oauthGrants: number
+    oauthAccessTokens: number
+    oauthRefreshTokens: number
+    oauthAuthorizationCodes: number
+  }
 }
 
 export interface CreatePublicApiTokenResponse {

@@ -10,6 +10,7 @@ import api from '@/api/admin'
 import { useBrand } from '@/composables/useBrand'
 import { buildApiUrl } from '@/utils/api-url'
 import { getDemoLoginAccount } from '@/utils/demo-login'
+import { oauthFeedbackKey } from '@/utils/oauth-feedback'
 
 const router = useRouter()
 const route = useRoute()
@@ -81,7 +82,7 @@ function checkOAuthErrors(): void {
       'token_error': t('auth.oauthTokenError'),
       'oauth_error': t('auth.oauthError')
     }
-    error.value = errorMessages[urlError] || t('auth.loginFailed') + ': ' + urlError
+    error.value = Object.hasOwn(errorMessages, urlError) ? errorMessages[urlError] : t(oauthFeedbackKey(urlError))
 
     // 清除 URL 参数
     router.replace({ query: {} })
@@ -116,7 +117,7 @@ async function handleLogin(): Promise<void> {
 
     if (!authStore.isAdmin) {
       await authStore.logout()
-      error.value = '该入口仅限管理员登录'
+      error.value = t('auth.adminAccountOnly')
       return
     }
 
@@ -197,7 +198,7 @@ function getProviderInfo(provider: string): ProviderInfo {
           <img :src="brand.brandLogoUrl" :alt="brand.brandName" class="h-14 w-14 rounded-2xl" />
         </div>
         <h2 class="text-xl font-semibold tracking-[-0.02em] text-themed">
-          后台管理系统
+          {{ t('auth.adminPortalTitle') }}
         </h2>
         <p class="mt-1.5 text-[11px] font-semibold uppercase tracking-[0.2em] text-primary-600 dark:text-primary-400">
           {{ brand.brandName }} Admin
@@ -361,7 +362,7 @@ function getProviderInfo(provider: string): ProviderInfo {
       </div>
 
       <p class="mt-6 text-center text-sm text-themed-faint">
-        仅限管理员账号登录
+        {{ t('auth.adminAccountOnly') }}
       </p>
     </div>
 
@@ -493,7 +494,7 @@ function getProviderInfo(provider: string): ProviderInfo {
   border: 1px solid color-mix(in srgb, #dc2626 24%, transparent);
 }
 
-:is(:global(.dark)) .admin-auth-error {
+.dark .admin-auth-error {
   color: #f87171;
 }
 

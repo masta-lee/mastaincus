@@ -396,7 +396,7 @@ watch(() => props.initialTab, value => {
 </script>
 
 <template>
-  <div class="space-y-6">
+  <div data-game-colors class="space-y-6">
     <div v-if="loadError" role="alert" class="card p-4 space-y-3">
       <p class="text-sm text-red-600 dark:text-red-400">{{ loadError }}</p>
       <button type="button" class="btn btn-secondary" :disabled="loading || actionLoading" @click="loadOverview">{{ t('common.retry') }}</button>

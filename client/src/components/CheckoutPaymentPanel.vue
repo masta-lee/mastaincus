@@ -169,6 +169,7 @@ onBeforeUnmount(() => { alive = false; active = false; reset() })
             <p v-if="insufficient" class="payment-error">{{ t('checkout.insufficient') }}</p>
             <p v-else-if="payment?.payUrl" class="payment-hint">{{ t('checkout.waiting', { method: selected?.label }) }}</p>
             <p v-else-if="payment?.status === 'uncertain'" class="payment-error">{{ t('checkout.uncertain') }}</p>
+            <p v-if="payment?.verificationMode === 'callback_only'" class="payment-hint" role="status">{{ t('paymentQuery.unavailable') }}</p>
             <button type="button" class="payment-primary" :disabled="busy || insufficient || unavailable" @click="pay"><Loader2 v-if="busy" :size="18" class="animate-spin motion-reduce:animate-none" />{{ busyLabel }}<ArrowUpRight v-if="payment?.payUrl" :size="16" /></button>
             <button v-if="payment" type="button" class="payment-secondary" :disabled="checking || busy" @click="refresh(true)">{{ checking ? t('cart.gatewayChecking') : t('checkout.checkPayment') }}</button>
             <button type="button" class="payment-cancel" :disabled="busy" @click="cancel">{{ t('checkout.cancelOrder') }}</button>

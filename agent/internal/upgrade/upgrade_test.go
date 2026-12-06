@@ -9,236 +9,81 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"incudal-agent/internal/panel"
 )
 
-func TestApplyUpgradeReplacesBinaryAndRestarts(t *testing.T) {
-	tempDir := t.TempDir()
-	binaryPath := filepath.Join(tempDir, "incudal-agent")
-	if err := os.WriteFile(binaryPath, []byte("old-binary"), 0755); err != nil {
-		t.Fatalf("write current binary: %v", err)
-	}
-
-	nextBinary := []byte("new-binary")
-	packageBytes := gzipBytes(t, nextBinary)
-	sha := sha256Hex(packageBytes)
-	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		response.WriteHeader(http.StatusOK)
-		_, _ = response.Write(packageBytes)
-	}))
-	defer server.Close()
-
-	restarted := false
-	runner := Runner{
-		BinaryPath:       binaryPath,
-		BackupPath:       binaryPath + ".bak",
-		LockPath:         filepath.Join(tempDir, "upgrade.lock"),
-		ServiceName:      "incudal-agent",
-		AllowedBaseURL:   server.URL,
-		HTTPClient:       server.Client(),
-		MaxDownloadBytes: 1024 * 1024,
-		Restart: func(_ context.Context, serviceName string) error {
-			if serviceName != "incudal-agent" {
-				t.Fatalf("unexpected service name: %s", serviceName)
-			}
-			restarted = true
-			return nil
-		},
-	}
-
-	public, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner.TrustedPublicKey = public
-	instruction := panel.UpgradeInstruction{
-		Available:    true,
-		Version:      "v2",
-		URL:          server.URL + "/incudal-agent-linux-amd64.gz",
-		SHA256:       sha,
-		Gzip:         true,
-		Architecture: runtime.GOARCH,
-		Signature:    base64.StdEncoding.EncodeToString(ed25519.Sign(private, []byte("payincus/agent-package/v1\n2\nlinux-"+runtime.GOARCH+"\n"+sha256HexBytes(nextBinary)))),
-	}
-	err = runner.Apply(context.Background(), instruction, "v1")
-	if err != nil {
-		t.Fatalf("apply upgrade: %v", err)
-	}
-	if !restarted {
-		t.Fatalf("restart was not called")
-	}
-
-	actual, err := os.ReadFile(binaryPath)
-	if err != nil {
-		t.Fatalf("read replaced binary: %v", err)
-	}
-	if string(actual) != string(nextBinary) {
-		t.Fatalf("binary mismatch: %q", string(actual))
-	}
-
-	backup, err := os.ReadFile(binaryPath + ".bak")
-	if err != nil {
-		t.Fatalf("read backup binary: %v", err)
-	}
-	if string(backup) != "old-binary" {
-		t.Fatalf("backup mismatch: %q", string(backup))
-	}
-}
-
 func TestApplyUpgradeRejectsBadSHA(t *testing.T) {
-	tempDir := t.TempDir()
-	binaryPath := filepath.Join(tempDir, "incudal-agent")
+	dir := t.TempDir()
+	binaryPath := filepath.Join(dir, "incudal-agent")
 	if err := os.WriteFile(binaryPath, []byte("old-binary"), 0755); err != nil {
-		t.Fatalf("write current binary: %v", err)
+		t.Fatal(err)
 	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		response.WriteHeader(http.StatusOK)
-		_, _ = response.Write([]byte("payload"))
-	}))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("payload")) }))
 	defer server.Close()
-
-	restarted := false
-	runner := Runner{
-		BinaryPath:       binaryPath,
-		BackupPath:       binaryPath + ".bak",
-		LockPath:         filepath.Join(tempDir, "upgrade.lock"),
-		AllowedBaseURL:   server.URL,
-		HTTPClient:       server.Client(),
-		MaxDownloadBytes: 1024 * 1024,
-		Restart: func(context.Context, string) error {
-			restarted = true
-			return nil
-		},
+	runner := Runner{BinaryPath: binaryPath, LockPath: filepath.Join(dir, "upgrade.lock"), AllowedBaseURL: server.URL, HTTPClient: server.Client()}
+	err := runner.Apply(context.Background(), panel.UpgradeInstruction{Available: true, Version: "v2.0.0", URL: server.URL + "/agent", SHA256: strings.Repeat("0", 64)}, "v1.0.0")
+	if err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
+		t.Fatalf("SHA guard was not reached: %v", err)
 	}
-
-	err := runner.Apply(context.Background(), panel.UpgradeInstruction{
-		Available: true,
-		Version:   "v2",
-		URL:       server.URL + "/incudal-agent-linux-amd64.gz",
-		SHA256:    "0000000000000000000000000000000000000000000000000000000000000000",
-		Gzip:      true,
-	}, "v1")
-	if err == nil {
-		t.Fatalf("expected sha mismatch")
-	}
-	if restarted {
-		t.Fatalf("restart should not be called")
-	}
-
-	current, err := os.ReadFile(binaryPath)
-	if err != nil {
-		t.Fatalf("read current binary: %v", err)
-	}
-	if string(current) != "old-binary" {
-		t.Fatalf("current binary should stay unchanged: %q", string(current))
+	body, _ := os.ReadFile(binaryPath)
+	if string(body) != "old-binary" {
+		t.Fatal("SHA rejection modified original")
 	}
 }
 
-func TestApplyUpgradeDoesNotRollbackWhenSelfRestartIsInterrupted(t *testing.T) {
-	tempDir := t.TempDir()
-	binaryPath := filepath.Join(tempDir, "incudal-agent")
+// Regression for the previous explicit 'do not rollback when self-restart is
+// interrupted' test. Restart acceptance is no longer upgrade authority at all;
+// without an independently pinned live supervisor no binary can be replaced.
+func TestApplyUpgradeMissingSupervisorNeverUsesSelfRestartFallback(t *testing.T) {
+	dir := t.TempDir()
+	binaryPath := filepath.Join(dir, "incudal-agent")
 	if err := os.WriteFile(binaryPath, []byte("old-binary"), 0755); err != nil {
-		t.Fatalf("write current binary: %v", err)
-	}
-
-	nextBinary := []byte("new-binary")
-	packageBytes := gzipBytes(t, nextBinary)
-	sha := sha256Hex(packageBytes)
-	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		response.WriteHeader(http.StatusOK)
-		_, _ = response.Write(packageBytes)
-	}))
-	defer server.Close()
-
-	runner := Runner{
-		BinaryPath:       binaryPath,
-		BackupPath:       binaryPath + ".bak",
-		LockPath:         filepath.Join(tempDir, "upgrade.lock"),
-		ServiceName:      "incudal-agent",
-		AllowedBaseURL:   server.URL,
-		HTTPClient:       server.Client(),
-		MaxDownloadBytes: 1024 * 1024,
-		Restart: func(context.Context, string) error {
-			return errors.New("signal: terminated")
-		},
-	}
-
-	public, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
 		t.Fatal(err)
 	}
-	runner.TrustedPublicKey = public
-	err = runner.Apply(context.Background(), panel.UpgradeInstruction{
-		Available:    true,
-		Version:      "v2",
-		URL:          server.URL + "/incudal-agent-linux-amd64.gz",
-		SHA256:       sha,
-		Gzip:         true,
-		Architecture: runtime.GOARCH,
-		Signature:    base64.StdEncoding.EncodeToString(ed25519.Sign(private, []byte("payincus/agent-package/v1\n2\nlinux-"+runtime.GOARCH+"\n"+sha256HexBytes(nextBinary)))),
-	}, "v1")
-	if err == nil {
-		t.Fatalf("expected restart error")
+	nextBinary := []byte("signed-new-binary")
+	packageBytes := gzipBytes(t, nextBinary)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(packageBytes) }))
+	defer server.Close()
+	public, private, _ := ed25519.GenerateKey(rand.Reader)
+	restarted := false
+	runner := Runner{BinaryPath: binaryPath, LockPath: filepath.Join(dir, "upgrade.lock"), AllowedBaseURL: server.URL, HTTPClient: server.Client(), TrustedPublicKey: public,
+		SupervisorRegistrationPath: filepath.Join(dir, "missing-helper.json"), Restart: func(context.Context, string) error { restarted = true; return nil }}
+	instruction := panel.UpgradeInstruction{Available: true, Version: "v2.0.0", URL: server.URL + "/agent.gz", SHA256: sha256Hex(packageBytes), Gzip: true, Architecture: runtime.GOARCH}
+	instruction.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(private, []byte("payincus/agent-package/v1\n2.0.0\nlinux-"+runtime.GOARCH+"\n"+sha256HexBytes(nextBinary))))
+	if err := runner.Apply(context.Background(), instruction, "v1.0.0"); err == nil || !strings.Contains(err.Error(), "supervisor") {
+		t.Fatalf("missing trusted supervisor accepted: %v", err)
 	}
-
-	actual, err := os.ReadFile(binaryPath)
-	if err != nil {
-		t.Fatalf("read replaced binary: %v", err)
-	}
-	if string(actual) != string(nextBinary) {
-		t.Fatalf("binary should stay replaced after restart interruption: %q", string(actual))
+	body, _ := os.ReadFile(binaryPath)
+	if string(body) != "old-binary" || restarted {
+		t.Fatal("unprotected self-restart fallback remained reachable")
 	}
 }
 
 func TestApplyUpgradeRejectsDifferentOrigin(t *testing.T) {
-	tempDir := t.TempDir()
-	binaryPath := filepath.Join(tempDir, "incudal-agent")
-	if err := os.WriteFile(binaryPath, []byte("old-binary"), 0755); err != nil {
-		t.Fatalf("write current binary: %v", err)
-	}
-
-	runner := Runner{
-		BinaryPath:     binaryPath,
-		BackupPath:     binaryPath + ".bak",
-		LockPath:       filepath.Join(tempDir, "upgrade.lock"),
-		AllowedBaseURL: "https://panel.example",
-		Restart: func(context.Context, string) error {
-			t.Fatalf("restart should not be called")
-			return nil
-		},
-	}
-
-	err := runner.Apply(context.Background(), panel.UpgradeInstruction{
-		Available: true,
-		Version:   "v2",
-		URL:       "https://evil.example/incudal-agent-linux-amd64.gz",
-		SHA256:    "0000000000000000000000000000000000000000000000000000000000000000",
-		Gzip:      true,
-	}, "v1")
-	if err == nil {
-		t.Fatalf("expected origin validation error")
+	runner := Runner{AllowedBaseURL: "https://panel.example"}
+	err := runner.Apply(context.Background(), panel.UpgradeInstruction{Available: true, Version: "v2.0.0", URL: "https://evil.example/agent.gz", SHA256: strings.Repeat("0", 64)}, "v1.0.0")
+	if err == nil || !strings.Contains(err.Error(), "outside panel origin") {
+		t.Fatalf("origin guard was not reached: %v", err)
 	}
 }
 
 func gzipBytes(t *testing.T, payload []byte) []byte {
 	t.Helper()
-
 	var buffer bytes.Buffer
 	writer := gzip.NewWriter(&buffer)
 	if _, err := writer.Write(payload); err != nil {
-		t.Fatalf("gzip write: %v", err)
+		t.Fatal(err)
 	}
 	if err := writer.Close(); err != nil {
-		t.Fatalf("gzip close: %v", err)
+		t.Fatal(err)
 	}
 	return buffer.Bytes()
 }

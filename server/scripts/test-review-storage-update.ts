@@ -32,7 +32,7 @@ const server = createServer({ key: original.key, cert: original.cert, ca: origin
     assert.equal(request.url, `/1.0/storage-pools/${name}`)
     if (request.method === 'GET') {
       reads++
-      if (mode === 'read-error') { send(403, { type: 'error', error: 'fixture read denied' }); return }
+      if (mode === 'read-error') { send(403, { type: 'error', error: 'fixture read denied', error_code: 403 }); return }
       send(200, { type: 'sync', metadata: mode === 'wrong-name' ? { ...pool, name: 'other' } : pool }, mode !== 'no-etag')
       if (mode === 'conflict') { pool.description = 'Updated by another request'; revision++ }
       return
@@ -42,9 +42,9 @@ const server = createServer({ key: original.key, cert: original.cert, ca: origin
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk)
     lastPayload = JSON.parse(Buffer.concat(chunks).toString())
     if (request.headers['if-match'] && request.headers['if-match'] !== `"revision-${revision}"`) {
-      send(412, { type: 'error', error: 'fixture ETag conflict' }); return
+      send(412, { type: 'error', error: 'fixture ETag conflict', error_code: 412 }); return
     }
-    if (mode === 'write-error') { send(500, { type: 'error', error: 'fixture write failed' }); return }
+    if (mode === 'write-error') { send(500, { type: 'error', error: 'fixture write failed', error_code: 500 }); return }
     // Incus PATCH merges config but StoragePoolPut.Description defaults to empty.
     pool = { ...pool, description: lastPayload.description ?? '', config: { ...pool.config, ...lastPayload.config } }
     applied++; revision++

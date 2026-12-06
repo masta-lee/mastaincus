@@ -38,6 +38,7 @@ type HeartbeatResult struct {
 	StatusCode     int
 	Body           string
 	OK             bool
+	Authenticated  bool // Valid nonce-bound response MAC, not merely HTTP 2xx.
 	Upgrade        *UpgradeInstruction
 	LatencyMs      int64
 	PoolHostBBR    *bool
@@ -181,6 +182,7 @@ func (client *Client) heartbeatOnce(ctx context.Context, payload map[string]any)
 		mac.Write(responseBody)
 		decoded, decodeErr := hex.DecodeString(signature)
 		if decodeErr == nil && hmac.Equal(decoded, mac.Sum(nil)) {
+			result.Authenticated = true
 			result.Upgrade = parsedResponse.Upgrade
 			result.PortProtocol = parsedResponse.PortProtocol
 			result.AbusePolicy = parsedResponse.AbusePolicy

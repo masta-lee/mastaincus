@@ -71,5 +71,5 @@ header p { margin: 8px 0; color: var(--kawaii-muted); }
 footer { display: flex; flex-wrap: wrap; justify-content: end; gap: 10px; margin-top: 24px; }
 button:focus-visible { outline: 2px solid var(--kawaii-text); outline-offset: 3px; }
 .success { color: #15803d; } .warning { color: #a16207; } .danger { color: #b91c1c; }
-:is(:global(.dark)) .success { color: #86efac; } :is(:global(.dark)) .warning { color: #fcd34d; } :is(:global(.dark)) .danger { color: #fca5a5; }
+.dark .success { color: #86efac; } .dark .warning { color: #fcd34d; } .dark .danger { color: #fca5a5; }
 </style>

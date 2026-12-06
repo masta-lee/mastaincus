@@ -13,7 +13,7 @@ import type {GatewayEndpointStatus, GatewayDnsHost, GatewaySetupProgress } from 
 import { bindAuthSession } from './auth-session'
 import type { SystemImageDownloadStatus } from '@/types/api'
 import { buildApiUrl } from '@/utils/api-url'
-import type { LoginRequest, LoginResponse, UpdateUserResponse, GenerateInviteRequest, InviteListResponse, User, BadgeCatalogItem, BadgeSeriesItem, UserQuota, UpdateUserRequest, Instance, InstanceWithDetails, InstanceStats, CreateInstanceRequest, CreateInstanceResponse, UpdateInstanceRequest, ChangeHostOptionsResponse, PortMapping, CreatePortMappingRequest, IpAddress, Ipv6Subnet, HostAgentStatusResponse, HostAgentInstallCommandResponse, HostAgentUpgradeRequestResponse, Snapshot, Backup, CreateSnapshotRequest, CreateBackupRequest, SnapshotPolicy, BackupPolicy, UpdateSnapshotPolicyRequest, UpdateBackupPolicyRequest, Host, HostWithDetails, AvailableHost, CreateHostRequest, UpdateHostRequest, Package, CreatePackageRequest, UpdatePackageRequest, SshKey, CreateSshKeyRequest, NotificationChannel, CreateNotificationChannelRequest, UpdateNotificationChannelRequest, OAuthConfig, UserOAuthBinding, UpdateOAuthConfigRequest, OAuthClientApp, AdminOAuthAuthorization, UpsertOAuthClientAppRequest, HelpArticle, CreateHelpArticleRequest, UpdateHelpArticleRequest, HostImagePolicy, SystemImage, CreateSystemImageRequest, UpdateSystemImageRequest, Log, PaginatedResponse, Ticket, TicketMessage, TicketStatus, TicketObjectLink, TicketObjectLinkType, TicketSupportContext, TicketInternalNote, CreateTicketRequest, PaginatedTickets, PaginatedTicketMessages, TerminalSavedCommand, CreateTerminalSavedCommandRequest, UpdateTerminalSavedCommandRequest, TelegramBindingStatus, TelegramBindTokenResponse, TelegramAdminBindingsResponse, TelegramWebhookDeleteResponse, TelegramWebhookInfoResponse, TelegramWebhookSetupResponse, VersionMetadata, SystemUpdateCheckResult, SystemUpdateTask, PublicApiScopeMetadata, CreateGiftCardBatchRequest, CreateGiftCardRequest, GiftCardListResponse, GiftCardRecord, GiftCardStats } from '@/types/api.js'
+import type { LoginRequest, LoginResponse, UpdateUserResponse, GenerateInviteRequest, InviteListResponse, User, BadgeCatalogItem, BadgeSeriesItem, UserQuota, UpdateUserRequest, Instance, InstanceWithDetails, InstanceStats, CreateInstanceRequest, CreateInstanceResponse, UpdateInstanceRequest, ChangeHostOptionsResponse, PortMapping, CreatePortMappingRequest, IpAddress, Ipv6Subnet, HostAgentStatusResponse, HostAgentInstallCommandResponse, HostAgentUpgradeRequestResponse, Snapshot, Backup, CreateSnapshotRequest, CreateBackupRequest, SnapshotPolicy, BackupPolicy, UpdateSnapshotPolicyRequest, UpdateBackupPolicyRequest, Host, HostWithDetails, AvailableHost, CreateHostRequest, UpdateHostRequest, Package, CreatePackageRequest, UpdatePackageRequest, SshKey, CreateSshKeyRequest, NotificationChannel, CreateNotificationChannelRequest, UpdateNotificationChannelRequest, OAuthConfig, UpdateOAuthConfigRequest, OAuthClientApp, AdminOAuthAuthorization, UpsertOAuthClientAppRequest, HelpArticle, CreateHelpArticleRequest, UpdateHelpArticleRequest, HostImagePolicy, SystemImage, CreateSystemImageRequest, UpdateSystemImageRequest, Log, PaginatedResponse, Ticket, TicketMessage, TicketStatus, TicketObjectLink, TicketObjectLinkType, TicketSupportContext, TicketInternalNote, CreateTicketRequest, PaginatedTickets, PaginatedTicketMessages, TerminalSavedCommand, CreateTerminalSavedCommandRequest, UpdateTerminalSavedCommandRequest, TelegramBindingStatus, TelegramBindTokenResponse, TelegramAdminBindingsResponse, TelegramWebhookDeleteResponse, TelegramWebhookInfoResponse, TelegramWebhookSetupResponse, VersionMetadata, SystemUpdateCheckResult, SystemUpdateTask, PublicApiScopeMetadata, CreateGiftCardBatchRequest, CreateGiftCardRequest, GiftCardListResponse, GiftCardRecord, GiftCardStats } from '@/types/api.js'
 
 export type VipRuleType = 'user' | 'hosting'
 export type VipConditionMode = 'any' | 'all'
@@ -394,7 +394,7 @@ const api = {
     setEmail: (id: number, data: { email: string; revision: string }, signal?: AbortSignal): Promise<AdminUserEmailSnapshot> => http.put(`/users/${id}/admin-email`, data, { signal }),
     list: (params: Record<string, unknown> = {}): Promise<PaginatedResponse<User>> =>
       http.get('/users', { params }),
-    get: (id: number): Promise<User> => http.get(`/users/${id}`),
+    get: (id: number): Promise<{ user: User & { quota?: UserQuota } }> => http.get(`/users/${id}`),
     create: (data: { username: string; email: string; role: 'admin' | 'user'; status: 'active' | 'banned'; verifyEmail: boolean }): Promise<{ success: boolean; user: { id: number; username: string; email: string | null; role: 'admin' | 'user'; status: 'active' | 'banned' }; initialPassword?: string; emailSent?: boolean }> =>
       http.post('/users', data),
     update: (id: number, data: UpdateUserRequest): Promise<UpdateUserResponse> =>
@@ -1667,9 +1667,8 @@ const api = {
       http.put(`/oauth/configs/${provider}`, data),
     deleteConfig: (provider: 'github' | 'google'): Promise<void> =>
       http.delete(`/oauth/configs/${provider}`),
-    getProviders: (): Promise<Array<{ provider: 'github' | 'google'; enabled: boolean }>> =>
-      http.get('/oauth/providers'),
-    getBindings: (): Promise<UserOAuthBinding[]> => http.get('/oauth/bindings'),
+    getProviders: (): Promise<{ providers: string[] }> => http.get('/oauth/providers'),
+    getBindings: (): Promise<{ bindings: Array<{ provider: string; username?: string | null; email?: string | null; avatar?: string | null; boundAt: string }> }> => http.get('/oauth/bindings'),
     unbind: (provider: 'github' | 'google'): Promise<void> =>
       http.delete(`/oauth/bindings/${provider}`),
     createBindTicket: (): Promise<{ ticket: string; expiresIn: number }> =>
@@ -1715,7 +1714,7 @@ const api = {
       http.get('/help', { params }),
     pinned: (limit?: number): Promise<{ articles: Array<Pick<HelpArticle, 'id' | 'title' | 'slug' | 'category'>> }> =>
       http.get('/help/pinned', { params: limit ? { limit } : {} }),
-    categories: (): Promise<string[]> => http.get('/help/categories'),
+    categories: (): Promise<{ categories: Array<{ category: string; count: number }> }> => http.get('/help/categories'),
     categoryConfig: (): Promise<{ categories: Array<{ id: string; name: string; color: string }> }> =>
       http.get('/help/category-config'),
     getBySlug: (slug: string): Promise<HelpArticle> => http.get(`/help/article/${slug}`),

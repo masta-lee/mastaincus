@@ -833,7 +833,7 @@ function getSeriesTitle(seriesId: string): string {
 </script>
 
 <template>
-  <div class="kawaii-page animate-fade-in">
+  <div data-game-colors class="kawaii-page animate-fade-in">
     <!-- 页面标题 -->
     <div class="page-header">
       <div class="flex items-center gap-3">
@@ -1636,7 +1636,7 @@ function getSeriesTitle(seriesId: string): string {
         enter-from-class="opacity-0"
         leave-to-class="opacity-0"
       >
-        <div 
+        <div data-game-colors
           v-if="showLotteryModal" 
           class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
           @click.self="showLotteryModal = false"
@@ -1725,7 +1725,7 @@ function getSeriesTitle(seriesId: string): string {
         enter-from-class="opacity-0"
         leave-to-class="opacity-0"
       >
-        <div 
+        <div data-game-colors
           v-if="showPrizesModal" 
           class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 overflow-y-auto"
           @click.self="closePrizesModal"
@@ -1863,7 +1863,7 @@ function getSeriesTitle(seriesId: string): string {
         enter-from-class="opacity-0"
         leave-to-class="opacity-0"
       >
-        <div 
+        <div data-game-colors
           v-if="showNotificationModal" 
           class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 overflow-y-auto"
           @click.self="closeNotificationModal"
@@ -2005,7 +2005,7 @@ function getSeriesTitle(seriesId: string): string {
         enter-from-class="opacity-0"
         leave-to-class="opacity-0"
       >
-        <div
+        <div data-game-colors
           v-if="showSeriesModal"
           class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 overflow-y-auto"
           @click.self="showSeriesModal = false"
@@ -2071,7 +2071,7 @@ function getSeriesTitle(seriesId: string): string {
         enter-from-class="opacity-0"
         leave-to-class="opacity-0"
       >
-        <div
+        <div data-game-colors
           v-if="showBadgeModal"
           class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 overflow-y-auto"
           @click.self="showBadgeModal = false"

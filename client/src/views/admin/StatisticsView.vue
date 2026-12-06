@@ -562,7 +562,7 @@ function riskToneClass(severity: string): string {
           </div>
 
           <div class="chart-area mt-6">
-            <div v-for="(point, index) in userSeries" :key="point.label" class="chart-column group">
+            <div v-for="(point, index) in userSeries" :key="point.label" class="chart-column group" tabindex="0">
               <div class="chart-value" :title="`${point.label}: ${formatValue(point.value, 'number')}`">
                 <span class="chart-tooltip">{{ t('admin.statistics.tooltip', { label: point.label, value: formatValue(point.value, 'number') }) }}</span>
                 <div
@@ -618,7 +618,7 @@ function riskToneClass(severity: string): string {
             </div>
 
             <div class="chart-area mt-6">
-              <div v-for="(point, index) in instanceSeries" :key="point.label" class="chart-column group">
+              <div v-for="(point, index) in instanceSeries" :key="point.label" class="chart-column group" tabindex="0">
                 <div class="chart-value" :title="`${point.label}: ${formatValue(point.value, 'number')}`">
                   <span class="chart-tooltip">{{ t('admin.statistics.tooltip', { label: point.label, value: formatValue(point.value, 'number') }) }}</span>
                   <div
@@ -730,7 +730,7 @@ function riskToneClass(severity: string): string {
           </div>
 
           <div class="chart-area mt-6">
-            <div v-for="(point, index) in billingSeries" :key="point.label" class="chart-column group">
+            <div v-for="(point, index) in billingSeries" :key="point.label" class="chart-column group" tabindex="0">
               <div class="chart-value" :title="`${point.label}: ${formatValue(point.value, 'money')}`">
                 <span class="chart-tooltip">{{ t('admin.statistics.tooltip', { label: point.label, value: formatCompactValue(point.value, 'money') }) }}</span>
                 <div
@@ -809,7 +809,7 @@ function riskToneClass(severity: string): string {
 }
 
 .chart-bar-blue {
-  background-color: #2563eb;
+  background-color: var(--kawaii-muted);
 }
 
 .chart-bar-emerald {
@@ -817,27 +817,27 @@ function riskToneClass(severity: string): string {
 }
 
 .chart-bar-amber {
-  background-color: #d97706;
+  background-color: #b45309;
 }
 
 .chart-bar-rose {
-  background-color: #e11d48;
+  background-color: #b91c1c;
 }
 
-:is(:global(.dark)) .chart-bar-blue {
-  background-color: #60a5fa;
+.dark .chart-bar-blue {
+  background-color: var(--kawaii-muted);
 }
 
-:is(:global(.dark)) .chart-bar-emerald {
+.dark .chart-bar-emerald {
   background-color: #34d399;
 }
 
-:is(:global(.dark)) .chart-bar-amber {
+.dark .chart-bar-amber {
   background-color: #fbbf24;
 }
 
-:is(:global(.dark)) .chart-bar-rose {
-  background-color: #fb7185;
+.dark .chart-bar-rose {
+  background-color: #f87171;
 }
 
 .chart-tooltip {
@@ -859,9 +859,11 @@ function riskToneClass(severity: string): string {
   border: 1px solid var(--border-color);
 }
 
-.chart-column:hover .chart-tooltip {
+.chart-column:hover .chart-tooltip,
+.chart-column:focus-visible .chart-tooltip {
   opacity: 1;
 }
+.chart-column:focus-visible { outline: 2px solid var(--kawaii-text); outline-offset: 3px; }
 
 .chart-tick {
   display: block;

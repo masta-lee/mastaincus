@@ -30,7 +30,7 @@ let mode='existing', name='', currentId=0, remote: {name:string;status:string;ty
 let cacheOperations:unknown={}, cacheOperationReplies:unknown[]=[]
 const storagePending = ['storage-refused','storage-unknown','disk-residue','snapshot-residue']
 const server=createServer({key:await readFile(keyPath),cert:certificate,ca:certificate,requestCert:true,rejectUnauthorized:true},async(req,res)=>{
-  const ok=(metadata:unknown={})=>res.end(JSON.stringify({type:'sync',metadata})),fail=(code:number,error:string)=>{res.statusCode=code;res.end(JSON.stringify({type:'error',error}))}
+  const ok=(metadata:unknown={})=>res.end(JSON.stringify({type:'sync',metadata})),fail=(code:number,error:string)=>{res.statusCode=code;res.end(JSON.stringify({type:'error',error,error_code:code}))}
   try {
     assert.ok((req.socket as any).authorized);const path=req.url||''
     if(path==='/1.0')return ok({api_version:'1.0'})

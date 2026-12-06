@@ -452,7 +452,7 @@ try {
       materialRemote = createHttpsServer({ cert: certificate, key: await readFile(keyPath), ca: certificate, requestCert: true, rejectUnauthorized: true }, async (request, response) => {
         const reply = (status: number, metadata: unknown) => {
           response.writeHead(status, { 'content-type': 'application/json' })
-          response.end(JSON.stringify(status >= 400 ? { type: 'error', error: 'fixture rebuild ends after configuration dispatch' } : { type: 'sync', metadata }))
+          response.end(JSON.stringify(status >= 400 ? { type: 'error', error: 'fixture rebuild ends after configuration dispatch', error_code: status } : { type: 'sync', metadata }))
         }
         try {
           if (request.method === 'GET' && request.url === '/1.0') {
@@ -467,7 +467,7 @@ try {
             oldInstanceDeletes++
             if (misleadingDeleteFailure) {
               response.writeHead(500, { 'content-type': 'application/json' })
-              response.end(JSON.stringify({ type: 'error', error: 'storage backend not found' })); return
+              response.end(JSON.stringify({ type: 'error', error: 'storage backend not found', error_code: 500 })); return
             }
           }
           if (request.method === 'POST' && request.url === '/1.0/instances') instanceCreates++
@@ -492,7 +492,7 @@ try {
             if (stopFailure === 'forbidden') return reply(403, {})
             if (stopFailure === 'not-found-message') {
               response.writeHead(500, { 'content-type': 'application/json' })
-              response.end(JSON.stringify({ type: 'error', error: 'Instance not found' })); return
+              response.end(JSON.stringify({ type: 'error', error: 'Instance not found', error_code: 500 })); return
             }
             if (stopFailure === 'invalid-state') return reply(200, {})
             if (stopFailure === 'confirmation-failure' && stateReads >= 3) return reply(500, {})
@@ -505,7 +505,7 @@ try {
             if (missingOriginal === 'unavailable') return reply(500, {})
             if (missingOriginal === 'misleading') {
               response.writeHead(500, { 'content-type': 'application/json' })
-              response.end(JSON.stringify({ type: 'error', error: 'Instance not found' })); return
+              response.end(JSON.stringify({ type: 'error', error: 'Instance not found', error_code: 500 })); return
             }
             return reply(200, originalRemote())
           }

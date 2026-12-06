@@ -314,7 +314,7 @@ onUnmounted(() => { disposed = true; contextSequence++; readSequence++; readCont
 </script>
 
 <template>
-  <div class="space-y-5">
+  <div data-game-colors class="space-y-5">
     <TransitionGroup
       name="vip-claim-pop"
       tag="div"

@@ -86,4 +86,12 @@ assert.ok(
   'OAuth callback bind flow must re-check session invalidation and active user status before writing bindings'
 )
 
+const callbackStart = oauthSource.indexOf("}>('/callback/:provider'")
+const stateVerification = oauthSource.indexOf('await verifyAndConsumeOAuthState(state)', callbackStart)
+const providerCancellation = oauthSource.indexOf('if (error) {', callbackStart)
+assert.ok(stateVerification > callbackStart && providerCancellation > stateVerification,
+  'provider errors must still verify and consume state before choosing a profile/login return path')
+assert.ok(oauthSource.includes("redirectWithQuery(errorRedirectBase, { error: callbackError })"),
+  'cancellations must preserve the validated bind return destination and use a bounded public error code')
+
 console.log('OAuth bind session guard checks passed')

@@ -249,8 +249,9 @@ export default async function systemUpdateRoutes(fastify: FastifyInstance) {
       } finally {
         await file.close()
       }
-    } catch {
-      return { logs: '' }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' && task.status === 'pending') return { logs: '', pending: true }
+      return reply.code(503).send({ error: 'Task log could not be read; retry or check file permissions', code: 'SYSTEM_UPDATE_LOG_UNAVAILABLE' })
     }
   })
 
@@ -272,12 +273,11 @@ export default async function systemUpdateRoutes(fastify: FastifyInstance) {
     if (!isValidReleaseTag(targetVersion)) {
       return reply.code(400).send({ error: 'Target version must be a release tag like v1.2.3', code: 'INVALID_TARGET_VERSION' })
     }
-    // artifact 模式（下载 release 包 + 校验 sha256 + 原子发布）不需要 Git；只有在目标版本
-    // 拿不到本机可用 artifact、必须回退到「源码构建」时才真的需要 Git 工作区。
+    // Git metadata must not downgrade a missing or invalid publisher identity.
     if (!(await canApplyUpdate(targetVersion))) {
       return reply.code(409).send({
-        error: 'No usable OTA artifact for this platform and the deployment directory is not a Git working tree',
-        code: 'GIT_REPOSITORY_REQUIRED'
+        error: 'A usable signed release artifact is required; unsigned source fallback is disabled',
+        code: 'OTA_SIGNED_ARTIFACT_REQUIRED'
       })
     }
     // 先回收「从未启动」的陈旧 pending 记录，否则它们会被下面这行当成占用，永久挡住更新与回滚。

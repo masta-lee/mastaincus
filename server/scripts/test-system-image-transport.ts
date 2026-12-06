@@ -61,7 +61,7 @@ const server = createServer({ key: await readFile(keyPath), cert: certificate, c
   }
   const image = request.url?.slice('/1.0/images/'.length)
   if (request.url?.startsWith('/1.0/images/') && imported.has(image!)) return ok({ fingerprint: image, architecture: arch, type: 'container' })
-  reply.statusCode = 404; reply.end(JSON.stringify({ type: 'error', error: 'Image not found' }))
+  reply.statusCode = 404; reply.end(JSON.stringify({ type: 'error', error: 'Image not found', error_code: 404 }))
 })
 await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
 const client = new IncusClient({ url: `https://127.0.0.1:${(server.address() as any).port}`, certPath, keyPath, serverCertificate: certificate.toString(), serverFingerprint: fingerprint })

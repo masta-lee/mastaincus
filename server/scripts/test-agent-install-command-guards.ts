@@ -176,6 +176,32 @@ assert.ok(
     agentReleaseWorkflowSource.includes('cp agent/dist/incudal-agent-linux-arm64 "agent/release/incudal-agent-aarch64-${VERSION}"'),
   'Agent release workflow must rename local build outputs to the release asset names expected by the panel proxy'
 )
+const supervisorUnit = installScriptSource.split('<<EOF_SUPERVISOR_SERVICE\n')[1]?.split('\nEOF_SUPERVISOR_SERVICE')[0]
+assert.ok(supervisorUnit, 'Agent installer must stage the independent fixed supervisor unit')
+for (const directive of ['Type=oneshot', 'User=root', 'ExecStart=$SUPERVISOR_BIN --run', 'Restart=no', 'TimeoutStartSec=360s', 'RuntimeMaxSec=360s']) {
+  assert.ok(supervisorUnit.includes(directive), `supervisor unit must retain ${directive}`)
+}
+assert.ok(!/PartOf=|BindsTo=|\[Install\]|Restart=always|incudal-agent\.service/.test(supervisorUnit), 'old Agent shutdown cannot kill/restart or automatically reschedule its independent supervisor')
+assert.ok(installScriptSource.includes('payincus/agent-upgrade-supervisor/v1\\n%s\\nlinux-%s\\n%s') &&
+  installScriptSource.includes('verify_supervisor_elf "$binary"'), 'helper requires a separate retained publisher purpose and the exact raw ELF architecture')
+const helperVerification = installScriptSource.indexOf('\nverify_supervisor_publisher_signature\n')
+const helperInstallation = installScriptSource.indexOf('\ninstall_upgrade_supervisor\n')
+const tokenConsumption = installScriptSource.indexOf('\nfetch_agent_install_config\n')
+assert.ok(helperVerification >= 0 && helperInstallation > helperVerification && tokenConsumption > helperInstallation,
+  'signed helper verification, installation and --probe readiness must precede one-time install-token consumption')
+assert.ok(installScriptSource.includes('flock -n 9') && installScriptSource.includes('ln "$lock_tmp" "$UPGRADE_LOCK_FILE"') &&
+  installScriptSource.includes('incudal-agent-upgrade-flock-v1\\ncreator_pid=%s\\n') && !installScriptSource.includes('rm -f "$UPGRADE_LOCK_FILE"'),
+  'installation must hold the original compatible kernel lock without claiming empty/unknown legacy owners or replacing/unlinking its inode')
+for (const architecture of ['amd64', 'arm64']) {
+  assert.ok(agentBuildReleaseScriptSource.includes(`"supervisor-linux-${architecture}":`), `distribution must carry a unique ${architecture} supervisor manifest key`)
+}
+assert.ok(agentBuildReleaseScriptSource.includes('./cmd/incudal-agent-upgrade-supervisor'), 'build the independently installed companion, not a candidate-as-supervisor')
+for (const architecture of ['x86_64', 'aarch64']) {
+  assert.ok(agentReleaseWorkflowSource.includes(`agent/release/incudal-agent-upgrade-supervisor-${architecture}-`) &&
+    agentReleaseWorkflowSource.includes(`agent-release/incudal-agent-upgrade-supervisor-${architecture}-`),
+    `signed ${architecture} supervisor must be staged, uploaded and published with the next complete release`)
+}
+
 assert.ok(
   agentReleaseWorkflowSource.includes('tag_name: agent-${{ needs.version.outputs.version }}') &&
     agentReleaseWorkflowSource.includes('agent-release/incudal-agent-x86_64-${{ needs.version.outputs.version }}') &&

@@ -10,8 +10,19 @@ import { en as expiryEnforcement } from './expiry-enforcement'
 import { en as gatewayEndpoint } from './gateway-endpoint'
 import { en as hostAbuse } from './host-abuse-policy'
 import { en as automaticRecovery } from './automatic-recovery'
+import { en as oauthFeedback } from './oauth-feedback'
+import { en as apiCredentials } from './api-credentials'
+import { en as apiCredentialFeedback } from './api-credential-feedback'
+import { en as updateUi } from './update-ui'
+import { en as paymentQuery } from './payment-query'
+import { en as reconciliationUi } from './reconciliation-ui'
 export default {
     adminUserEmail,
+    oauthFeedback,
+    apiCredentials: { ...apiCredentials, ...apiCredentialFeedback },
+    updateUi,
+    paymentQuery,
+    reconciliationUi,
     instanceExpiry,
     instanceRenewalPrice,
     securityHardening,
@@ -1228,6 +1239,8 @@ pool: {
         oauthError: 'OAuth login failed, please try again',
         loginFailed: 'Login failed',
         adminOnlyError: 'Admin accounts must use the separate admin portal to log in',
+        adminPortalTitle: 'Admin portal',
+        adminAccountOnly: 'Administrator accounts only',
         createAccount: 'Register',
         creatingAccount: 'Creating...',
         backToLogin: 'Back to Login',
@@ -5629,6 +5642,16 @@ pool: {
         NOT_FOUND: 'Resource not found',
         UNAUTHORIZED: 'Unauthorized',
         SESSION_REFRESH_UNAVAILABLE: 'Session refresh is temporarily unavailable. Please retry shortly; you are still signed in.',
+        HOST_TLS_IDENTITY_REQUIRED: 'The host TLS identity must be registered through trusted onboarding before verification.',
+        API_TOKEN_STEP_UP_REQUIRED: 'Write or operation tokens require your current password and, when enabled, a two-factor code.',
+        API_TOKEN_STEP_UP_FAILED: 'Current password verification failed. Your web session was not revoked.',
+        OTA_SIGNED_ARTIFACT_REQUIRED: 'A complete trusted signed release package is required. Source fallback is disabled.',
+        SYSTEM_UPDATE_LOG_UNAVAILABLE: 'This task log could not be read. Retry or check the log file permissions.',
+        AGENT_UPGRADE_SUPERVISOR_REQUIRED: 'Install the trusted independent Agent upgrade supervisor through the verified bootstrap workflow, then retry.',
+        AGENT_UPGRADE_TARGET_UNAVAILABLE: 'A complete signed Agent and supervisor release is required for this architecture.',
+        IPV6_MANAGEMENT_IDENTITY_CHANGED: 'The host management identity changed during IPv6 connection setup. No changes were applied; verify the registered identity.',
+        IPV6_SYNC_STOPPING: 'IPv6 synchronization is stopping. Existing delivery is retained for the next check.',
+        PAYMENT_ACTIVE_QUERY_UNAVAILABLE: 'Active queries are not enabled. If payment is unconfirmed, verify the original receipt at the gateway and resend its signed callback; do not pay again.',
         FORBIDDEN: 'Access denied',
         ADMIN_REQUIRED: 'Admin privileges required',
         // User errors

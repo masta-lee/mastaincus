@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
 import { financialIntegrityStatePath } from './financial-integrity.js'
 import { Pool, type PoolClient } from 'pg'
+import { integrityIdentifier, integrityPrimaryKeys, integritySqlKeys, integritySqlProjection,
+  prismaIntegrityBatches, sqlIntegrityBatches, sqlIntegrityRowsByIdentity, type IntegritySqlClient } from './integrity-batches.js'
 
 type Db = Prisma.TransactionClient
 // Versioned independently from financial v1: old money seals and signed OSS
@@ -46,10 +48,58 @@ function signature(model: string, row: any, key = process.env.ENCRYPTION_KEY): s
   return createHmac('sha256', key).update('payincus/authentication-integrity/v1\n').update(model).update('\n')
     .update(JSON.stringify(canonical(Object.fromEntries(fields[model].map(key => [key, row[key]]))))).digest('hex')
 }
+function matches(actual: unknown, expected: string): boolean {
+  return typeof actual === 'string' && /^[a-f0-9]{64}$/.test(actual) && timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'))
+}
 async function verify(db: Db, model: string, row: any) {
   const seal = await db.authenticationIntegritySeal.findUnique({ where: { model_recordId: { model, recordId: String(row.id) } } })
   const expected = signature(model, row)
   if (!seal || !/^[a-f0-9]{64}$/.test(seal.signature) || !timingSafeEqual(Buffer.from(seal.signature, 'hex'), Buffer.from(expected, 'hex'))) throw new AuthenticationIntegrityError()
+}
+async function verifyAuthenticationBatch(db: Db, model: string, rows: any[]) {
+  const receipts = await db.authenticationIntegritySeal.findMany({ where: { model, recordId: { in: rows.map(row => String(row.id)) } }, select: { recordId: true, signature: true } })
+  const index = new Map(receipts.map(receipt => [receipt.recordId, receipt.signature]))
+  if (index.size !== receipts.length) throw new AuthenticationIntegrityError()
+  for (const row of rows) if (!matches(index.get(String(row.id)), signature(model, row))) throw new AuthenticationIntegrityError()
+}
+function parseIdentity(model: string, recordId: string) {
+  const numeric = metadata.get(model)!.fields.find(field => field.name === 'id')!.type === 'Int'
+  const id = numeric ? Number(recordId) : recordId
+  if (numeric && (!Number.isInteger(id) || Number(id) < -2147483648 || Number(id) > 2147483647) || String(id) !== recordId) throw new AuthenticationIntegrityError()
+  return { id }
+}
+async function verifySealIdentityBatch(receipts: any[], lookup: (model: string, identities: any[]) => Promise<any[]>, key = process.env.ENCRYPTION_KEY) {
+  const groups = new Map<string, any[]>(), seen = new Set<string>()
+  for (const receipt of receipts) {
+    const id = JSON.stringify([receipt.model, receipt.recordId])
+    if (seen.has(id)) throw new AuthenticationIntegrityError()
+    seen.add(id)
+    if (receipt.model === 'baseline' && receipt.recordId === 'v1') {
+      if (receipt.signature !== baselineSignature(key)) throw new AuthenticationIntegrityError()
+      continue
+    }
+    if (!Object.hasOwn(fields, receipt.model)) throw new AuthenticationIntegrityError()
+    const identities = groups.get(receipt.model) || []
+    identities.push(parseIdentity(receipt.model, receipt.recordId)); groups.set(receipt.model, identities)
+  }
+  for (const [model, identities] of groups) {
+    const found = new Set((await lookup(model, identities)).map(row => String(row.id)))
+    if (identities.some(identity => !found.has(String(identity.id)))) throw new AuthenticationIntegrityError()
+  }
+}
+async function assertNoOrphanSeals(db: Db) {
+  for await (const receipts of prismaIntegrityBatches(db.authenticationIntegritySeal, ['model', 'recordId'], ['model', 'recordId', 'signature'])) {
+    await verifySealIdentityBatch(receipts, (model, identities) => (db as any)[model].findMany({ where: { OR: identities }, select: { id: true } }))
+  }
+}
+async function assertNoOrphanSqlSeals(client: IntegritySqlClient, key: string) {
+  for await (const receipts of sqlIntegrityBatches(client, 'model,record_id AS "recordId",signature', 'authentication_integrity_seals',
+    [{ name: 'model', column: 'model' }, { name: 'recordId', column: 'record_id' }])) {
+    await verifySealIdentityBatch(receipts, (model, identities) => {
+      const schema = metadata.get(model)!
+      return sqlIntegrityRowsByIdentity(client, integrityIdentifier(schema.dbName!), integritySqlKeys(schema), identities)
+    }, key)
+  }
 }
 async function verifyNoDeletedEvidence(db: Db, state: State, model: string) {
   const table=metadata.get(model)!.dbName!
@@ -73,18 +123,20 @@ export async function initializeAuthenticationIntegrity(raw: PrismaClient) {
       if (marker.authenticationSignature || await tx.authenticationIntegritySeal.count()) throw new AuthenticationIntegrityError()
       for (const model of ['refreshToken','publicApiToken','oAuthAuthorizationCode','oAuthAccessToken','oAuthRefreshToken','operationVerification','emailVerificationCode','telegramBindToken']) await (tx as any)[model].deleteMany()
       const invalidatedAt = Math.floor(Date.now()/1000)
-      for (const user of await tx.user.findMany({ select: { id: true } })) await tx.tokenInvalidation.upsert({
-        where: { userId_sessionId: { userId: user.id, sessionId: '__USER_LEVEL__' } },
-        create: { userId: user.id, sessionId: '__USER_LEVEL__', invalidatedAt }, update: { invalidatedAt }
-      })
-      for (const model of Object.keys(fields)) for (const row of await (tx as any)[model].findMany()) await seal(tx, model, row)
+      for await (const users of prismaIntegrityBatches(tx.user, ['id'], ['id'])) await tx.$executeRaw(Prisma.sql`
+        INSERT INTO token_invalidations(user_id,session_id,invalidated_at) VALUES
+          ${Prisma.join(users.map(user => Prisma.sql`(${user.id},'__USER_LEVEL__',${invalidatedAt})`))}
+        ON CONFLICT(user_id,session_id) DO UPDATE SET invalidated_at=EXCLUDED.invalidated_at`)
+      for (const model of Object.keys(fields)) for await (const rows of prismaIntegrityBatches((tx as any)[model], integrityPrimaryKeys(metadata.get(model)!), fields[model])) {
+        await tx.authenticationIntegritySeal.createMany({ data: rows.map(row => ({ model, recordId: String(row.id), signature: signature(model, row) })) })
+      }
       await tx.authenticationIntegritySeal.create({ data: { model: 'baseline', recordId: 'v1', signature: baselineSignature() } })
     } else {
       if (baseline.signature !== baselineSignature()) throw new AuthenticationIntegrityError()
-      for (const model of Object.keys(fields)) for (const row of await (tx as any)[model].findMany()) await verify(tx, model, row)
-      for (const receipt of await tx.authenticationIntegritySeal.findMany({ where: { model: { not: 'baseline' } } })) {
-        if (!fields[receipt.model] || !await (tx as any)[receipt.model].findUnique({ where: { id: Number(receipt.recordId) } })) throw new AuthenticationIntegrityError()
+      for (const model of Object.keys(fields)) for await (const rows of prismaIntegrityBatches((tx as any)[model], integrityPrimaryKeys(metadata.get(model)!), fields[model])) {
+        await verifyAuthenticationBatch(tx, model, rows)
       }
+      await assertNoOrphanSeals(tx)
     }
   }, { maxWait:30000, timeout: 120000, isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
   if (!marker.authenticationSignature) {
@@ -106,20 +158,19 @@ function baselineSignature(key = process.env.ENCRYPTION_KEY) {
 export async function verifyAuthenticationDatabaseSeals(client: PoolClient, key: string, required = false) {
   const exists = (await client.query("SELECT to_regclass('public.authentication_integrity_seals') IS NOT NULL present")).rows[0].present
   if (!exists) { if (required) throw new AuthenticationIntegrityError(); return }
-  const receipts = (await client.query('SELECT model,record_id,signature FROM authentication_integrity_seals')).rows
-  if (!receipts.length) { if (required) throw new AuthenticationIntegrityError(); return }
-  const index = new Map(receipts.map(row => [row.model + ':' + row.record_id, row.signature]))
-  if (index.get('baseline:v1') !== baselineSignature(key)) throw new AuthenticationIntegrityError()
-  index.delete('baseline:v1')
+  const [baseline] = (await client.query("SELECT signature FROM authentication_integrity_seals WHERE model='baseline' AND record_id='v1'")).rows
+  if (!baseline && !(await client.query('SELECT 1 FROM authentication_integrity_seals LIMIT 1')).rows.length) { if (required) throw new AuthenticationIntegrityError(); return }
+  if (baseline?.signature !== baselineSignature(key)) throw new AuthenticationIntegrityError()
   for (const model of Object.keys(fields)) {
-    const schema = metadata.get(model)!, columns = schema.fields.filter(field => fields[model].includes(field.name))
-    const query = columns.map(field => '"'+(field.dbName || field.name)+'"'+(field.type === 'DateTime' ? " AT TIME ZONE 'UTC'" : '')+' AS "'+field.name+'"').join(',')
-    for (const row of (await client.query('SELECT '+query+' FROM "'+schema.dbName+'"')).rows) {
-      if (index.get(`${model}:${row.id}`) !== signature(model, row, key)) throw new AuthenticationIntegrityError()
-      index.delete(`${model}:${row.id}`)
+    const schema = metadata.get(model)!
+    for await (const rows of sqlIntegrityBatches(client, integritySqlProjection(schema, fields[model]), integrityIdentifier(schema.dbName!), integritySqlKeys(schema))) {
+      const receipts = (await client.query('SELECT record_id AS "recordId",signature FROM authentication_integrity_seals WHERE model=$1 AND record_id=ANY($2::text[])', [model, rows.map(row => String(row.id))])).rows
+      const index = new Map(receipts.map(receipt => [receipt.recordId, receipt.signature]))
+      if (index.size !== receipts.length) throw new AuthenticationIntegrityError()
+      for (const row of rows) if (!matches(index.get(String(row.id)), signature(model, row, key))) throw new AuthenticationIntegrityError()
     }
   }
-  if (index.size) throw new AuthenticationIntegrityError()
+  await assertNoOrphanSqlSeals(client, key)
 }
 export async function verifyRecoveryAuthenticationActor(id: number) {
   const marker=JSON.parse(await readFile(financialIntegrityStatePath(),'utf8'))

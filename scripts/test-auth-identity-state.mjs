@@ -110,8 +110,10 @@ assert.ok(guardStart>=0&&guardEnd>guardStart)
 const routerGuard=ts.transpileModule(routerSource.slice(guardStart,guardEnd),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText
 async function destination(auth,to){
   let guard
-  vm.runInNewContext(routerGuard,{useAuthStore:()=>auth,handleOAuthCode:async()=>{},URLSearchParams,window:{location:{search:''}},router:{beforeEach:fn=>{guard=fn}}})
-  const calls=[];await guard(to,{},target=>calls.push(structuredClone(target)));assert.equal(calls.length,1)
+  vm.runInNewContext(routerGuard,{useAuthStore:()=>auth,handleOAuthCode:async()=>{},consumeOAuthBindingReturn:()=>null,
+    oauthFeedbackKey:()=> 'oauthFeedback.loginFailed',useToast:()=>({error(){}}),i18n:{global:{t:key=>key}},
+    URLSearchParams,window:{location:{search:''}},router:{beforeEach:fn=>{guard=fn}}})
+  const calls=[];await guard({query:{},...to},{},target=>calls.push(structuredClone(target)));assert.equal(calls.length,1)
   return calls[0]
 }
 for(const recoveryOperator of [true,false]){

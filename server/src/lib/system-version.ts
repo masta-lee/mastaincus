@@ -234,9 +234,9 @@ export function selectRuntimeArtifact(artifacts: OtaArtifactInfo[]): OtaArtifact
   return artifacts.find(artifact => artifact.platform === platform && artifact.arch === arch) || null
 }
 
-// OTA 的 artifact 路径（下载 release tar 包 + 校验 sha256 + 原子发布）完全不需要 Git —— Git 只是
-// 拿不到 artifact 时「在机器上从源码构建」的回退路径。因此只要目标版本有本机可用的 artifact，
-// 用 release 包部署（一键脚本的默认形态）的机器就应当允许在线更新。
+// Every online update requires an independently authenticated release artifact.
+// Git metadata is useful for version discovery, never an authority to bypass a
+// missing/invalid publisher signature or downgrade to an unsigned source build.
 export async function hasUsableOtaArtifact(tag: string): Promise<boolean> {
   if (!isValidReleaseTag(tag)) return false
   try {
@@ -247,9 +247,9 @@ export async function hasUsableOtaArtifact(tag: string): Promise<boolean> {
   }
 }
 
-export async function canApplyUpdate(tag: string, root = getProjectRoot()): Promise<boolean> {
-  if (await hasUsableOtaArtifact(tag)) return true
-  return await isGitRepository(root)
+export async function canApplyUpdate(tag: string, _root = getProjectRoot()): Promise<boolean> {
+  if (!['auto', 'artifact'].includes(process.env.SYSTEM_UPDATE_APPLY_MODE || 'artifact')) return false
+  return await hasUsableOtaArtifact(tag)
 }
 
 // 非 Git 部署下的版本发现：改用 GitHub Releases API，语义与 `git tag --list` 一致（只取正式 release tag）。

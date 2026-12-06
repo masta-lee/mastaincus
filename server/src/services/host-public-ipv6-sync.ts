@@ -26,6 +26,8 @@ export function publicIpv6View(host: Pick<SyncHost, 'publicIpv6Sync' | 'singleTe
 }
 export const publicIpv6SyncDependencies = { connect: getIncusClient, discover: discoverHostPublicIpv6, reconcile: reconcileDedicatedIpv6 }
 const inflight = new Map<number, Promise<ReturnType<typeof publicIpv6View>>>()
+const inflightAbort = new Map<number, AbortController>()
+const IPV6_SCAN_CONCURRENCY = 3
 let timer: ReturnType<typeof setTimeout> | undefined
 let scan: Promise<void> | undefined
 let stopped = true
@@ -47,18 +49,34 @@ function pendingInstanceState(previous: unknown, hostId: number, name: string, a
     configured: same && old.configured, primary: addresses[0] ?? null, status: 'pending', checkedAt: new Date().toISOString(), error }
 }
 
-async function reconcileHost(hostId: number, force: boolean, deps: typeof publicIpv6SyncDependencies) {
+async function reconcileHost(hostId: number, force: boolean, deps: typeof publicIpv6SyncDependencies, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (recoveryHeld()) throw new PublicIpv6SyncError('PLATFORM_RECOVERY_HELD')
+  const connectionHost = await prisma.host.findUniqueOrThrow({ where: { id: hostId }, include })
+  if (hostMaintenanceBlocked(connectionHost.securityHardening)) return publicIpv6View(connectionHost)
+  if (!supportsAutomaticIpv6(connectionHost) || !connectionHost.serverCertificate || !connectionHost.serverFingerprint) {
+    throw new PublicIpv6SyncError('IPV6_SYNC_UNSUPPORTED')
+  }
+  // Cold connections can re-read pooled configuration. Do not reserve a transaction
+  // connection while that lookup needs another slot in the same finite PG pool.
+  let transport: IncusClient | undefined
+  let connectionError: unknown
+  try {
+    transport = await waitForIpv6Connection(deps.connect(connectionHost, prisma, 15000),
+      AbortSignal.any([signal, AbortSignal.timeout(15000)]))
+  } catch (error) { connectionError = error }
+  signal.throwIfAborted()
   const occupants = await prisma.instance.findMany({ where: { hostId, ...HOST_OCCUPIED_INSTANCE_WHERE }, select: { id: true }, orderBy: { id: 'asc' } })
   return prisma.$transaction(async tx => {
-    // Includes lock acquisition. Leave 30s for persistence after network abort;
-    // never continue modifying a host after this transaction has expired.
-    const signal = AbortSignal.timeout(90000)
+    await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`
+    signal.throwIfAborted()
+    if (recoveryHeld()) throw new PublicIpv6SyncError('PLATFORM_RECOVERY_HELD')
     for (const instance of occupants) await advisoryTransactionLock(tx, INSTANCE_OPERATION_LOCK_NAMESPACE, instance.id)
     // Agent observations can update instance rows without the lifecycle
     // advisory lane. Take the same instance -> host row order before network
     // work, so their final host-authority check cannot deadlock with delivery.
     for (const instance of occupants) await tx.$queryRaw`SELECT id FROM instances WHERE id = ${instance.id} FOR UPDATE`
-    await advisoryTransactionLockString(tx, HOST_PUBLIC_IP_SYNC_LOCK_NAMESPACE, 'public-ipv6-sync')
+    await advisoryTransactionLock(tx, HOST_PUBLIC_IP_SYNC_LOCK_NAMESPACE, hostId)
     const locked = await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM hosts WHERE id = ${hostId} FOR NO KEY UPDATE`
     if (!locked.length) throw new PublicIpv6SyncError('HOST_NOT_FOUND')
     const host = await tx.host.findUniqueOrThrow({ where: { id: hostId }, include })
@@ -66,6 +84,10 @@ async function reconcileHost(hostId: number, force: boolean, deps: typeof public
     // while recovery verifies the original network/configuration baseline.
     if(hostMaintenanceBlocked(host.securityHardening))return publicIpv6View(host)
     if (!supportsAutomaticIpv6(host) || !host.serverCertificate || !host.serverFingerprint) throw new PublicIpv6SyncError('IPV6_SYNC_UNSUPPORTED')
+    if (host.url !== connectionHost.url || host.certPath !== connectionHost.certPath || host.keyPath !== connectionHost.keyPath ||
+      host.serverCertificate !== connectionHost.serverCertificate || host.serverFingerprint !== connectionHost.serverFingerprint) {
+      throw new PublicIpv6SyncError('IPV6_MANAGEMENT_IDENTITY_CHANGED')
+    }
     const state = publicIpv6State(host.publicIpv6Sync)
     state.checkedAt = new Date().toISOString()
     let discovered = false
@@ -73,11 +95,19 @@ async function reconcileHost(hostId: number, force: boolean, deps: typeof public
     const instance = instances.length === 1 ? instances[0] : undefined
     try {
       signal.throwIfAborted()
-      const transport=await waitForIpv6Connection(deps.connect(host),
-        AbortSignal.any([signal, AbortSignal.timeout(15000)]))
+      if (connectionError || !transport) throw new PublicIpv6SyncError('IPV6_MANAGEMENT_UNAVAILABLE')
       const client = ipv6BoundedClient(transport.withMaintenanceDatabase(tx), signal)
       const addresses = await deps.discover(client, state.primary)
       if (addresses.length > MAX_PUBLIC_IPV6_ADDRESSES) throw new PublicIpv6SyncError('IPV6_TOO_MANY_ADDRESSES')
+      // Only hosts competing for the same addresses serialize. Canonical ordering
+      // also protects address retirement without a fleet-wide lock across I/O.
+      for (const address of [...new Set([...state.addresses, ...addresses])].sort()) {
+        await advisoryTransactionLockString(tx, HOST_PUBLIC_IP_SYNC_LOCK_NAMESPACE, `public-ipv6-address:${address}`)
+      }
+      signal.throwIfAborted()
+      if (addresses.length && await tx.host.count({ where: { id: { not: hostId }, OR: addresses.map(address => ({
+        publicIpv6Sync: { path: ['addresses'], array_contains: [address] }
+      })) } })) throw new PublicIpv6SyncError('IPV6_ALREADY_ASSIGNED')
       if (JSON.stringify(addresses) !== JSON.stringify(state.addresses)) state.changedAt = state.checkedAt
       state.addresses = addresses; state.primary = addresses[0] ?? null; discovered = true
       if (instances.length !== occupants.length || instances.some((row, i) => row.id !== occupants[i]?.id) || instances.length > 1) {
@@ -103,9 +133,6 @@ async function reconcileHost(hostId: number, force: boolean, deps: typeof public
           throw new PublicIpv6SyncError('IPV6_REMOTE_INSTANCE_CONFLICT')
         }
         if (remote[0].status !== 'Running') throw new PublicIpv6SyncError('IPV6_INSTANCE_STOPPED')
-        if (addresses.length && await tx.host.count({ where: { id: { not: hostId }, OR: addresses.map(address => ({
-          publicIpv6Sync: { path: ['addresses'], array_contains: [address] }
-        })) } })) throw new PublicIpv6SyncError('IPV6_ALREADY_ASSIGNED')
         const delivery = await deps.reconcile(client, { hostId, instanceId: instance.id, name: instance.incusId,
           addresses, previous: instance.dedicatedIpv6, sshPort: publicIpState(host.publicIpSync).settings.sshPort, force, signal })
         await tx.instance.update({ where: { id: instance.id }, data: { dedicatedIpv6: json(delivery) } })
@@ -130,10 +157,14 @@ async function reconcileHost(hostId: number, force: boolean, deps: typeof public
   }, { timeout: 120000, maxWait: 10000 })
 }
 
-export function syncHostPublicIpv6(hostId: number, options: { force?: boolean } = {}, deps = publicIpv6SyncDependencies) {
+export function syncHostPublicIpv6(hostId: number, options: { force?: boolean; signal?: AbortSignal } = {}, deps = publicIpv6SyncDependencies) {
   if (inflight.has(hostId)) return inflight.get(hostId)!
-  const task = reconcileHost(hostId, options.force === true, deps).finally(() => inflight.delete(hostId))
-  inflight.set(hostId, task)
+  const controller = new AbortController()
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(90000), ...(options.signal ? [options.signal] : [])])
+  const task = reconcileHost(hostId, options.force === true, deps, signal).finally(() => {
+    inflight.delete(hostId); inflightAbort.delete(hostId)
+  })
+  inflight.set(hostId, task); inflightAbort.set(hostId, controller)
   return task
 }
 
@@ -168,11 +199,14 @@ export async function prepareDedicatedIpv6Delivery(client: IncusClient, instance
 export async function scanHostPublicIpv6(deps = publicIpv6SyncDependencies, shouldStop: () => boolean = () => false): Promise<void> {
   const hosts = await prisma.host.findMany({ where: { singleTenant: true, ipv6Mode: 3, ipv6Subnet: null,
     onboardingNode: { is: { status: 'succeeded' } } }, select: { id: true }, orderBy: { id: 'asc' } })
-  for (const host of hosts) {
-    if (shouldStop() || recoveryHeld()) break
-    try { await syncHostPublicIpv6(host.id, {}, deps) }
-    catch { console.warn(`[HostPublicIpv6] Check failed for host #${host.id}; will retry`) }
-  }
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(IPV6_SCAN_CONCURRENCY, hosts.length) }, async () => {
+    while (next < hosts.length && !shouldStop() && !recoveryHeld()) {
+      const host = hosts[next++]
+      try { await syncHostPublicIpv6(host.id, {}, deps) }
+      catch { console.warn(`[HostPublicIpv6] Check failed for host #${host.id}; will retry`) }
+    }
+  }))
 }
 export function startHostPublicIpv6Sync(): void {
   if (!stopped) return
@@ -187,6 +221,7 @@ export function startHostPublicIpv6Sync(): void {
 }
 export async function stopHostPublicIpv6Sync(): Promise<void> {
   stopped = true; clearTimeout(timer)
+  for (const controller of inflightAbort.values()) controller.abort(new PublicIpv6SyncError('IPV6_SYNC_STOPPING'))
   await scan
   await Promise.allSettled([...inflight.values()])
 }

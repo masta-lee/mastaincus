@@ -15,6 +15,8 @@ import { prepareOrder, validatePreparedOrder, materializePoolInstance, startProv
   poolOrderHash, PoolOrderError, type PoolOrderInput, type ResolvedItem, type CreatedInstance } from './pool-orders.js'
 import { failPoolProvision } from './pool-provisioning.js'
 
+import { callbackQueryNoteView } from '../lib/payment-query-policy.js'
+
 export type CheckoutInput = PoolOrderInput & { source: 'direct' | 'cart' }
 type Snapshot = { input: CheckoutInput; sshKey: string; items: ResolvedItem[] }
 export class CheckoutError extends Error {
@@ -107,7 +109,7 @@ export async function createCheckout(userId: number, input: CheckoutInput, sessi
 export async function getCheckout(userId: number, id: string) {
   const order = await prisma.checkoutOrder.findFirst({ where: { id, userId }, include: {
     payments: { orderBy: { createdAt: 'asc' }, select: { id: true, providerId: true, providerName: true, method: true,
-      payableCents: true, feeCents: true, payUrl: true, status: true } },
+      payableCents: true, feeCents: true, payUrl: true, status: true, details: true } },
     refunds: { select: { id: true, amountCents: true, status: true, reason: true, instanceId: true, resolution: true } }
   } })
   if (!order) throw new CheckoutError('订单不存在', 404)
@@ -120,7 +122,9 @@ export async function getCheckout(userId: number, id: string) {
   }, select: { id: true, instanceId: true, amount: true, balanceBefore: true, balanceAfter: true } })
   return { id, source: order.source, status: order.status, totalCents: order.totalCents, items: order.display,
     expiresAt: order.expiresAt.toISOString(), paidAt: order.paidAt?.toISOString() ?? null,
-    paymentId: order.paymentId, error: order.error, payments: order.payments,
+    paymentId: order.paymentId, error: order.error, payments: order.payments.map(({ details, ...payment }) => ({
+      ...payment, verificationMode: callbackQueryNoteView(details)
+    })),
     refunds: order.refunds.map(({ resolution, ...refund }) => ({ ...refund,
       refundedToBalance: refund.status === 'refunded' && ['provisioning_failed','fulfillment_failed'].includes(refund.reason) &&
         walletLogs.some(log => resolution === `balance-log:${log.id}` && log.instanceId === refund.instanceId &&

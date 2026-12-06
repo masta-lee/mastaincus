@@ -38,33 +38,46 @@ var systemdServiceNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@-]*
 type RestartFunc func(ctx context.Context, serviceName string) error
 
 type Runner struct {
-	TrustedPublicKey ed25519.PublicKey
-	BinaryPath       string
-	BackupPath       string
-	LockPath         string
-	ServiceName      string
-	AllowedBaseURL   string
-	HTTPClient       *http.Client
-	Restart          RestartFunc
-	MaxDownloadBytes int64
+	TrustedPublicKey           ed25519.PublicKey
+	BinaryPath                 string
+	BackupPath                 string
+	LockPath                   string
+	ServiceName                string
+	AllowedBaseURL             string
+	HTTPClient                 *http.Client
+	Restart                    RestartFunc // Legacy test hook; Apply never uses an unprotected restart.
+	MaxDownloadBytes           int64
+	ConfigPath                 string
+	StateDir                   string
+	SupervisorPath             string
+	SupervisorRegistrationPath string
+	ExpectedCurrentSHA256      string // Required by the authenticated legacy bootstrap CLI.
+	Manager                    ServiceManager
+	processEvidence            func(int, string) (ProcessIdentity, error) // Isolated test adapter; production uses kernel evidence.
+	bootstrapEmptyLockProof    *BootstrapEmptyLockProof                   // Set only by the authenticated private --prepare request.
+	timing                     *supervisionTiming
 }
 
 func DefaultRunner(cfg config.Config) *Runner {
-	binaryPath, err := os.Executable()
-	if err != nil || binaryPath == "" {
-		binaryPath = "/usr/local/bin/incudal-agent"
-	}
-
 	return &Runner{
-		BinaryPath:       binaryPath,
-		BackupPath:       binaryPath + ".bak",
+		BinaryPath:       AgentBinaryPath,
+		BackupPath:       AgentBinaryPath + ".bak",
 		LockPath:         defaultLockPath(),
 		ServiceName:      defaultServiceName,
 		AllowedBaseURL:   cfg.PanelURL,
 		HTTPClient:       &http.Client{Timeout: cfg.RequestTimeout},
-		Restart:          restartService,
+		ConfigPath:       AgentConfigPath,
+		StateDir:         SupervisorStateDirectory,
 		MaxDownloadBytes: defaultMaxDownloadBytes,
 	}
+}
+
+func randomToken(size int) (string, error) {
+	bytes := make([]byte, size)
+	if _, err := rand.Read(bytes); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(bytes), nil
 }
 
 func RandomJitter(max time.Duration) time.Duration {
@@ -83,8 +96,8 @@ func (runner *Runner) Apply(ctx context.Context, instruction panel.UpgradeInstru
 	if !instruction.Available {
 		return nil
 	}
-	if instruction.Version == "" {
-		return errors.New("upgrade version is required")
+	if _, valid := parseReleaseVersion(instruction.Version); !valid {
+		return errors.New("upgrade version must be a valid release version")
 	}
 	if !ShouldUpgrade(currentVersion, instruction.Version) {
 		return nil
@@ -99,7 +112,13 @@ func (runner *Runner) Apply(ctx context.Context, instruction panel.UpgradeInstru
 		return err
 	}
 
-	unlock, err := acquireLock(runner.lockPath())
+	var unlock func()
+	var err error
+	if runner.bootstrapEmptyLockProof != nil {
+		unlock, err = acquireBootstrapEmptyLock(ctx, runner, runner.bootstrapEmptyLockProof, currentVersion)
+	} else {
+		unlock, err = acquireLock(runner.lockPath())
+	}
 	if err != nil {
 		return err
 	}
@@ -124,25 +143,16 @@ func (runner *Runner) Apply(ctx context.Context, instruction panel.UpgradeInstru
 	if err := runner.verifyPackageSignature(binaryBytes, instruction); err != nil {
 		return err
 	}
-	tempPath, err := runner.writeTempBinary(binaryBytes)
-	if err != nil {
-		return err
-	}
-	if err := runner.replaceBinary(tempPath); err != nil {
-		_ = os.Remove(tempPath)
-		return err
-	}
-
-	if err := runner.restart(ctx); err != nil {
-		return fmt.Errorf("restart agent after upgrade: %w", err)
-	}
-	return nil
+	// Preparation is not successful activation. Only the separate pinned
+	// supervisor can replace/restart, commit after health, or restore the prior
+	// binary. There is deliberately no unprotected restart fallback.
+	return runner.prepareSupervised(ctx, binaryBytes, instruction, currentVersion)
 }
 
 func (runner *Runner) validateUpgradeURL(rawURL string) error {
 	upgradeURL, err := url.Parse(rawURL)
 	if err != nil || upgradeURL.Scheme == "" || upgradeURL.Host == "" || upgradeURL.User != nil || upgradeURL.Fragment != "" {
-		return fmt.Errorf("upgrade URL is invalid: %s", rawURL)
+		return errors.New("upgrade URL is invalid")
 	}
 	if upgradeURL.Scheme != "https" && (upgradeURL.Scheme != "http" || upgradeURL.Hostname() != "127.0.0.1" && upgradeURL.Hostname() != "localhost") {
 		return fmt.Errorf("upgrade URL scheme is not allowed: %s", upgradeURL.Scheme)
@@ -150,7 +160,7 @@ func (runner *Runner) validateUpgradeURL(rawURL string) error {
 
 	baseURL, err := url.Parse(strings.TrimRight(runner.AllowedBaseURL, "/"))
 	if err != nil || baseURL.Scheme == "" || baseURL.Host == "" {
-		return fmt.Errorf("panel URL is invalid: %s", runner.AllowedBaseURL)
+		return errors.New("panel URL is invalid")
 	}
 	if !strings.EqualFold(upgradeURL.Scheme, baseURL.Scheme) || !strings.EqualFold(upgradeURL.Host, baseURL.Host) {
 		return errors.New("upgrade URL is outside panel origin")
@@ -183,66 +193,6 @@ func (runner *Runner) download(ctx context.Context, rawURL string) ([]byte, erro
 
 	limit := runner.sizeLimit()
 	return readBoundedUpgradePayload(response.Body, limit, "package")
-}
-
-func (runner *Runner) writeTempBinary(binaryBytes []byte) (string, error) {
-	binaryPath := runner.binaryPath()
-	tempFile, err := os.CreateTemp(filepath.Dir(binaryPath), ".incudal-agent-upgrade-*")
-	if err != nil {
-		return "", err
-	}
-	tempPath := tempFile.Name()
-	defer tempFile.Close()
-
-	if _, err := tempFile.Write(binaryBytes); err != nil {
-		_ = os.Remove(tempPath)
-		return "", err
-	}
-	if err := tempFile.Chmod(0755); err != nil {
-		_ = os.Remove(tempPath)
-		return "", err
-	}
-	if err := tempFile.Sync(); err != nil {
-		_ = os.Remove(tempPath)
-		return "", err
-	}
-	return tempPath, nil
-}
-
-func (runner *Runner) replaceBinary(tempPath string) error {
-	binaryPath := runner.binaryPath()
-	backupPath := runner.backupPath()
-
-	if _, err := os.Stat(binaryPath); err == nil {
-		_ = os.Remove(backupPath)
-		if err := copyFile(binaryPath, backupPath); err != nil {
-			return fmt.Errorf("backup current agent: %w", err)
-		}
-	}
-
-	if err := os.Rename(tempPath, binaryPath); err != nil {
-		return fmt.Errorf("replace agent binary: %w", err)
-	}
-	return nil
-}
-
-func (runner *Runner) rollback() error {
-	backupPath := runner.backupPath()
-	if _, err := os.Stat(backupPath); err != nil {
-		return err
-	}
-	return os.Rename(backupPath, runner.binaryPath())
-}
-
-func (runner *Runner) restart(ctx context.Context) error {
-	if runner.Restart == nil {
-		return nil
-	}
-	serviceName := runner.ServiceName
-	if serviceName == "" {
-		serviceName = defaultServiceName
-	}
-	return runner.Restart(ctx, serviceName)
 }
 
 func (runner *Runner) binaryPath() string {
@@ -315,34 +265,6 @@ func readBoundedUpgradePayload(reader io.Reader, limit int64, kind string) ([]by
 		return nil, err
 	}
 	return body, nil
-}
-
-func copyFile(source string, target string) error {
-	sourceFile, err := os.Open(source)
-	if err != nil {
-		return err
-	}
-	defer sourceFile.Close()
-
-	info, err := sourceFile.Stat()
-	if err != nil {
-		return err
-	}
-	mode := info.Mode().Perm()
-	if mode == 0 {
-		mode = 0755
-	}
-
-	targetFile, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
-	if err != nil {
-		return err
-	}
-	defer targetFile.Close()
-
-	if _, err := io.Copy(targetFile, sourceFile); err != nil {
-		return err
-	}
-	return targetFile.Chmod(mode)
 }
 
 func restartService(ctx context.Context, serviceName string) error {

@@ -34,7 +34,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   assert.match(commit || '', /^[a-f0-9]{40}$/)
   const repository = process.env.GITHUB_REPOSITORY
   assert.match(repository || '', /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)
-  const names = [`incudal-agent-x86_64-${version}`, `incudal-agent-aarch64-${version}`, 'LICENSE', 'publisher-manifest.json']
+  const names = [`incudal-agent-x86_64-${version}`, `incudal-agent-aarch64-${version}`,
+    `incudal-agent-upgrade-supervisor-x86_64-${version}`, `incudal-agent-upgrade-supervisor-aarch64-${version}`,
+    'LICENSE', 'publisher-manifest.json']
   const assets = names.map(name => {
     const data = readFileSync(resolve(directory, name))
     return { name, size: data.length, digest: 'sha256:' + createHash('sha256').update(data).digest('hex') }
@@ -51,6 +53,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     execFileSync('git', ['fetch', '--no-tags', 'origin', ref], { stdio: 'pipe' })
     const inputs = ['agent', 'server/templates/agent-install.sh', 'server/src/routes/agent.ts', 'server/src/lib/agent-auth.ts',
       'server/src/lib/host-agent-credentials.ts', 'server/src/services/agent-instance-report.ts',
+      'scripts/agent-package-signature.mjs', 'scripts/prepare-preview-agent.mjs', 'scripts/check-agent-release-state.mjs',
       '.github/workflows/agent-release.yml']
     try {
       execFileSync('git', ['diff', '--quiet', publishedSource, commit, '--', ...inputs], { stdio: 'pipe' })

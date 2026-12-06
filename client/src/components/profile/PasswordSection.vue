@@ -182,6 +182,7 @@ async function onVerificationSuccess(): Promise<void> {
 <template>
   <div class="card nimbus-section">
     <h2 class="nimbus-section-title mb-5">{{ $t('profile.password.title') }}</h2>
+    <p class="mb-4 text-sm text-themed-muted" data-password-credential-revocation>{{ t('apiCredentials.passwordRevocationHint') }}</p>
     <form class="space-y-4" @submit.prevent="updatePassword">
       <fieldset :disabled="busy" class="space-y-4">
         <div>

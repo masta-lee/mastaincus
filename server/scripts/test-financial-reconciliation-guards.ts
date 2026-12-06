@@ -66,10 +66,10 @@ assert.ok(adminApi.includes("responseType: 'blob'"), 'CSV download must use auth
 assert.ok(!userApi.includes('reconciliation'), 'user API must not expose financial reconciliation')
 
 assert.ok(billingView.includes("'reconciliation'"), 'admin billing UI must include reconciliation tab')
-assert.ok(billingView.includes('日对账工作台'), 'admin UI must render reconciliation workspace')
+assert.ok(billingView.includes("t('reconciliationUi.title')"), 'admin UI must render the localized reconciliation workspace')
 assert.ok(billingView.includes('runFinancialReconciliation'), 'admin UI must run reconciliation')
 assert.ok(billingView.includes('saveReconciliationItem'), 'admin UI must handle difference status')
 assert.ok(billingView.includes('exportFinancialReconciliation'), 'admin UI must expose CSV export')
-assert.ok(billingView.includes('导出内容已脱敏'), 'admin UI must state export redaction boundary')
+assert.ok(billingView.includes("t('reconciliationUi.exportHint')"), 'admin UI must state the localized export redaction boundary')
 
 console.log('financial reconciliation guards passed')

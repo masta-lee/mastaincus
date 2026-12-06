@@ -36,7 +36,7 @@ let mode = '', taskId = 0, originalName = '', createCount = 0
 const rebuildOperation = '/1.0/operations/' + randomUUID()
 const remote = createServer({ key: await readFile(keyPath), cert, ca: cert, requestCert: true, rejectUnauthorized: true }, async (req, res) => {
   const ok = (metadata: unknown = {}) => { res.end(JSON.stringify({ type: 'sync', metadata })) }
-  const fail = (status: number, error: string) => { res.statusCode = status; res.end(JSON.stringify({ type: 'error', error })) }
+  const fail = (status: number, error: string) => { res.statusCode = status; res.end(JSON.stringify({ type: 'error', error, error_code: status })) }
   res.setHeader('content-type', 'application/json')
   try {
     assert.ok((req.socket as any).authorized)

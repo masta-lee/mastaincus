@@ -7,6 +7,7 @@ import { useToast } from '@/stores/toast'
 import { translateError } from '@/utils/errorHandler'
 import { buildApiUrl } from '@/utils/api-url'
 import { profilePath } from '@/utils/app-paths'
+import { clearOAuthBindingReturn, rememberOAuthBindingReturn } from '@/utils/oauth-feedback'
 
 const { t } = useI18n()
 const authStore = useAuthStore()
@@ -46,6 +47,7 @@ function checkOAuthCallbackMessages(): void {
   const error = urlParams.get('error')
   
   if (success) {
+    clearOAuthBindingReturn()
     if (success.startsWith('bound_')) {
       const provider = success.replace('bound_', '')
       toast.success(t('profile.oauth.bindSuccess', { provider: provider.toUpperCase() }))
@@ -55,6 +57,7 @@ function checkOAuthCallbackMessages(): void {
   }
   
   if (error) {
+    clearOAuthBindingReturn()
     const errorMessages: Record<string, string> = {
       'not_logged_in': t('profile.oauth.errors.notLoggedIn'),
       'already_bound_other': t('profile.oauth.errors.alreadyBoundOther'),
@@ -62,9 +65,12 @@ function checkOAuthCallbackMessages(): void {
       'token_error': t('profile.oauth.errors.tokenError'),
       'provider_disabled': t('profile.oauth.errors.providerDisabled'),
       'oauth_error': t('profile.oauth.errors.oauthError'),
-      'missing_code': t('profile.oauth.errors.missingCode')
+      'missing_code': t('profile.oauth.errors.missingCode'),
+      'access_denied': t('oauthFeedback.cancelled'),
+      'invalid_state': t('oauthFeedback.invalidState'),
+      'state_expired': t('oauthFeedback.stateExpired')
     }
-    toast.error(errorMessages[error] || t('profile.oauth.errors.bindFailed') + ': ' + error)
+    toast.error(Object.hasOwn(errorMessages, error) ? errorMessages[error] : t('profile.oauth.errors.bindFailed'), 10_000)
     window.history.replaceState({}, '', window.location.pathname)
   }
 }
@@ -75,8 +81,11 @@ async function bindOAuth(provider: string): Promise<void> {
     return
   }
 
+  const authentication = authStore.captureAuthentication()
   try {
     const response = await api.oauth.createBindTicket()
+    if (!authentication.aligned || !authentication.current()) return
+    rememberOAuthBindingReturn(authStore, profilePath())
     window.location.href = buildApiUrl(`/oauth/authorize/${provider}?mode=bind&redirect=${encodeURIComponent(profilePath())}&bindTicket=${encodeURIComponent(response.ticket)}`)
   } catch (error) {
     toast.error(translateError(error))
@@ -92,7 +101,7 @@ async function unbindOAuth(provider: string): Promise<void> {
     toast.success(t('profile.oauth.unbindSuccess', { provider: provider.toUpperCase() }))
     await loadOAuthBindings()
   } catch (err: any) {
-    toast.error(t('profile.oauth.unbindFailed') + ': ' + (err?.message || String(err)))
+    toast.error(translateError(err))
   } finally {
     oauthLoading.value = false
   }
@@ -126,8 +135,8 @@ function getProviderInfo(provider: string): ProviderInfo {
 }
 
 onMounted(async () => {
-  await Promise.all([loadOAuthBindings(), loadEnabledOAuthProviders()])
   checkOAuthCallbackMessages()
+  await Promise.all([loadOAuthBindings(), loadEnabledOAuthProviders()])
 })
 
 // 组件被缓存后重新激活时也检查回调消息

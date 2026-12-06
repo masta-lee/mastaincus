@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
+import { translateError } from '@/utils/errorHandler'
 import api from '@/api'
 import type { OAuthProviderConsentResponse, PublicApiScopeMetadata } from '@/types/api'
 import { dashboardPath } from '@/utils/app-paths'
 
 const route = useRoute()
 const router = useRouter()
+const { t } = useI18n()
 
 const loading = ref(true)
 const submitting = ref(false)
@@ -49,13 +52,13 @@ function describeConsentError(err: unknown): { message: string; hint: string } {
     /disabled or missing|invalid client_id|invalid redirect_uri/i.test(message)
   ) {
     return {
-      message: '授权应用不可用',
-      hint: '该应用不存在、已停用，或回调地址与配置不匹配。请返回来源页面重新发起授权。'
+      message: t('oauthFeedback.consent.appUnavailable'),
+      hint: t('oauthFeedback.consent.appUnavailableHint')
     }
   }
   return {
-    message: message || 'OAuth 授权请求加载失败',
-    hint: '请确认授权链接完整有效，或稍后重试。'
+    message: translateError(err) || t('oauthFeedback.consent.loadFailed'),
+    hint: t('oauthFeedback.consent.retryHint')
   }
 }
 
@@ -76,7 +79,7 @@ async function loadConsent() {
   errorHint.value = ''
   try {
     if (!requestParams.value.client_id || !requestParams.value.redirect_uri) {
-      throw new Error('OAuth 授权请求缺少 client_id 或 redirect_uri')
+      throw new Error(t('oauthFeedback.consent.missingParams'))
     }
     const response = await api.oauthProvider.getConsent(requestParams.value)
     consent.value = response
@@ -160,12 +163,12 @@ onMounted(() => {
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M12 9v3.75m0 3.75h.008M10.34 3.94l-8.52 14.06A1.875 1.875 0 003.424 20.9h17.152a1.875 1.875 0 001.604-2.9L13.66 3.94a1.875 1.875 0 00-3.32 0z" />
             </svg>
           </div>
-          <h1 class="text-lg font-semibold text-themed">OAuth 授权失败</h1>
+          <h1 class="text-lg font-semibold text-themed">{{ t('oauthFeedback.consent.failedTitle') }}</h1>
           <p class="text-sm text-red-600">{{ error }}</p>
           <p v-if="errorHint" class="nimbus-consent-hint">
             {{ errorHint }}
           </p>
-          <button class="btn-secondary w-full" @click="router.push(dashboardPath())">返回控制台</button>
+          <button class="btn-secondary w-full" @click="router.push(dashboardPath())">{{ t('oauthFeedback.consent.back') }}</button>
         </div>
 
         <div v-else-if="consent" class="space-y-6">
@@ -175,7 +178,7 @@ onMounted(() => {
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M15.75 5.25a3 3 0 013 3m3 0a6 6 0 01-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1121.75 8.25z" />
               </svg>
             </div>
-            <h1 class="text-lg font-semibold text-themed">授权 {{ consent.app.name }}</h1>
+            <h1 class="text-lg font-semibold text-themed">{{ t('oauthFeedback.consent.authorize', { name: consent.app.name }) }}</h1>
             <p class="mt-2 break-all text-xs font-mono text-themed-muted">{{ consent.request.redirectUri }}</p>
           </div>
 
@@ -195,7 +198,7 @@ onMounted(() => {
                 <div class="text-sm font-medium text-themed">
                   {{ scopeMetadataByScope.get(scope)?.title || scope }}
                 </div>
-                <div class="text-xs text-themed-muted">{{ scopeMetadataByScope.get(scope)?.description || '访问授权范围内的公共 API' }}</div>
+                <div class="text-xs text-themed-muted">{{ scopeMetadataByScope.get(scope)?.description || t('oauthFeedback.consent.scopeHint') }}</div>
                 <div v-if="scopeMetadataByScope.get(scope)?.resources.length" class="mt-1 font-mono text-[11px] text-themed-faint">
                   {{ scopeMetadataByScope.get(scope)?.resources.join(', ') }}
                 </div>
@@ -204,15 +207,15 @@ onMounted(() => {
                 v-if="consent.existingScopes.includes(scope)"
                 class="nimbus-scope-badge"
               >
-                已授权
+                {{ t('oauthFeedback.consent.alreadyGranted') }}
               </span>
             </div>
           </div>
 
           <div class="flex gap-3">
-            <button class="btn-secondary flex-1" :disabled="submitting" @click="deny">拒绝</button>
+            <button class="btn-secondary flex-1" :disabled="submitting" @click="deny">{{ t('oauthFeedback.consent.deny') }}</button>
             <button class="btn-primary flex-1" :disabled="submitting" @click="approve">
-              {{ submitting ? '处理中...' : '允许授权' }}
+              {{ submitting ? t('oauthFeedback.consent.processing') : t('oauthFeedback.consent.allow') }}
             </button>
           </div>
         </div>

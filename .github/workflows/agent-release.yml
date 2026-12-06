@@ -18,6 +18,12 @@ on:
       - 'server/src/services/agent-instance-report.ts'
       - 'scripts/test-dedicated-ipv6-network.py'
       - 'scripts/configure-oci-node-network.sh'
+      - 'scripts/agent-package-signature.mjs'
+      - 'scripts/prepare-preview-agent.mjs'
+      - 'scripts/check-agent-release-state.mjs'
+      - 'scripts/test-agent-package-signature.mjs'
+      - 'scripts/test-agent-installer.mjs'
+      - 'scripts/test-agent-installer.sh'
       - '.github/workflows/agent-release.yml'
   pull_request:
     branches:
@@ -31,6 +37,12 @@ on:
       - 'server/src/services/agent-instance-report.ts'
       - 'scripts/test-dedicated-ipv6-network.py'
       - 'scripts/configure-oci-node-network.sh'
+      - 'scripts/agent-package-signature.mjs'
+      - 'scripts/prepare-preview-agent.mjs'
+      - 'scripts/check-agent-release-state.mjs'
+      - 'scripts/test-agent-package-signature.mjs'
+      - 'scripts/test-agent-installer.mjs'
+      - 'scripts/test-agent-installer.sh'
       - '.github/workflows/agent-release.yml'
   workflow_dispatch:
     inputs:
@@ -171,6 +183,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Setup Node for package and installer guards
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+
+      - name: Test independent supervisor packaging and installer staging
+        run: |
+          node scripts/test-agent-package-signature.mjs
+          node scripts/test-agent-installer.mjs
+
       - name: Setup Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -206,6 +228,8 @@ jobs:
 
           cp agent/dist/incudal-agent-linux-amd64 "agent/release/incudal-agent-x86_64-${VERSION}"
           cp agent/dist/incudal-agent-linux-arm64 "agent/release/incudal-agent-aarch64-${VERSION}"
+          cp agent/dist/incudal-agent-upgrade-supervisor-linux-amd64 "agent/release/incudal-agent-upgrade-supervisor-x86_64-${VERSION}"
+          cp agent/dist/incudal-agent-upgrade-supervisor-linux-arm64 "agent/release/incudal-agent-upgrade-supervisor-aarch64-${VERSION}"
           cp LICENSE agent/release/LICENSE
 
       - name: Sign Agent packages
@@ -227,6 +251,8 @@ jobs:
           VERSION="${{ needs.version.outputs.version }}"
           test -s "agent/release/incudal-agent-x86_64-${VERSION}"
           test -s "agent/release/incudal-agent-aarch64-${VERSION}"
+          test -s "agent/release/incudal-agent-upgrade-supervisor-x86_64-${VERSION}"
+          test -s "agent/release/incudal-agent-upgrade-supervisor-aarch64-${VERSION}"
 
       - name: Upload Agent artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -235,6 +261,8 @@ jobs:
           path: |
             agent/release/incudal-agent-x86_64-${{ needs.version.outputs.version }}
             agent/release/incudal-agent-aarch64-${{ needs.version.outputs.version }}
+            agent/release/incudal-agent-upgrade-supervisor-x86_64-${{ needs.version.outputs.version }}
+            agent/release/incudal-agent-upgrade-supervisor-aarch64-${{ needs.version.outputs.version }}
             agent/release/LICENSE
             agent/release/publisher-manifest.json
           retention-days: 30
@@ -339,6 +367,8 @@ jobs:
           files: |
             agent-release/incudal-agent-x86_64-${{ needs.version.outputs.version }}
             agent-release/incudal-agent-aarch64-${{ needs.version.outputs.version }}
+            agent-release/incudal-agent-upgrade-supervisor-x86_64-${{ needs.version.outputs.version }}
+            agent-release/incudal-agent-upgrade-supervisor-aarch64-${{ needs.version.outputs.version }}
             agent-release/LICENSE
             agent-release/publisher-manifest.json
           generate_release_notes: true

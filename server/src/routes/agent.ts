@@ -135,6 +135,8 @@ const nonceModel = prisma.hostAgentNonce
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
 const agentBinaryNamePattern = /^incudal-agent-linux-(amd64|arm64)(?:\.gz)?$/
+const agentSupervisorBinaryNamePattern = /^incudal-agent-upgrade-supervisor-linux-(amd64|arm64)$/
+const agentSupervisorReleaseBinaryNamePattern = /^incudal-agent-upgrade-supervisor-(x86_64|aarch64)-v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/
 const agentReleaseBinaryNamePattern = /^incudal-agent-(x86_64|aarch64)-v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/
 const defaultAgentReleaseRepository = 'masta-lee/mastaincus'
 const githubApiBaseUrl = 'https://api.github.com'
@@ -445,6 +447,15 @@ function verifyAgentPublisherDigest(hash:string,version:string,architecture:stri
 function verifyAgentPublisher(binary:Buffer,version:string,architecture:string,signature:unknown):boolean {
   return binary.length>20&&binary.readUInt16LE(18)===(architecture==='amd64'?62:183)&&verifyAgentPublisherDigest(createHash('sha256').update(binary).digest('hex'),version,architecture,signature)
 }
+function verifyAgentSupervisorDigest(hash: string, version: string, architecture: string, signature: unknown): boolean {
+  if (!isSha256(hash) || !['amd64', 'arm64'].includes(architecture) || typeof signature !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(signature)) return false
+  return verifySignature(null, Buffer.from('payincus/agent-upgrade-supervisor/v1\n' + version.replace(/^v/, '') + '\nlinux-' + architecture + '\n' + hash), agentPublisherKey, Buffer.from(signature, 'base64'))
+}
+function verifyAgentSupervisorPublisher(binary: Buffer, version: string, architecture: string, signature: unknown): boolean {
+  return binary.length > 20 && binary.subarray(0, 4).toString('hex') === '7f454c46' &&
+    binary.readUInt16LE(18) === (architecture === 'amd64' ? 62 : 183) &&
+    verifyAgentSupervisorDigest(createHash('sha256').update(binary).digest('hex'), version, architecture, signature)
+}
 async function readAgentMetadata(response:Response):Promise<string> {
   if(!response.body)throw Error('AGENT_MANIFEST_EMPTY')
   let size=0;const chunks:Buffer[]=[]
@@ -501,6 +512,23 @@ function normalizeLocalAgentManifest(raw: unknown, releaseDir: string): AgentUpg
     manifest.files![platform]!.architecture=architecture
   }
 
+  let supervisors = 0
+  for (const architecture of ['amd64', 'arm64'] as const) {
+    const platform = `supervisor-linux-${architecture}`
+    if (files[platform] === undefined) continue // Existing immutable releases remain discoverable, not eligible for bare upgrades.
+    const file = isRecord(files[platform]) ? files[platform] : null
+    const name = sanitizeShortString(file?.name, 128)
+    const sha256 = sanitizeShortString(file?.sha256, 128)?.toLowerCase()
+    if (!file || name !== `incudal-agent-upgrade-supervisor-linux-${architecture}` || !isSha256(sha256) || file.gzip === true) return null
+    const path = join(releaseDir, name)
+    if (!existsSync(path)) return null
+    const stat = statSync(path)
+    if (!stat.isFile() || stat.size <= 0 || stat.size > agentBinaryDownloadLimitBytes || hashLocalFile(path) !== sha256 ||
+      !verifyAgentSupervisorPublisher(readFileSync(path), version, architecture, file.signature)) return null
+    manifest.files![platform] = { name, sha256, size: stat.size, gzip: false, architecture, signature: String(file.signature) }
+    supervisors++
+  }
+  if (supervisors !== 0 && supervisors !== 2) return null
   return manifest
 }
 
@@ -591,10 +619,14 @@ function agentApiBinaryNameToReleaseAssetName(name: string, version: string): st
   if (name === 'incudal-agent-linux-arm64') {
     return `incudal-agent-aarch64-${version}`
   }
+  if (name === 'incudal-agent-upgrade-supervisor-linux-amd64') return `incudal-agent-upgrade-supervisor-x86_64-${version}`
+  if (name === 'incudal-agent-upgrade-supervisor-linux-arm64') return `incudal-agent-upgrade-supervisor-aarch64-${version}`
   return null
 }
 
-function releaseAssetNameToAgentPlatform(name: string): 'linux-amd64' | 'linux-arm64' | null {
+function releaseAssetNameToAgentPlatform(name: string): 'linux-amd64' | 'linux-arm64' | 'supervisor-linux-amd64' | 'supervisor-linux-arm64' | null {
+  if (name.startsWith('incudal-agent-upgrade-supervisor-x86_64-')) return 'supervisor-linux-amd64'
+  if (name.startsWith('incudal-agent-upgrade-supervisor-aarch64-')) return 'supervisor-linux-arm64'
   if (name.startsWith('incudal-agent-x86_64-')) {
     return 'linux-amd64'
   }
@@ -780,7 +812,8 @@ async function refreshAgentUpgradeManifest(): Promise<AgentUpgradeManifest | nul
   assertTrustedAgentReleaseDownloadUrl(publisherUrl)
   const publisherResponse=await fetchGitHubWithRetry(publisherUrl,'application/octet-stream','agent publisher manifest')
   const publisher=JSON.parse(await readAgentMetadata(publisherResponse))
-  if(publisher.version!==version||!/^[a-f0-9]{40}$/.test(publisher.sourceCommit))return null
+  if(!isRecord(publisher)||!isRecord(publisher.files)||publisher.version!==version||typeof publisher.sourceCommit!=='string'||!/^[a-f0-9]{40}$/.test(publisher.sourceCommit))return null
+  const publisherFiles = publisher.files
 
   for (const asset of release.assets) {
     if (!isRecord(asset)) {
@@ -788,7 +821,7 @@ async function refreshAgentUpgradeManifest(): Promise<AgentUpgradeManifest | nul
     }
     const name = sanitizeShortString(asset.name, 256)
     const size = typeof asset.size === 'number' && Number.isFinite(asset.size) ? asset.size : undefined
-    if (!name || !agentReleaseBinaryNamePattern.test(name) || !name.endsWith(`-${version}`)) {
+    if (!name || !(agentReleaseBinaryNamePattern.test(name) || agentSupervisorReleaseBinaryNamePattern.test(name)) || !name.endsWith(`-${version}`)) {
       continue
     }
     const platform = releaseAssetNameToAgentPlatform(name)
@@ -805,23 +838,32 @@ async function refreshAgentUpgradeManifest(): Promise<AgentUpgradeManifest | nul
     if (!sha256) {
       continue
     }
-    const signed=publisher.files?.[platform]
-    if(!signed||signed.binarySha256!==sha256||!verifyAgentPublisherDigest(sha256,version,platform.slice(6),signed.signature))continue
+    const signed=publisherFiles[platform]
+    const supervisor = platform.startsWith('supervisor-')
+    const architecture = platform.endsWith('amd64') ? 'amd64' : 'arm64'
+    if(!isRecord(signed)||signed.binarySha256!==sha256||!(supervisor
+      ? verifyAgentSupervisorDigest(sha256,version,architecture,signed.signature)
+      : verifyAgentPublisherDigest(sha256,version,architecture,signed.signature))) {
+      if (supervisor) return null
+      continue
+    }
 
     manifest.files![platform] = {
-      name: platform === 'linux-amd64' ? 'incudal-agent-linux-amd64' : 'incudal-agent-linux-arm64',
+      name: supervisor ? `incudal-agent-upgrade-supervisor-linux-${architecture}` : `incudal-agent-linux-${architecture}`,
       sha256,
       size,
       gzip: false
     }
-    manifest.files![platform]!.signature=signed.signature
-    manifest.files![platform]!.architecture=platform.slice(6)
+    manifest.files![platform]!.signature=String(signed.signature)
+    manifest.files![platform]!.architecture=architecture
     assets.set(name, asset as GitHubReleaseAsset)
   }
 
   if (!manifest.files?.['linux-amd64'] || !manifest.files?.['linux-arm64']) {
     return null
   }
+  const hasSupervisorMetadata = ['supervisor-linux-amd64', 'supervisor-linux-arm64'].some(key => publisherFiles[key] !== undefined || manifest.files?.[key])
+  if (hasSupervisorMetadata && (!manifest.files?.['supervisor-linux-amd64'] || !manifest.files?.['supervisor-linux-arm64'])) return null
 
   agentReleaseManifestCache = {
     expiresAt: Date.now() + agentReleaseCacheTtlMs,
@@ -871,7 +913,7 @@ async function downloadAgentReleaseBinary(input: AgentReleaseBinaryInput): Promi
 
 async function loadAgentReleaseBinary(input: AgentReleaseBinaryInput, cacheKey: string): Promise<Buffer | null> {
   const localReleaseDir = getLocalAgentReleaseDir()
-  if (localReleaseDir && agentBinaryNamePattern.test(input.name)) {
+  if (localReleaseDir && (agentBinaryNamePattern.test(input.name) || agentSupervisorBinaryNamePattern.test(input.name))) {
     const localPath = join(localReleaseDir, input.name)
     if (existsSync(localPath)) {
       const stat = statSync(localPath)
@@ -896,7 +938,7 @@ async function loadAgentReleaseBinary(input: AgentReleaseBinaryInput, cacheKey: 
 
   const asset = await getAgentReleaseAsset(input.name, input.version)
   const assetName = sanitizeShortString(asset?.name, 256)
-  if (!assetName || !agentReleaseBinaryNamePattern.test(assetName)) {
+  if (!assetName || !(agentReleaseBinaryNamePattern.test(assetName) || agentSupervisorReleaseBinaryNamePattern.test(assetName))) {
     return null
   }
 
@@ -954,7 +996,15 @@ function isSha256(value: string | undefined): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value)
 }
 
+function hasVerifiedUpgradeSupervisor(runtime: unknown): boolean {
+  if (!isRecord(runtime) || !isRecord(runtime.agentUpgradeSupervisor)) return false
+  const supervision = runtime.agentUpgradeSupervisor
+  return supervision.protocol === 'payincus/agent-upgrade-supervisor/v1' && supervision.verified === true &&
+    typeof supervision.sha256 === 'string' && /^[a-f0-9]{64}$/.test(supervision.sha256)
+}
+
 async function buildAgentUpgradeInstruction(request: FastifyRequest, body: AgentHeartbeatBody): Promise<AgentUpgradeInstruction> {
+  if (!hasVerifiedUpgradeSupervisor(body.runtime)) return { available: false }
   const manifest = await readAgentUpgradeManifest()
   const manifestVersion = sanitizeShortString(manifest?.version, 128)
   if (!manifest || !manifestVersion) {
@@ -973,6 +1023,10 @@ async function buildAgentUpgradeInstruction(request: FastifyRequest, body: Agent
     return { available: false, version: manifestVersion }
   }
 
+  const supervisor = manifest.files?.[`supervisor-${goos}-${goarch}`]
+  if (!supervisor || !agentSupervisorBinaryNamePattern.test(supervisor.name || '') || !isSha256(supervisor.sha256) || !supervisor.signature) {
+    return { available: false, version: manifestVersion }
+  }
   const file = manifest.files?.[`${goos}-${goarch}`]
   const name = sanitizeShortString(file?.name, 128)
   if (!file || !name || !agentBinaryNamePattern.test(name) || !isSha256(file.sha256)) {
@@ -1257,7 +1311,7 @@ export default async function agentRoutes(fastify: FastifyInstance) {
     reply: FastifyReply
   ) => {
     const { name } = request.params
-    if (!agentBinaryNamePattern.test(name)) {
+    if (!(agentBinaryNamePattern.test(name) || agentSupervisorBinaryNamePattern.test(name))) {
       return reply.code(400).send({ error: 'Invalid Agent binary name', code: 'INVALID_AGENT_BINARY_NAME' })
     }
 
@@ -1278,7 +1332,18 @@ export default async function agentRoutes(fastify: FastifyInstance) {
     let version = requestedVersion
     let expectedSha256 = requestedSha256
     let binaryName = name
-    const platform = name.includes('amd64') ? 'linux-amd64' : 'linux-arm64'
+    const supervisor = agentSupervisorBinaryNamePattern.test(name)
+    const platform = `${supervisor ? 'supervisor-' : ''}linux-${name.includes('amd64') ? 'amd64' : 'arm64'}`
+    if (supervisor) {
+      const manifest = await readAgentUpgradeManifest()
+      const file = manifest?.files?.[platform]
+      const publishedVersion = sanitizeShortString(manifest?.version, 128)
+      if (!publishedVersion || !file || file.name !== name || !isSha256(file.sha256) ||
+        (version && version !== publishedVersion) || (expectedSha256 && expectedSha256 !== file.sha256)) {
+        return reply.code(404).send({ error: 'Verified Agent upgrade supervisor not found', code: 'AGENT_SUPERVISOR_NOT_FOUND' })
+      }
+      version = publishedVersion; expectedSha256 = file.sha256
+    }
     if (!version || !expectedSha256) {
       const manifest = await readAgentUpgradeManifest()
       version = sanitizeShortString(manifest?.version, 128)
@@ -1287,7 +1352,7 @@ export default async function agentRoutes(fastify: FastifyInstance) {
         return reply.code(404).send({ error: 'Agent binary not found', code: 'AGENT_BINARY_NOT_FOUND' })
       }
       const manifestName = sanitizeShortString(file.name, 128)
-      if (manifestName && agentBinaryNamePattern.test(manifestName)) {
+      if (manifestName && (agentBinaryNamePattern.test(manifestName) || agentSupervisorBinaryNamePattern.test(manifestName))) {
         binaryName = manifestName
       }
       expectedSha256 = file.sha256.toLowerCase()
@@ -1401,7 +1466,19 @@ export default async function agentRoutes(fastify: FastifyInstance) {
     if (!agent.enabled || derivedStatus !== 'online') {
       return reply.code(409).send({ error: 'Agent is not online', code: 'AGENT_NOT_ONLINE' })
     }
+    const runtime = isRecord(agent.lastReport) ? agent.lastReport.runtime : null
+    if (!hasVerifiedUpgradeSupervisor(runtime)) {
+      return reply.code(409).send({
+        error: 'This Agent needs a verified independent upgrade supervisor. Use the trusted Agent installation/bootstrap workflow before retrying.',
+        code: 'AGENT_UPGRADE_SUPERVISOR_REQUIRED'
+      })
+    }
 
+    const architecture = isRecord(runtime) ? sanitizeShortString(runtime.goarch, 32) : null
+    const target = await readAgentUpgradeManifest()
+    if (!architecture || !['amd64', 'arm64'].includes(architecture) || !target?.files?.[`supervisor-linux-${architecture}`]) {
+      return reply.code(503).send({ error: 'A complete signed Agent and upgrade-supervisor release is required for this architecture', code: 'AGENT_UPGRADE_TARGET_UNAVAILABLE' })
+    }
     const nextHeartbeatSeconds = getAgentHeartbeatIntervalSeconds(agent)
     await createLog(
       request.user.id,

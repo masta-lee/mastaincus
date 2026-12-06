@@ -441,6 +441,7 @@ onUnmounted(() => { active.value = false; invalidateContext(false) })
     <div v-if="disableMode" class="space-y-4">
       <div class="text-sm text-themed-primary mb-2">{{ $t('profile.twoFactorAuth.disableTitle') }}</div>
       <p class="text-xs text-themed-muted">{{ $t('profile.twoFactorAuth.disableDesc') }}</p>
+      <p class="text-sm text-themed-muted" data-two-factor-credential-revocation>{{ t('apiCredentials.twoFactorRevocationHint') }}</p>
       
       <div>
         <label class="block text-xs text-themed-muted mb-1.5">{{ $t('profile.twoFactorAuth.password') }}</label>
@@ -552,7 +553,7 @@ onUnmounted(() => { active.value = false; invalidateContext(false) })
 .nimbus-section .btn-danger {
   color: #b91c1c !important;
 }
-:is(:global(.dark)) .nimbus-section .btn-danger {
+.dark .nimbus-section .btn-danger {
   color: #fca5a5 !important;
 }
 </style>

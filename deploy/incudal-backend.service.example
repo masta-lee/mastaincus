@@ -1,7 +1,7 @@
 [Unit]
 Description=PayIncus backend API
 Documentation=https://github.com/masta-lee/mastaincus
-After=network.target postgresql.service redis-server.service
+After=network.target postgresql.service
 Wants=network.target
 
 [Service]

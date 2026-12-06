@@ -3,6 +3,9 @@ import { useAuthStore } from '@/stores/auth'
 import type { RouteLocationNormalized, NavigationGuardNext, RouteRecordRaw } from 'vue-router'
 import api from '@/api/admin'
 import { isStaleAssetLoadError, scheduleStaleAssetReload } from '@/utils/staleAssetRecovery'
+import { consumeOAuthBindingReturn, oauthFeedbackKey } from '@/utils/oauth-feedback'
+import { useToast } from '@/stores/toast'
+import i18n from '@/locales'
 
 // OAuth 登录码处理状态
 let oauthProcessing = false
@@ -45,8 +48,8 @@ async function handleOAuthCode(): Promise<boolean> {
     
     oauthProcessed = true
     return true
-  } catch (err) {
-    console.error('OAuth login code exchange failed:', err)
+  } catch {
+    console.warn('OAuth login code exchange failed; retry from the login page')
     // 清除 URL 参数，避免重复尝试
     urlParams.delete('oauth_code')
     const newSearch = urlParams.toString()
@@ -386,8 +389,16 @@ router.beforeEach(async (to: RouteLocationNormalized, _from: RouteLocationNormal
   // 检查是否有 OAuth 登录码需要处理
   const urlParams = new URLSearchParams(window.location.search)
   if (urlParams.has('oauth_code')) {
-    // 先处理 OAuth 登录码，等待完成
-    await handleOAuthCode()
+    const processed = await handleOAuthCode()
+    const query = { ...to.query }
+    delete query.oauth_code
+    if (!processed && !authStore.isAuthenticated) {
+      next({ name: 'login', query: { error: 'login_code_failed' }, replace: true })
+      return
+    }
+    if (!processed) useToast().error(i18n.global.t('oauthFeedback.exchangeFailed'), 10_000)
+    next({ path: to.path, query, hash: to.hash, replace: true })
+    return
   }
 
   // 如果有 token 但用户信息还没加载，先等待加载完成
@@ -427,6 +438,12 @@ router.beforeEach(async (to: RouteLocationNormalized, _from: RouteLocationNormal
 
   // Authenticated admins accessing the admin login page
   if (to.meta.guest && authStore.isAuthenticated && authStore.isAdmin) {
+    const feedbackPath = consumeOAuthBindingReturn(authStore, to.query.error, '/admin/profile')
+    if (feedbackPath) {
+      next({ path: feedbackPath, query: { error: to.query.error }, replace: true })
+      return
+    }
+    if (typeof to.query.error === 'string') useToast().error(i18n.global.t(oauthFeedbackKey(to.query.error)), 10_000)
     // 根据用户角色跳转
     next({ name: 'admin-users' })
     return

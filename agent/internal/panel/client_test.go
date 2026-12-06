@@ -141,8 +141,8 @@ func TestHeartbeatUpgradeResponseAuthentication(t *testing.T) {
 		client := New(config.Config{PanelURL: server.URL, AgentID: "fixture", AgentSecret: secret, RequestTimeout: time.Second})
 		result, err := client.Heartbeat(context.Background(), map[string]any{})
 		server.Close()
-		if err != nil || (result.Upgrade != nil) != (scenario == "valid") {
-			t.Fatalf("%s: unexpected update authority: %v %v", scenario, result.Upgrade, err)
+		if err != nil || (result.Upgrade != nil) != (scenario == "valid") || result.Authenticated != (scenario == "valid") {
+			t.Fatalf("%s: unexpected update/health authority: %v %v", scenario, result.Upgrade, err)
 		}
 	}
 }

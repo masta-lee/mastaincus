@@ -135,12 +135,14 @@ func main() {
 
 	log.Printf("incudal-agent started: panel=%s interval=%s", cfg.PanelURL, cfg.HeartbeatInterval)
 	upgradeRunner := upgrade.DefaultRunner(cfg)
+	upgradeRunner.ConfigPath = *configPath
 	var upgradeInProgress atomic.Bool
 	heartbeatLogState := newHeartbeatLogState()
 	if result, err := sendHeartbeat(ctx, client, cfg.HeartbeatIntervalSeconds); err != nil {
 		heartbeatLogState.logFailure(err)
 	} else {
 		heartbeatLogState.logSuccess(result)
+		recordUpgradeHealth(upgradeRunner, cfg, result)
 		scheduleAgentUpgrade(ctx, upgradeRunner, result, &upgradeInProgress)
 	}
 
@@ -156,6 +158,7 @@ func main() {
 				heartbeatLogState.logFailure(err)
 			} else {
 				heartbeatLogState.logSuccess(result)
+				recordUpgradeHealth(upgradeRunner, cfg, result)
 				scheduleAgentUpgrade(ctx, upgradeRunner, result, &upgradeInProgress)
 			}
 		}
@@ -220,6 +223,7 @@ func sendHeartbeat(ctx context.Context, client *panel.Client, heartbeatIntervalS
 	payload := report.HeartbeatPayload(ctx, version, heartbeatIntervalSeconds)
 	payload["guestProtectionStatus"] = guestProtection.Status()
 	payload["runtime"].(map[string]any)["bbr"] = tcpPerformance.Status()
+	payload["runtime"].(map[string]any)["agentUpgradeSupervisor"] = upgrade.InstalledSupervisorCapability()
 	payload["hostProvisioningStatus"] = provisioningTools.Status()
 	if status := abusePolicy.Sync(ctx, nil); status != nil {
 		payload["abusePolicyStatus"] = *status
@@ -281,6 +285,12 @@ func (state *heartbeatLogState) logFailure(err error) {
 	}
 }
 
+func recordUpgradeHealth(runner *upgrade.Runner, cfg config.Config, result panel.HeartbeatResult) {
+	if err := runner.RecordHealthy(cfg, version, result); err != nil {
+		log.Printf("agent upgrade health receipt pending")
+	}
+}
+
 func scheduleAgentUpgrade(ctx context.Context, runner *upgrade.Runner, result panel.HeartbeatResult, upgradeInProgress *atomic.Bool) {
 	if result.Upgrade == nil || !result.Upgrade.Available || !upgrade.ShouldUpgrade(version, result.Upgrade.Version) {
 		return
@@ -311,6 +321,6 @@ func scheduleAgentUpgrade(ctx context.Context, runner *upgrade.Runner, result pa
 			log.Printf("agent upgrade failed: version=%s error=%v", instruction.Version, err)
 			return
 		}
-		log.Printf("agent upgrade applied: version=%s", instruction.Version)
+		log.Printf("agent upgrade supervision accepted: version=%s (activation pending)", instruction.Version)
 	}()
 }

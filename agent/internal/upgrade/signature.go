@@ -18,10 +18,7 @@ const publisherPublicKey = "y6C9aLon6OtgHPp5KPVDpxoNha95YptW03o4Dp2djQA="
 func sha256HexBytes(bytes []byte) string { return fmt.Sprintf("%x", sha256.Sum256(bytes)) }
 
 func (runner *Runner) verifyPackageSignature(binary []byte, instruction panel.UpgradeInstruction) error {
-	key := runner.TrustedPublicKey
-	if len(key) == 0 {
-		key, _ = base64.StdEncoding.DecodeString(publisherPublicKey)
-	}
+	key := runner.publisherKey()
 	signature, err := base64.StdEncoding.Strict().DecodeString(instruction.Signature)
 	if err != nil || len(key) != ed25519.PublicKeySize || len(signature) != ed25519.SignatureSize {
 		return fmt.Errorf("agent package publisher signature invalid")

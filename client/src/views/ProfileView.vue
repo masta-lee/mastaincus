@@ -14,7 +14,7 @@
  * 
  * 注意：账户余额已移至独立的 WalletView 页面
  */
-import { ref } from 'vue'
+import { defineAsyncComponent, ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useReveal } from '@/composables/useReveal'
 import AccountSection from '@/components/profile/AccountSection.vue'
@@ -30,6 +30,9 @@ import LoginHistorySection from '@/components/profile/LoginHistorySection.vue'
 defineOptions({ name: 'ProfileView' })
 
 const authStore = useAuthStore()
+// The shared admin profile has its own API client and only the security disclosures.
+const ApiCredentialsSection = import.meta.env.VITE_APP_ENTRY === 'admin' ? null
+  : defineAsyncComponent(() => import('@/components/profile/ApiCredentialsSection.vue'))
 
 const revealRoot = ref<HTMLElement | null>(null)
 useReveal(revealRoot)
@@ -50,6 +53,9 @@ useReveal(revealRoot)
 
       <!-- 双因素认证 -->
       <TwoFactorSection />
+
+      <!-- 程序访问凭据与应用授权（不是 OAuth 登录绑定） -->
+      <ApiCredentialsSection v-if="ApiCredentialsSection" />
 
       <!-- OAuth 账号绑定 -->
       <OAuthSection />

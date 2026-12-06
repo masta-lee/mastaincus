@@ -14,6 +14,7 @@ import { forgotPasswordPath, registerPath } from '@/utils/app-paths'
 import { getDemoLoginAccount } from '@/utils/demo-login'
 import { useReveal } from '@/composables/useReveal'
 import { translateError } from '@/utils/errorHandler'
+import { oauthFeedbackKey } from '@/utils/oauth-feedback'
 
 const router = useRouter()
 const route = useRoute()
@@ -72,7 +73,7 @@ onMounted(async (): Promise<void> => {
   }
 
   if (route.query.adminOnly === '1') {
-    error.value = '管理员账号请使用独立管理后台登录'
+    error.value = t('auth.adminOnlyError')
   }
   
   // 检查 OAuth 回调错误
@@ -110,7 +111,7 @@ function checkOAuthErrors(): void {
       'token_error': t('auth.oauthTokenError'),
       'oauth_error': t('auth.oauthError')
     }
-    error.value = errorMessages[urlError] || t('auth.loginFailed') + ': ' + urlError
+    error.value = Object.hasOwn(errorMessages, urlError) ? errorMessages[urlError] : t(oauthFeedbackKey(urlError))
     
     // 清除 URL 参数
     router.replace({ query: {} })
@@ -143,7 +144,7 @@ async function handleLogin(): Promise<void> {
     
     if (authStore.isAdmin) {
       await authStore.logout()
-      error.value = '管理员账号请使用独立管理后台登录'
+      error.value = t('auth.adminOnlyError')
       return
     }
 

@@ -1,7 +1,7 @@
 import type { PoolCheckoutResult } from './host-pool'
 export interface CheckoutPayment {
   id: string; providerId: number; providerName: string; method: string; payableCents: number; feeCents: number
-  payUrl: string | null; status: string
+  payUrl: string | null; status: string; verificationMode?: 'automatic' | 'callback_only'
 }
 export interface CheckoutOrder {
   id: string; source: 'direct' | 'cart'; status: string; totalCents: number; expiresAt: string; paidAt: string | null

@@ -46,7 +46,7 @@ const primaryActionLabel = computed(() =>
 <template>
   <Teleport to="body">
     <Transition name="modal">
-      <div v-if="visible && ownership" class="modal-overlay">
+      <div data-game-colors v-if="visible && ownership" class="modal-overlay">
         <div class="modal-backdrop" @click="emit('close')" />
 
         <div class="modal-content max-w-lg overflow-hidden">

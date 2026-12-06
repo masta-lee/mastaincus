@@ -1,0 +1,3 @@
+export const zhCN = { unavailable: '此渠道未启用可信主动查单。如果已付款但未到账，请保留原订单和交易凭据，联系管理员在支付平台核对并重发签名回调；不要重复付款。刷新只会读取已确认状态，不代表支付平台已确认未付款。' }
+export const zhTW = { unavailable: '此管道未啟用可信主動查單。如果已付款但未入帳，請保留原訂單和交易憑證，聯絡管理員在支付平台確認並重送簽章回呼；不要重複付款。重新整理只會讀取已確認狀態，不代表支付平台已確認未付款。' }
+export const en = { unavailable: 'Active payment queries are not enabled for this gateway. If you paid but the order is unconfirmed, keep the original order and transaction receipt and ask an administrator to verify it at the gateway and resend its signed callback. Do not pay again. Refreshing reads confirmed state; it is not proof that the gateway considers the order unpaid.' }

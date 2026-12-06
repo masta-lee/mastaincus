@@ -42,7 +42,7 @@ const server = createServer({ cert, key: await readFile(keyPath), ca: cert, requ
   void (async () => {
     assert.ok((req.socket as any).authorized)
     requests.push(`${req.method} ${req.url}`)
-    const json = (status: number, metadata: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(status < 400 ? { type: 'sync', metadata } : { type: 'error', error: metadata })) }
+    const json = (status: number, metadata: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(status < 400 ? { type: 'sync', metadata } : { type: 'error', error: metadata, error_code: status })) }
     if (req.url === '/1.0') { json(200, {}); return }
     if (req.url?.startsWith('/1.0/networks')) {
       if (req.method === 'DELETE') forwards.splice(0)

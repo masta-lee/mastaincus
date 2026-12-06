@@ -1,9 +1,10 @@
 import type { ProxySiteView, ProxySiteOperationRequest, ProxySiteMutationResult, ProxySiteDnsResult } from '@/types/proxy-sites'
 import type { PoolCheckoutResult } from '@/types/host-pool'
+import type { PublicApiTokenPolicy, ApiCredentialRevocationResult } from '@/types/api'
 import axios, { type AxiosInstance } from 'axios'
 import { bindAuthSession } from './auth-session'
 import { buildApiUrl } from '@/utils/api-url'
-import type { LoginRequest, LoginResponse, RegisterRequest, RegisterResponse, UpdateUserResponse, GenerateInviteRequest, InviteListResponse, User, BadgeOverview, BadgeMultiDrawResponse, BadgeOwnership, BadgeCatalogItem, BadgeSeriesItem, UpdateUserRequest, InstanceWithDetails, InstanceStats, CreateInstanceRequest, CreateInstanceResponse, UpdateInstanceQuotaRequest, ChangeHostOptionsResponse, PortMapping, CreatePortMappingRequest, IpAddress, Ipv6Subnet, HostAgentStatusResponse, HostAgentInstallCommandResponse, HostAgentUpgradeRequestResponse, Snapshot, Backup, CreateSnapshotRequest, CreateBackupRequest, SnapshotPolicy, BackupPolicy, UpdateSnapshotPolicyRequest, UpdateBackupPolicyRequest, Host, HostWithDetails, AvailableHost, CreateHostRequest, UpdateHostRequest, Package, CreatePackageRequest, UpdatePackageRequest, SshKey, CreateSshKeyRequest, NotificationChannel, CreateNotificationChannelRequest, UpdateNotificationChannelRequest, UserOAuthBinding, HelpArticle, HostImagePolicy, SystemImage, Log, PaginatedResponse, Ticket, TicketMessage, TicketStatus, TicketObjectLink, TicketObjectLinkType, TicketSupportContext, TicketInternalNote, CreateTicketRequest, PaginatedTickets, PaginatedTicketMessages, TerminalSavedCommand, CreateTerminalSavedCommandRequest, UpdateTerminalSavedCommandRequest, TelegramBindingStatus, TelegramBindTokenResponse, UserInvite, UserInviteSummary, PublicApiScope, PublicApiScopeMetadata, PublicApiToken, CreatePublicApiTokenRequest, CreatePublicApiTokenResponse, OAuthProviderConsentResponse, OAuthProviderAuthorizeRequest, OAuthProviderAuthorizeResponse, OAuthProviderAuthorization, GiftCardListResponse, GiftCardRecord } from '@/types/api.js'
+import type { LoginRequest, LoginResponse, RegisterRequest, RegisterResponse, UpdateUserResponse, GenerateInviteRequest, InviteListResponse, User, UserQuota, BadgeOverview, BadgeMultiDrawResponse, BadgeOwnership, BadgeCatalogItem, BadgeSeriesItem, UpdateUserRequest, InstanceWithDetails, InstanceStats, CreateInstanceRequest, CreateInstanceResponse, UpdateInstanceQuotaRequest, ChangeHostOptionsResponse, PortMapping, CreatePortMappingRequest, IpAddress, Ipv6Subnet, HostAgentStatusResponse, HostAgentInstallCommandResponse, HostAgentUpgradeRequestResponse, Snapshot, Backup, CreateSnapshotRequest, CreateBackupRequest, SnapshotPolicy, BackupPolicy, UpdateSnapshotPolicyRequest, UpdateBackupPolicyRequest, Host, HostWithDetails, AvailableHost, CreateHostRequest, UpdateHostRequest, Package, CreatePackageRequest, UpdatePackageRequest, SshKey, CreateSshKeyRequest, NotificationChannel, CreateNotificationChannelRequest, UpdateNotificationChannelRequest, HelpArticle, HostImagePolicy, SystemImage, Log, PaginatedResponse, Ticket, TicketMessage, TicketStatus, TicketObjectLink, TicketObjectLinkType, TicketSupportContext, TicketInternalNote, CreateTicketRequest, PaginatedTickets, PaginatedTicketMessages, TerminalSavedCommand, CreateTerminalSavedCommandRequest, UpdateTerminalSavedCommandRequest, TelegramBindingStatus, TelegramBindTokenResponse, UserInvite, UserInviteSummary, PublicApiScope, PublicApiScopeMetadata, PublicApiToken, CreatePublicApiTokenRequest, CreatePublicApiTokenResponse, OAuthProviderConsentResponse, OAuthProviderAuthorizeRequest, OAuthProviderAuthorizeResponse, OAuthProviderAuthorization, GiftCardListResponse, GiftCardRecord } from '@/types/api.js'
 
 export type VipRuleType = 'user' | 'hosting'
 export type VipConditionMode = 'any' | 'all'
@@ -332,7 +333,7 @@ const api = {
 
   // 用户管理
   users: {
-    get: (id: number): Promise<User> => http.get(`/users/${id}`),
+    get: (id: number): Promise<{ user: User & { quota?: UserQuota } }> => http.get(`/users/${id}`),
     update: (id: number, data: UpdateUserRequest): Promise<UpdateUserResponse> =>
       http.patch(`/users/${id}`, data),
     sendChangeEmailCode: (id: number, email: string): Promise<{ message: string; expiresAt: string }> =>
@@ -1599,9 +1600,8 @@ getPublicCatalog: (): Promise<{ maxInstances?: number; regions: Array<{
 
   // OAuth 自助绑定
   oauth: {
-    getProviders: (): Promise<Array<{ provider: 'github' | 'google'; enabled: boolean }>> =>
-      http.get('/oauth/providers'),
-    getBindings: (): Promise<UserOAuthBinding[]> => http.get('/oauth/bindings'),
+    getProviders: (): Promise<{ providers: string[] }> => http.get('/oauth/providers'),
+    getBindings: (): Promise<{ bindings: Array<{ provider: string; username?: string | null; email?: string | null; avatar?: string | null; boundAt: string }> }> => http.get('/oauth/bindings'),
     unbind: (provider: 'github' | 'google'): Promise<void> =>
       http.delete(`/oauth/bindings/${provider}`),
     createBindTicket: (): Promise<{ ticket: string; expiresIn: number }> =>
@@ -1617,7 +1617,7 @@ getPublicCatalog: (): Promise<{ maxInstances?: number; regions: Array<{
       http.get('/help', { params }),
     pinned: (limit?: number): Promise<{ articles: Array<Pick<HelpArticle, 'id' | 'title' | 'slug' | 'category'>> }> =>
       http.get('/help/pinned', { params: limit ? { limit } : {} }),
-    categories: (): Promise<string[]> => http.get('/help/categories'),
+    categories: (): Promise<{ categories: Array<{ category: string; count: number }> }> => http.get('/help/categories'),
     categoryConfig: (): Promise<{ categories: Array<{ id: string; name: string; color: string }> }> =>
       http.get('/help/category-config'),
     getBySlug: (slug: string): Promise<HelpArticle> => http.get(`/help/article/${slug}`)
@@ -2862,6 +2862,8 @@ getPublicCatalog: (): Promise<{ maxInstances?: number; regions: Array<{
     // 验证订单支付状态（主动查询易支付）
     verifyRechargeOrder: (orderNo: string): Promise<{
       success: boolean
+      code?: string
+      verificationMode?: 'automatic' | 'callback_only'
       verified: boolean
       status: string
       message: string
@@ -3431,14 +3433,16 @@ getPublicCatalog: (): Promise<{ maxInstances?: number; regions: Array<{
     }> => http.post('/vip-benefits/claim-all')
   },
 
-  // 域名邮箱
+  // Personal API credentials (not OAuth sign-in bindings).
   apiTokens: {
-    list: (): Promise<{ scopes: readonly PublicApiScope[]; tokens: PublicApiToken[] }> =>
+    list: (): Promise<{ scopes: readonly PublicApiScope[]; policy: PublicApiTokenPolicy; tokens: PublicApiToken[] }> =>
       http.get('/api-tokens'),
     create: (data: CreatePublicApiTokenRequest): Promise<CreatePublicApiTokenResponse> =>
       http.post('/api-tokens', data),
-    revoke: (id: number): Promise<{ message: string }> =>
-      http.delete(`/api-tokens/${id}`)
+    revoke: (id: number): Promise<{ message: string; apiToken: PublicApiToken }> =>
+      http.delete(`/api-tokens/${id}`),
+    revokeAllCredentials: (): Promise<ApiCredentialRevocationResult> =>
+      http.post('/api-tokens/revoke-all')
   },
 
   oauthProvider: {

@@ -13,6 +13,7 @@ import { buildRechargeProviderConfigSnapshot, parseRechargeProviderConfigSnapsho
 import { checkoutOpen, CheckoutError, getCheckout, lockCheckout, settleCheckoutPayment } from './checkout-orders.js'
 import { parsePositivePaymentMoney } from '../lib/payment-money.js'
 import { recoveryHeld } from './platform-backup-core.js'
+import { callbackOnlyPaymentQuery, callbackQueryNote, callbackQueryNoteView } from '../lib/payment-query-policy.js'
 
 const supported = new Set(['yipay','upaypro','heleket','antom'])
 function frozenConfig(payment: CheckoutPayment) {
@@ -44,7 +45,8 @@ export async function createCheckoutPayment(userId: number, orderId: string, pro
     if (!Number.isSafeInteger(feeCents) || feeCents < 0) throw new CheckoutError('支付手续费配置无效', 400)
     const payment = await tx.checkoutPayment.create({ data: { id: `P${randomUUID().replaceAll('-','')}`, orderId, providerId,
       providerType: provider.type, providerName: provider.name, method, payableCents: order.totalCents + feeCents, feeCents,
-      configSnapshot: buildRechargeProviderConfigSnapshot(provider.type, config), details: {} } })
+      configSnapshot: buildRechargeProviderConfigSnapshot(provider.type, config), details: (callbackQueryNote(provider.type, config)
+        ? { verification: callbackQueryNote(provider.type, config) } : {}) as Prisma.InputJsonValue } })
     return { payment, created: true }
   })
   const payment = created.payment
@@ -58,7 +60,9 @@ export async function createCheckoutPayment(userId: number, orderId: string, pro
         payment.payableCents / 100, payment.method || undefined, { notifyUrl: `${callback}/api/checkout/callback/${providerId}`,
           returnUrl, successUrl: returnUrl }, '购买云服务器')
       if (!reply.payUrl || !/^https?:\/\//i.test(reply.payUrl)) throw new Error('Missing payment URL')
-      const details = reply.upayOrder ? buildUpayProPaymentDetails(reply.upayOrder, buildUpayProConfig(frozen).config) : {}
+      const verification = callbackQueryNote(payment.providerType, frozen)
+      const details = { ...(reply.upayOrder ? buildUpayProPaymentDetails(reply.upayOrder, buildUpayProConfig(frozen).config) : {}),
+        ...(verification ? { verification } : {}) }
       await prisma.$transaction(async tx => {
         const order = await lockCheckout(tx, orderId, userId)
         const expiry = reply.upayOrder?.expiresAt ?? (payment.providerType === 'heleket' ? Date.now() + buildHeleketConfig(frozen).heleketConfig.lifetimeSeconds * 1000 : order.expiresAt.getTime())
@@ -150,7 +154,21 @@ export async function verifyCheckoutPayments(userId: number, orderId: string, se
   if (!order) throw new CheckoutError('订单不存在', 404)
   for (const payment of order.payments.filter(row => row.status !== 'paid')) {
     const config = frozenConfig(payment)
-    if (payment.providerType === 'yipay' && config.version === 'v1') {
+    if (callbackOnlyPaymentQuery(payment.providerType, config)) {
+      if (callbackQueryNoteView(payment.details) !== 'callback_only') await prisma.$transaction(async tx => {
+        await lockCheckout(tx, payment.orderId, userId, session)
+        if (recoveryHeld()) throw new CheckoutError('系统正在恢复，请稍后重试', 503)
+        const current = await tx.checkoutPayment.findUnique({ where: { id: payment.id } })
+        if (!current || current.status === 'paid' || callbackQueryNoteView(current.details) === 'callback_only') return
+        if (current.configSnapshot !== payment.configSnapshot || current.providerType !== payment.providerType) throw new CheckoutError('支付配置已变化，请刷新核对', 409)
+        const details = current.details && typeof current.details === 'object' && !Array.isArray(current.details) ? current.details as Prisma.JsonObject : {}
+        await tx.checkoutPayment.update({ where: { id: current.id }, data: { details: {
+          ...details, verification: callbackQueryNote(current.providerType, frozenConfig(current))
+        } as Prisma.InputJsonValue } })
+      })
+      continue // Never settle from an unsigned status page or manufacture a query protocol.
+    }
+    if (payment.providerType === 'yipay') {
       const result = await createEpayClient(buildEpayConfig(config).epayConfig).queryOrder(payment.id)
       if (result.success && result.paid && result.out_trade_no === payment.id && result.type === payment.method && result.trade_no) {
         const amount = parsePositivePaymentMoney(result.money)
@@ -180,9 +198,17 @@ export async function verifyCheckoutPayments(userId: number, orderId: string, se
  * retain the receipt identity; never create a replacement invoice here. */
 export async function reconcileCheckoutPayments() {
   if (recoveryHeld()) return
-  const payments = await prisma.checkoutPayment.findMany({ where: { status: { in: ['pending','creating','uncertain'] },
-    providerType: { in: ['yipay','heleket','antom'] }, updatedAt: { lt: new Date(Date.now() - 60000) },
-    createdAt: { gt: new Date(Date.now() - 7 * 86400000) } }, take: 5, orderBy: { updatedAt: 'asc' }, include: { order: true } })
+  // COALESCE retains legacy details without this path. NOT a JSON-path comparison
+  // alone would evaluate SQL NULL and accidentally drop queryable old invoices.
+  const ids = await prisma.$queryRaw<Array<{ id: string }>>`SELECT id FROM checkout_payments
+    WHERE status IN ('pending', 'creating', 'uncertain')
+      AND provider_type IN ('yipay', 'upaypro', 'heleket', 'antom')
+      AND COALESCE(details #>> '{verification,mode}', '') <> 'callback_only'
+      AND updated_at < ${new Date(Date.now() - 60000)}
+      AND created_at > ${new Date(Date.now() - 7 * 86400000)}
+    ORDER BY updated_at ASC, id ASC LIMIT 5`
+  const payments = ids.length ? await prisma.checkoutPayment.findMany({ where: { id: { in: ids.map(row => row.id) } },
+    orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }], include: { order: true } }) : []
   for (const payment of payments) {
     if (recoveryHeld()) return
     await prisma.checkoutPayment.update({ where: { id: payment.id }, data: { updatedAt: new Date() } })

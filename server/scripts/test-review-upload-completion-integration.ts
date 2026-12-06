@@ -60,7 +60,7 @@ const server = createServer({ key: await readFile(keyPath), cert: certificate, c
       const status = deleteMode === 'forbidden' ? 403 : deleteMode === 'failure' || deleteMode === 'misleading' ? 500 : deleteMode === 'alreadyAbsent' ? 404 : 200
       const respond = () => {
         response.writeHead(status, { 'content-type': 'application/json' })
-        response.end(JSON.stringify(status === 200 || deleteMode === 'misleading' ? { type: 'sync', metadata: {} } : { type: 'error', error: 'fixture-delete-failed' }))
+        response.end(JSON.stringify(status === 200 || deleteMode === 'misleading' ? { type: 'sync', metadata: {} } : { type: 'error', error: 'fixture-delete-failed', error_code: status }))
       }
       if (deletionGate) void deletionGate.then(respond)
       else respond()
@@ -68,7 +68,7 @@ const server = createServer({ key: await readFile(keyPath), cert: certificate, c
       backupChecks++
       const status = deleteMode === 'present' ? 200 : 404
       response.writeHead(status, { 'content-type': 'application/json' })
-      response.end(JSON.stringify(status === 200 ? { type: 'sync', metadata: { name: 'saved' } } : { type: 'error', error: 'not found' }))
+      response.end(JSON.stringify(status === 200 ? { type: 'sync', metadata: { name: 'saved' } } : { type: 'error', error: 'not found', error_code: status }))
     }
   } else {
     response.statusCode = 404

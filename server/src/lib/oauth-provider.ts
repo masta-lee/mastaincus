@@ -2,6 +2,8 @@ import { createHash, randomBytes, timingSafeEqual } from 'crypto'
 import { Prisma, type OAuthAccessToken, type OAuthClientApp, type OAuthGrant, type User } from '@prisma/client'
 import { prisma } from '../db/prisma.js'
 import { PUBLIC_API_SCOPES, type PublicApiScope } from './public-api-auth.js'
+import { ApiCredentialError, assertApiCredentialsAvailable, lockApiCredentialActor } from '../db/api-credentials.js'
+import type { WriteActor } from '../db/user-write-authorization.js'
 
 export const OAUTH_CLIENT_ID_PREFIX = 'pocli_'
 export const OAUTH_CLIENT_SECRET_PREFIX = 'posec_'
@@ -378,47 +380,44 @@ export async function createOAuthAuthorizationCode(input: {
   redirectUri: string
   scopes: PublicApiScope[]
   userId: number
+  actor: WriteActor
+  confirmed?: boolean
   state?: string | null
 }) {
+  if (input.actor.id !== input.userId) throw new ApiCredentialError('AUTHENTICATION_STATE_CHANGED')
   const prepared = await prepareOAuthAuthorizationRequest(input)
   const app = prepared.app
-
   const code = generateOAuthAuthorizationCode()
-  const expiresAt = new Date(Date.now() + OAUTH_AUTHORIZATION_CODE_TTL_SECONDS * 1000)
   await prisma.$transaction(async tx => {
+    await lockApiCredentialActor(tx, input.actor)
+    await tx.$queryRaw`SELECT id FROM oauth_client_apps WHERE id=${app.id} FOR SHARE`
+    const currentApp = await tx.oAuthClientApp.findUnique({ where: { id: app.id } })
+    if (!currentApp?.enabled || currentApp.clientId !== input.clientId) throw new Error('OAuth app is disabled or missing')
+    if (!normalizeOAuthRedirectUris(currentApp.redirectUris)?.includes(input.redirectUri)) throw new Error('redirect_uri is not registered for this OAuth app')
+    const appScopes = serializeScopes(currentApp.scopes)
+    if (input.scopes.some(scope => !appScopes.includes(scope))) throw new Error('Requested scope exceeds OAuth app grant')
+    await tx.$queryRaw`SELECT id FROM oauth_grants WHERE app_id=${app.id} AND user_id=${input.userId} FOR UPDATE`
+    const currentGrant = await tx.oAuthGrant.findUnique({ where: { appId_userId: { appId: app.id, userId: input.userId } } })
+    if ((!currentGrant || currentGrant.revokedAt || input.scopes.some(scope => !serializeScopes(currentGrant.scopes).includes(scope))) && input.confirmed !== true) {
+      throw new ApiCredentialError('OAUTH_CONSENT_REQUIRED', 428)
+    }
     await tx.oAuthGrant.upsert({
       where: { appId_userId: { appId: app.id, userId: input.userId } },
-      update: {
-        scopes: input.scopes,
-        revokedAt: null,
-        lastAuthorizedAt: new Date()
-      },
-      create: {
-        appId: app.id,
-        userId: input.userId,
-        scopes: input.scopes
-      }
+      update: { scopes: input.scopes, revokedAt: null, lastAuthorizedAt: new Date() },
+      create: { appId: app.id, userId: input.userId, scopes: input.scopes }
     })
-    await tx.oAuthAuthorizationCode.create({
-      data: {
-        appId: app.id,
-        userId: input.userId,
-        codeHash: hashOAuthSecret(code),
-        redirectUri: input.redirectUri,
-        scopes: input.scopes,
-        expiresAt
-      }
-    })
+    await tx.oAuthAuthorizationCode.create({ data: {
+      appId: app.id, userId: input.userId, codeHash: hashOAuthSecret(code),
+      redirectUri: input.redirectUri, scopes: input.scopes,
+      expiresAt: new Date(Date.now() + OAUTH_AUTHORIZATION_CODE_TTL_SECONDS * 1000)
+    } })
+    assertApiCredentialsAvailable()
   })
 
   const redirect = new URL(input.redirectUri)
   redirect.searchParams.set('code', code)
   if (input.state) redirect.searchParams.set('state', input.state)
-
-  return {
-    redirectTo: redirect.toString(),
-    expiresIn: OAUTH_AUTHORIZATION_CODE_TTL_SECONDS
-  }
+  return { redirectTo: redirect.toString(), expiresIn: OAUTH_AUTHORIZATION_CODE_TTL_SECONDS }
 }
 
 export async function exchangeOAuthAuthorizationCode(input: {
@@ -439,32 +438,34 @@ export async function exchangeOAuthAuthorizationCode(input: {
   const refreshTokenHash = hashOAuthSecret(refreshTokenRaw)
   const accessTokenExpiresAt = new Date(Date.now() + OAUTH_ACCESS_TOKEN_TTL_SECONDS * 1000)
   const refreshTokenExpiresAt = new Date(Date.now() + OAUTH_REFRESH_TOKEN_TTL_SECONDS * 1000)
+  const identity = await prisma.oAuthAuthorizationCode.findUnique({ where: { codeHash }, select: { userId: true, appId: true } })
+  if (!identity || identity.appId !== app.id) throw new Error('Invalid authorization code')
 
   const result = await prisma.$transaction(async tx => {
-    await tx.$queryRaw`SELECT id FROM oauth_client_apps WHERE id=${app.id} FOR UPDATE`
+    assertApiCredentialsAvailable()
+    // Identify first, then lock account -> app -> grant -> code. Recovery uses the
+    // same order and retires unused codes, including after a later valid consent.
+    await tx.$queryRaw`SELECT id FROM users WHERE id=${identity.userId} FOR SHARE`
+    const account = await tx.user.findUnique({ where: { id: identity.userId }, select: { status: true, deletionIntent: true } })
+    if (account?.status !== 'active' || account.deletionIntent !== null) throw new Error('Account is not active')
+    await tx.$queryRaw`SELECT id FROM oauth_client_apps WHERE id=${app.id} FOR SHARE`
     const currentApp = await tx.oAuthClientApp.findUnique({ where: { id: app.id } })
     if (!currentApp?.enabled || currentApp.clientSecretHash !== app.clientSecretHash) throw new Error('OAuth client authorization changed')
+    await tx.$queryRaw`SELECT id FROM oauth_grants WHERE app_id=${app.id} AND user_id=${identity.userId} FOR UPDATE`
+    const grant = await tx.oAuthGrant.findUnique({ where: { appId_userId: { appId: app.id, userId: identity.userId } } })
+    if (!grant || grant.revokedAt) throw new Error('OAuth authorization has been revoked')
     await tx.$queryRaw`SELECT id FROM oauth_authorization_codes WHERE code_hash=${codeHash} FOR UPDATE`
     const authorizationCode = await tx.oAuthAuthorizationCode.findUnique({ where: { codeHash } })
-    if (!authorizationCode || authorizationCode.appId !== app.id) throw new Error('Invalid authorization code')
+    if (!authorizationCode || authorizationCode.appId !== app.id || authorizationCode.userId !== identity.userId) throw new Error('Invalid authorization code')
     if (authorizationCode.usedAt) throw new Error('Authorization code has already been used')
     if (authorizationCode.expiresAt.getTime() <= Date.now()) throw new Error('Authorization code has expired')
     if (authorizationCode.redirectUri !== input.redirectUri) throw new Error('redirect_uri does not match authorization request')
-
-    await tx.$queryRaw`SELECT id FROM users WHERE id=${authorizationCode.userId} FOR SHARE`
-    const account = await tx.user.findUnique({ where: { id: authorizationCode.userId }, select: { status: true, deletionIntent: true } })
-    if (account?.status !== 'active' || account.deletionIntent !== null) throw new Error('Account is not active')
-    await tx.$queryRaw`SELECT id FROM oauth_grants WHERE app_id=${app.id} AND user_id=${authorizationCode.userId} FOR UPDATE`
-
-    await tx.oAuthAuthorizationCode.update({
-      where: { id: authorizationCode.id },
-      data: { usedAt: new Date() }
-    })
-
-    const grant = await tx.oAuthGrant.findUnique({
-      where: { appId_userId: { appId: app.id, userId: authorizationCode.userId } }
-    })
-    if (!grant || grant.revokedAt) throw new Error('OAuth authorization has been revoked')
+    const scopes = serializeScopes(authorizationCode.scopes)
+    if (!scopes.length || scopes.some(scope => !serializeScopes(grant.scopes).includes(scope) || !serializeScopes(currentApp.scopes).includes(scope))) {
+      throw new Error('Requested scope exceeds OAuth app grant')
+    }
+    assertApiCredentialsAvailable()
+    await tx.oAuthAuthorizationCode.update({ where: { id: authorizationCode.id }, data: { usedAt: new Date() } })
 
     const accessToken = await tx.oAuthAccessToken.create({
       data: {
@@ -489,6 +490,7 @@ export async function exchangeOAuthAuthorizationCode(input: {
       }
     })
 
+    assertApiCredentialsAvailable()
     return { authorizationCode, accessToken, refreshToken }
   })
 
@@ -521,29 +523,37 @@ export async function exchangeOAuthRefreshToken(input: {
   const accessTokenExpiresAt = new Date(Date.now() + OAUTH_ACCESS_TOKEN_TTL_SECONDS * 1000)
   const refreshTokenExpiresAt = new Date(Date.now() + OAUTH_REFRESH_TOKEN_TTL_SECONDS * 1000)
 
+  const identity = await prisma.oAuthRefreshToken.findUnique({ where: { tokenHash: refreshTokenHash }, select: { userId: true, appId: true, grantId: true } })
+  if (!identity || identity.appId !== app.id) throw new Error('Invalid refresh token')
+  const grantId = identity.grantId
+  if (!grantId) throw new Error('OAuth authorization changed')
+
   const result = await prisma.$transaction(async tx => {
-    await tx.$queryRaw`SELECT id FROM oauth_client_apps WHERE id=${app.id} FOR UPDATE`
+    assertApiCredentialsAvailable()
+    await tx.$queryRaw`SELECT id FROM users WHERE id=${identity.userId} FOR SHARE`
+    const currentUser = await tx.user.findUnique({ where: { id: identity.userId }, select: { status: true, deletionIntent: true } })
+    if (currentUser?.status !== 'active' || currentUser.deletionIntent !== null) throw new Error('Account is not active')
+    await tx.$queryRaw`SELECT id FROM oauth_client_apps WHERE id=${app.id} FOR SHARE`
     const currentApp = await tx.oAuthClientApp.findUnique({ where: { id: app.id } })
     if (!currentApp?.enabled || currentApp.clientSecretHash !== app.clientSecretHash) throw new Error('OAuth client authorization changed')
+    await tx.$queryRaw`SELECT id FROM oauth_grants WHERE id=${grantId} FOR UPDATE`
+    const currentGrant = await tx.oAuthGrant.findUnique({ where: { id: grantId } })
+    if (!currentGrant || currentGrant.userId !== identity.userId || currentGrant.appId !== app.id || currentGrant.revokedAt) throw new Error('OAuth authorization changed')
     await tx.$queryRaw`SELECT id FROM oauth_refresh_tokens WHERE token_hash=${refreshTokenHash} FOR UPDATE`
     const refreshToken = await tx.oAuthRefreshToken.findUnique({
       where: { tokenHash: refreshTokenHash },
-      include: {
-        user: { select: { status: true } },
-        grant: true
-      }
+      include: { user: { select: { status: true } }, grant: true }
     })
-    if (!refreshToken || refreshToken.appId !== app.id) throw new Error('Invalid refresh token')
-    await tx.$queryRaw`SELECT id FROM users WHERE id=${refreshToken.userId} FOR SHARE`
-    if (refreshToken.grantId) await tx.$queryRaw`SELECT id FROM oauth_grants WHERE id=${refreshToken.grantId} FOR UPDATE`
-    const currentUser = await tx.user.findUnique({ where: { id: refreshToken.userId }, select: { status: true, deletionIntent: true } })
-    const currentGrant = refreshToken.grantId ? await tx.oAuthGrant.findUnique({ where: { id: refreshToken.grantId } }) : null
-    if (currentUser?.status !== 'active' || currentUser.deletionIntent !== null || !currentGrant || currentGrant.revokedAt) throw new Error('OAuth authorization changed')
+    if (!refreshToken || refreshToken.appId !== app.id || refreshToken.userId !== identity.userId || refreshToken.grantId !== currentGrant.id) throw new Error('Invalid refresh token')
     if (refreshToken.revokedAt) throw new Error('Refresh token has been revoked')
     if (refreshToken.expiresAt.getTime() <= Date.now()) throw new Error('Refresh token has expired')
     if (refreshToken.user.status !== 'active') throw new Error('Account is not active')
     if (!refreshToken.grant || refreshToken.grant.revokedAt) throw new Error('OAuth authorization has been revoked')
-
+    const currentScopes = serializeScopes(refreshToken.scopes)
+    if (!currentScopes.length || currentScopes.some(scope => !serializeScopes(currentGrant.scopes).includes(scope) || !serializeScopes(currentApp.scopes).includes(scope))) {
+      throw new Error('Requested scope exceeds OAuth app grant')
+    }
+    assertApiCredentialsAvailable()
     await tx.oAuthRefreshToken.update({
       where: { id: refreshToken.id },
       data: {
@@ -575,6 +585,7 @@ export async function exchangeOAuthRefreshToken(input: {
         expiresAt: refreshTokenExpiresAt
       }
     })
+    assertApiCredentialsAvailable()
     return { accessToken, refreshToken: nextRefreshToken }
   })
 
@@ -614,68 +625,73 @@ export async function revokeOAuthToken(rawToken: string): Promise<{ userId: numb
   return { userId: revoked.userId }
 }
 
-export async function listOAuthAuthorizations(userId: number) {
-  return await prisma.oAuthGrant.findMany({
-    where: { userId },
-    orderBy: { lastAuthorizedAt: 'desc' },
-    include: {
-      app: { select: { id: true, name: true, clientId: true, enabled: true } }
-    }
+export async function listOAuthAuthorizations(userId: number, actor: WriteActor) {
+  if (actor.id !== userId) throw new ApiCredentialError('AUTHENTICATION_STATE_CHANGED')
+  return prisma.$transaction(async tx => {
+    await lockApiCredentialActor(tx, actor)
+    return tx.oAuthGrant.findMany({
+      where: { userId }, orderBy: [{ lastAuthorizedAt: 'desc' }, { id: 'desc' }],
+      include: { app: { select: { id: true, name: true, clientId: true, enabled: true } } }
+    })
   })
 }
 
-export async function revokeOAuthAuthorization(userId: number, grantId: number) {
-  return await prisma.$transaction(async tx => {
-    const grant = await tx.oAuthGrant.findFirst({
-      where: { id: grantId, userId },
-      include: { app: { select: { id: true, name: true, clientId: true, enabled: true } } }
-    })
+async function lockOAuthGrant(tx: Prisma.TransactionClient, userId: number, appId: number, grantId: number) {
+  assertApiCredentialsAvailable()
+  await tx.$queryRaw`SELECT id FROM users WHERE id=${userId} FOR UPDATE`
+  await tx.$queryRaw`SELECT id FROM oauth_client_apps WHERE id=${appId} FOR SHARE`
+  await tx.$queryRaw`SELECT id FROM oauth_grants WHERE id=${grantId} FOR UPDATE`
+  assertApiCredentialsAvailable()
+}
+
+async function revokeOAuthGrantTokens(tx: Prisma.TransactionClient, grant: OAuthGrant, revokedAt: Date) {
+  await tx.oAuthAccessToken.updateMany({ where: { grantId: grant.id, userId: grant.userId, appId: grant.appId, revokedAt: null }, data: { revokedAt } })
+  await tx.oAuthRefreshToken.updateMany({ where: { grantId: grant.id, userId: grant.userId, appId: grant.appId, revokedAt: null }, data: { revokedAt } })
+  await tx.oAuthAuthorizationCode.updateMany({ where: { userId: grant.userId, appId: grant.appId, usedAt: null }, data: { usedAt: revokedAt } })
+  assertApiCredentialsAvailable()
+}
+
+export async function revokeOAuthAuthorization(userId: number, grantId: number, actor: WriteActor) {
+  if (actor.id !== userId) throw new ApiCredentialError('AUTHENTICATION_STATE_CHANGED')
+  return prisma.$transaction(async tx => {
+    await lockApiCredentialActor(tx, actor)
+    const identity = await tx.oAuthGrant.findFirst({ where: { id: grantId, userId }, select: { appId: true } })
+    if (!identity) return null
+    await lockOAuthGrant(tx, userId, identity.appId, grantId)
+    const grant = await tx.oAuthGrant.findFirst({ where: { id: grantId, userId, appId: identity.appId },
+      include: { app: { select: { id: true, name: true, clientId: true, enabled: true } } } })
     if (!grant) return null
-    const revokedAt = new Date()
-    const revokedGrant = await tx.oAuthGrant.update({
-      where: { id: grant.id },
-      data: { revokedAt },
+    const revokedAt = grant.revokedAt || new Date()
+    const revokedGrant = grant.revokedAt ? grant : await tx.oAuthGrant.update({
+      where: { id: grant.id, userId }, data: { revokedAt },
       include: { app: { select: { id: true, name: true, clientId: true, enabled: true } } }
     })
-    await tx.oAuthAccessToken.updateMany({
-      where: { grantId: grant.id, revokedAt: null },
-      data: { revokedAt }
-    })
-    await tx.oAuthRefreshToken.updateMany({
-      where: { grantId: grant.id, revokedAt: null },
-      data: { revokedAt }
-    })
+    await revokeOAuthGrantTokens(tx, grant, revokedAt)
     return revokedGrant
   })
 }
 
 export async function revokeOAuthAuthorizationById(grantId: number) {
-  return await prisma.$transaction(async tx => {
-    const grant = await tx.oAuthGrant.findUnique({
-      where: { id: grantId },
+  return prisma.$transaction(async tx => {
+    const identity = await tx.oAuthGrant.findUnique({ where: { id: grantId }, select: { appId: true, userId: true } })
+    if (!identity) return null
+    await lockOAuthGrant(tx, identity.userId, identity.appId, grantId)
+    const grant = await tx.oAuthGrant.findFirst({ where: { id: grantId, userId: identity.userId, appId: identity.appId },
       include: {
         app: { select: { id: true, name: true, clientId: true, enabled: true } },
         user: { select: { id: true, username: true, email: true, role: true, status: true } }
       }
     })
     if (!grant) return null
-    const revokedAt = new Date()
-    const revokedGrant = await tx.oAuthGrant.update({
-      where: { id: grant.id },
-      data: { revokedAt },
+    const revokedAt = grant.revokedAt || new Date()
+    const revokedGrant = grant.revokedAt ? grant : await tx.oAuthGrant.update({
+      where: { id: grant.id }, data: { revokedAt },
       include: {
         app: { select: { id: true, name: true, clientId: true, enabled: true } },
         user: { select: { id: true, username: true, email: true, role: true, status: true } }
       }
     })
-    await tx.oAuthAccessToken.updateMany({
-      where: { grantId: grant.id, revokedAt: null },
-      data: { revokedAt }
-    })
-    await tx.oAuthRefreshToken.updateMany({
-      where: { grantId: grant.id, revokedAt: null },
-      data: { revokedAt }
-    })
+    await revokeOAuthGrantTokens(tx, grant, revokedAt)
     return revokedGrant
   })
 }

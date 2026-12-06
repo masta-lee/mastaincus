@@ -29,7 +29,7 @@ let pauseDeleted: (() => Promise<void>) | undefined
 const incus = createServer({ ...tls, ca: certificate, requestCert: true, rejectUnauthorized: true }, async (req, res) => {
   const reply = (status: number, metadata: unknown) => {
     res.statusCode = status; res.setHeader('content-type', 'application/json')
-    res.end(JSON.stringify(status === 200 ? { type: 'sync', metadata } : { type: 'error', error: String(metadata) }))
+    res.end(JSON.stringify(status === 200 ? { type: 'sync', metadata } : { type: 'error', error: String(metadata), error_code: status }))
   }
   try {
     assert.ok((req.socket as any).authorized)

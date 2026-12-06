@@ -10,8 +10,19 @@ import { zhCN as expiryEnforcement } from './expiry-enforcement'
 import { zhCN as gatewayEndpoint } from './gateway-endpoint'
 import { zhCN as hostAbuse } from './host-abuse-policy'
 import { zhCN as automaticRecovery } from './automatic-recovery'
+import { zhCN as oauthFeedback } from './oauth-feedback'
+import { zhCN as apiCredentials } from './api-credentials'
+import { zhCN as apiCredentialFeedback } from './api-credential-feedback'
+import { zhCN as updateUi } from './update-ui'
+import { zhCN as paymentQuery } from './payment-query'
+import { zhCN as reconciliationUi } from './reconciliation-ui'
 export default {
     adminUserEmail,
+    oauthFeedback,
+    apiCredentials: { ...apiCredentials, ...apiCredentialFeedback },
+    updateUi,
+    paymentQuery,
+    reconciliationUi,
     instanceExpiry,
     instanceRenewalPrice,
     securityHardening,
@@ -1282,6 +1293,8 @@ pool: {
         oauthError: 'OAuth 登录失败，请重试',
         loginFailed: '登录失败',
         adminOnlyError: '管理员账号请使用独立管理后台登录',
+        adminPortalTitle: '后台管理系统',
+        adminAccountOnly: '仅限管理员账号登录',
         createAccount: '注册',
         creatingAccount: '创建中...',
         backToLogin: '返回登录',
@@ -5689,6 +5702,16 @@ pool: {
         NOT_FOUND: '资源不存在',
         UNAUTHORIZED: '未授权',
         SESSION_REFRESH_UNAVAILABLE: '登录续期暂时不可用，请稍后重试；当前登录状态仍保留。',
+        HOST_TLS_IDENTITY_REQUIRED: '宿主 TLS 身份尚未可信登记，请通过受信接入流程登记后再验证。',
+        API_TOKEN_STEP_UP_REQUIRED: '签发写入或操作令牌需要当前密码，已启用两步验证时还需当前验证码。',
+        API_TOKEN_STEP_UP_FAILED: '当前密码验证失败，网页登录状态未撤销。',
+        OTA_SIGNED_ARTIFACT_REQUIRED: '必须取得完整可信签名发行包，不会回退到未签名源码构建。',
+        SYSTEM_UPDATE_LOG_UNAVAILABLE: '无法读取此任务日志，请重试或检查日志文件权限。',
+        AGENT_UPGRADE_SUPERVISOR_REQUIRED: '请先通过受信引导流程安装独立 Agent 升级监督器，再重试升级。',
+        AGENT_UPGRADE_TARGET_UNAVAILABLE: '此架构需要完整签名的 Agent 与监督器发行文件。',
+        IPV6_MANAGEMENT_IDENTITY_CHANGED: 'IPv6 建连期间宿主管理身份已变化，未应用改动；请核对原登记身份。',
+        IPV6_SYNC_STOPPING: 'IPv6 同步正在停止，已保留原交付状态等待后续核验。',
+        PAYMENT_ACTIVE_QUERY_UNAVAILABLE: '此渠道未启用可信主动查单。若付款未确认，请在支付平台核对原凭据并重发签名回调，不要重复付款。',
         FORBIDDEN: '无权访问',
         ADMIN_REQUIRED: '需要管理员权限',
         // 用户错误

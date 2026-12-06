@@ -6,7 +6,8 @@ import { createServer } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { IncusClient } from '../src/lib/incus/incus-client.js'
+import { IncusApiError, IncusTransportError, IncusClient } from '../src/lib/incus/incus-client.js'
+import { probeRestoreInstance, requireRestoreTargetAbsent } from '../src/lib/incus/restore-identity.js'
 import { restoreFromStream, instanceExists, stopInstanceForRestore } from '../src/lib/incus/incus-restore.js'
 
 const root = await mkdtemp(join(tmpdir(), 'restore-transport-'))
@@ -23,7 +24,12 @@ let mode = 'sync', uploads = 0, polls = 0, bytes = 0
 let stopReads = 0, stops = 0
 const server = createServer({ key: original.key, cert: original.cert, ca: original.cert, requestCert: true, rejectUnauthorized: true }, (request, response) => {
   assert.ok((request.socket as any).authorized)
-  const json = (status: number, data: unknown) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(data)) }
+  const json = (status: number, data: unknown) => {
+    // Native Incus errors carry the numeric HTTP-matching error_code. Unknown
+    // JSON/HTML responses must not be manufactured into native absence proof.
+    const envelope = data && typeof data === 'object' && 'type' in data && data.type === 'error' ? { ...data, error_code: status } : data
+    response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(envelope))
+  }
   if (request.url === '/1.0') { json(200, { type: 'sync', metadata: { api_version: '1.0' } }); return }
   if (request.method === 'GET' && request.url === '/1.0/instances/restored') {
     json(200, { type: 'sync', metadata: { type: 'container', config: mode === 'unsafe-import' ? { 'security.privileged': 'true' } : {}, devices: {}, profiles: [] } }); return
@@ -51,7 +57,23 @@ const server = createServer({ key: original.key, cert: original.cert, ca: origin
       : mode === 'cancelled' ? { status: 'Cancelled' } : { status: 'Success', metadata: {} } })
     return
   }
-  if (request.method === 'GET' && request.url === '/1.0/instances/vm%3Fpart') {
+  if (request.method === 'GET' && ['/1.0/instances/vm%3Fpart', '/1.0/instances/restore-proof-probe'].includes(request.url ?? '')) {
+    const unverified: Record<string, unknown> = {
+      'missing-error-code': { type: 'error', error: 'fixture missing code' },
+      'wrong-error-code': { type: 'error', error: 'fixture inconsistent code', error_code: 403 },
+      'string-error-code': { type: 'error', error: 'fixture string code', error_code: '404' },
+      'arbitrary-json': { message: 'fixture arbitrary JSON' },
+      'null-json': null,
+      'non-string-error': { type: 'error', error: { detail: 'fixture malformed error' }, error_code: 404 },
+      'inconsistent-http-success': { type: 'error', error: 'fixture inconsistent status', error_code: 404 }
+    }
+    if (mode === 'proxy-html') {
+      response.writeHead(404, { 'content-type': 'text/html' }); response.end('<html>fixture proxy not found</html>'); return
+    }
+    if (mode in unverified) {
+      response.writeHead(mode === 'inconsistent-http-success' ? 200 : 404, { 'content-type': 'application/json' })
+      response.end(JSON.stringify(unverified[mode])); return
+    }
     if (mode === 'exists') json(200, { type: 'sync', metadata: { name: 'vm?part' } })
     else json(mode === 'missing' ? 404 : 403, { type: 'error', error: 'fixture existence check' })
     return
@@ -142,6 +164,29 @@ try {
   assert.equal(await instanceExists(client, 'vm?part'), false)
   mode = 'forbidden'
   await assert.rejects(instanceExists(client, 'vm?part'), /existence check/)
+  mode = 'missing'
+  assert.equal(await probeRestoreInstance(client, 'restore-proof-probe'), null)
+  await requireRestoreTargetAbsent(client, 'restore-proof-probe')
+  const proofPath = '/1.0/instances/restore-proof-probe'
+  for (const response of ['proxy-html', 'missing-error-code', 'wrong-error-code', 'string-error-code', 'arbitrary-json', 'null-json', 'non-string-error', 'inconsistent-http-success']) {
+    mode = response
+    const rejected = (error: unknown) => {
+      assert.ok(error instanceof IncusTransportError, response + ': unknown response is transport, not native API proof')
+      assert.equal(error instanceof IncusApiError, false)
+      assert.equal(error.nativeResponse, false)
+      assert.equal(error.path, proofPath)
+      assert.equal(error.statusCode, response === 'inconsistent-http-success' ? 200 : 404)
+      return true
+    }
+    await assert.rejects(probeRestoreInstance(client, 'restore-proof-probe'), rejected)
+    await assert.rejects(requireRestoreTargetAbsent(client, 'restore-proof-probe'), rejected)
+    await assert.rejects(instanceExists(client, 'vm?part'), error => {
+      assert.ok(error instanceof IncusTransportError)
+      assert.equal(error instanceof IncusApiError, false, 'all pre-existing typed-404 consumers reject unknown transport responses')
+      return true
+    })
+  }
+  console.log('PASS actual mTLS absence provenance: native type:error + numeric HTTP-matching error_code accepted; HTML, arbitrary/null JSON, missing/string/mismatched code, malformed error and inconsistent HTTP status cannot become native 404 absence')
   console.log('PASS actual mTLS restore: stopped confirmation, stop/state failures and total deadline; sync/async bytes, immediate disk-full/cancel/error, invalid operation path/type, bounded response, upload/poll total deadline, external/pre-abort, source cleanup, changed server pin rejected with zero HTTP, original client reusable, exact 404 existence versus 403')
 } finally {
   await client.agent?.destroy()

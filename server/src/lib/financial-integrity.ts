@@ -4,6 +4,8 @@ import { mkdir, readFile, rename, open, lstat, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { Pool } from 'pg'
+import { INTEGRITY_BATCH_SIZE, integrityBatches, integrityIdentifier, integrityPrimaryKeys, integritySelect, integritySqlKeys,
+  integritySqlProjection, prismaIntegrityBatches, sqlIntegrityBatches, sqlIntegrityRowsByIdentity, type IntegritySqlClient } from './integrity-batches.js'
 
 type Db = Prisma.TransactionClient
 type Kind = 'wallet' | 'ledger' | 'recharge' | 'billing' | 'checkout' | 'payment' | 'receipt' | 'refund' | 'renewal' |
@@ -114,21 +116,104 @@ async function ledgerHead(db: Db, userId: number) {
 }
 const orderedKinds: Kind[] = [...[...kinds.values()].filter(kind => kind !== 'wallet'), 'wallet']
 function parseIdentity(kind: Kind, id: string) {
-  if (kind === 'renewal') { const [userId, requestKey] = JSON.parse(id); return { userId, requestKey } }
-  if (kind === 'deletedReceipt') { const [providerId, tradeHash] = JSON.parse(id); return { providerId, tradeHash } }
-  const numeric = metadata.get(models[kind])!.fields.find(field => field.name === 'id')!.type === 'Int'
-  return { id: numeric ? Number(id) : id }
+  const model = metadata.get(models[kind])!
+  let identity: Record<string, any>
+  try {
+    if (kind === 'renewal' || kind === 'deletedReceipt') {
+      const tuple = JSON.parse(id)
+      if (!Array.isArray(tuple) || tuple.length !== 2) throw new FinancialIntegrityError()
+      identity = Object.fromEntries(integrityPrimaryKeys(model).map((key, index) => [key, tuple[index]]))
+    } else identity = { id: model.fields.find(field => field.name === 'id')!.type === 'Int' ? Number(id) : id }
+  } catch { throw new FinancialIntegrityError() }
+  for (const key of integrityPrimaryKeys(model)) {
+    const type = model.fields.find(field => field.name === key)!.type, value = identity[key]
+    if (type === 'Int' && (!Number.isInteger(value) || value < -2147483648 || value > 2147483647) || type === 'String' && typeof value !== 'string') throw new FinancialIntegrityError()
+  }
+  // An alias such as "01" or a noncanonical JSON tuple is an extra seal, not
+  // another spelling of an authenticated original record.
+  if (recordId(kind, identity) !== id) throw new FinancialIntegrityError()
+  return identity
 }
-async function assertNoOrphanSeals(db: Db) {
-  for (const receipt of await db.financialIntegritySeal.findMany()) {
+async function verifySealIdentityBatch(receipts: any[], lookup: (kind: Kind, identities: any[]) => Promise<any[]>, secret = process.env.ENCRYPTION_KEY) {
+  const groups = new Map<Kind, any[]>(), seen = new Set<string>()
+  for (const receipt of receipts) {
+    const key = JSON.stringify([receipt.kind, receipt.recordId])
+    if (seen.has(key)) throw new FinancialIntegrityError()
+    seen.add(key)
     if (receipt.kind === 'baseline' && receipt.recordId === 'v1') {
-      if (!matches(receipt.signature, signature('baseline', 'v1', { version: 1 }))) throw new FinancialIntegrityError()
+      if (!matches(receipt.signature, signature('baseline', 'v1', { version: 1 }, secret))) throw new FinancialIntegrityError()
       continue
     }
     if (!orderedKinds.includes(receipt.kind as Kind)) throw new FinancialIntegrityError()
-    const kind = receipt.kind as Kind, identity = parseIdentity(kind, receipt.recordId)
-    if (!await (db as any)[models[kind]].findUnique({ where: where(kind, identity) })) throw new FinancialIntegrityError()
+    const kind = receipt.kind as Kind, identities = groups.get(kind) || []
+    identities.push(parseIdentity(kind, receipt.recordId)); groups.set(kind, identities)
   }
+  for (const [kind, identities] of groups) {
+    const found = new Set((await lookup(kind, identities)).map(row => recordId(kind, row)))
+    if (identities.some(identity => !found.has(recordId(kind, identity)))) throw new FinancialIntegrityError()
+  }
+}
+async function assertNoOrphanSeals(db: Db) {
+  for await (const receipts of prismaIntegrityBatches(db.financialIntegritySeal, ['kind', 'recordId'], ['kind', 'recordId', 'signature'])) {
+    await verifySealIdentityBatch(receipts, (kind, identities) => (db as any)[models[kind]].findMany({
+      where: { OR: identities }, select: integritySelect(integrityPrimaryKeys(metadata.get(models[kind])!))
+    }))
+  }
+}
+async function assertNoOrphanSqlSeals(client: IntegritySqlClient, secret: string) {
+  for await (const receipts of sqlIntegrityBatches(client, 'kind,record_id AS "recordId",signature', 'financial_integrity_seals',
+    [{ name: 'kind', column: 'kind' }, { name: 'recordId', column: 'record_id' }])) {
+    await verifySealIdentityBatch(receipts, (kind, identities) => {
+      const model = metadata.get(models[kind])!
+      return sqlIntegrityRowsByIdentity(client, integrityIdentifier(model.dbName!), integritySqlKeys(model), identities)
+    }, secret)
+  }
+}
+
+// Keep the v1 PG jsonb encoding and per-user id ordering byte-for-byte. Feeding
+// the original comma-separated text to SHA256 incrementally avoids string_agg
+// (and whole-ledger arrays) even when one user has a very long history.
+async function digestLedgerHeads(userIds: number[], batches: AsyncIterable<any[]>) {
+  const heads = new Map(userIds.map(id => [id, { count: 0n, hash: createHash('sha256') }]))
+  for await (const logs of batches) for (const log of logs) {
+    const head = heads.get(log.userId)
+    if (!head || !log.signature) throw new FinancialIntegrityError()
+    if (head.count) head.hash.update(',')
+    head.hash.update(`${log.id}:${log.signature}:${log.hash}`); head.count++
+  }
+  return new Map([...heads].map(([id, head]) => [id, { count: head.count.toString(), hash: head.hash.digest('hex') }]))
+}
+function batchLedgerHeads(db: Db, userIds: number[]) {
+  return digestLedgerHeads(userIds, integrityBatches(after => db.$queryRaw<any[]>(Prisma.sql`
+    SELECT l.user_id AS "userId",l.id,s.signature,
+      encode(sha256(convert_to(${Prisma.raw(ledgerSqlFacts)}::text,'UTF8')),'hex') AS hash
+    FROM balance_logs l LEFT JOIN financial_integrity_seals s ON s.kind='ledger' AND s.record_id=l.id::text
+    WHERE l.user_id IN (${Prisma.join(userIds)}) ${after ? Prisma.sql`AND (l.user_id,l.id)>(${after.userId},${after.id})` : Prisma.empty}
+    ORDER BY l.user_id,l.id LIMIT ${INTEGRITY_BATCH_SIZE}`), ['userId', 'id']))
+}
+function sqlLedgerHeads(client: IntegritySqlClient, userIds: number[]) {
+  return digestLedgerHeads(userIds, sqlIntegrityBatches(client,
+    `l.user_id AS "userId",l.id,s.signature,encode(sha256(convert_to(${ledgerSqlFacts}::text,'UTF8')),'hex') AS hash`,
+    "balance_logs l LEFT JOIN financial_integrity_seals s ON s.kind='ledger' AND s.record_id=l.id::text",
+    [{ name: 'userId', column: 'l.user_id' }, { name: 'id', column: 'l.id' }], { sql: 'l.user_id=ANY($1::int[])', values: [userIds] }))
+}
+async function checkFinancialBatch(db: Db, kind: Kind, rows: any[], bootstrap: boolean) {
+  const receipts = await db.financialIntegritySeal.findMany({ where: { kind, recordId: { in: rows.map(row => recordId(kind, row)) } }, select: { recordId: true, signature: true } })
+  const index = new Map(receipts.map(receipt => [receipt.recordId, receipt.signature]))
+  if (index.size !== receipts.length) throw new FinancialIntegrityError()
+  const heads = kind === 'wallet' ? await batchLedgerHeads(db, rows.map(row => row.id)) : undefined
+  const missing: Array<{ kind: Kind; recordId: string; signature: string }> = []
+  for (const row of rows) {
+    if (bootstrap && kind === 'wallet' && (row.balance.lessThan(0) || row.balance.greaterThan('99999999.99'))) throw new FinancialIntegrityError()
+    const id = recordId(kind, row), value = kind === 'wallet' ? { ...facts(kind, row), ledger: heads!.get(row.id) } : facts(kind, row)
+    const signed = signature(kind, id, value)
+    if (index.has(id)) { if (!matches(index.get(id), signed)) throw new FinancialIntegrityError() }
+    else if (bootstrap) missing.push({ kind, recordId: id, signature: signed })
+    else throw new FinancialIntegrityError()
+  }
+  // Only the existing one-time migration may seal absent evidence. A failed
+  // signature is never updated or promoted, including on later pages.
+  if (missing.length) await db.financialIntegritySeal.createMany({ data: missing })
 }
 
 // Bootstrap is explicitly persisted outside PostgreSQL. Deleting seal rows
@@ -144,9 +229,8 @@ export async function initializeFinancialIntegrity(raw: PrismaClient) {
       await raw.$transaction(async tx => {
         const baseline = await tx.financialIntegritySeal.findUnique({ where: { kind_recordId: { kind: 'baseline', recordId: 'v1' } } })
         if (!baseline || !matches(baseline.signature, signature('baseline', 'v1', { version: 1 }))) throw new FinancialIntegrityError()
-        for (const kind of orderedKinds) {
-          const rows = await (tx as any)[models[kind]].findMany()
-          for (const row of rows) await verify(tx, kind, row)
+        for (const kind of orderedKinds) for await (const rows of prismaIntegrityBatches((tx as any)[models[kind]], integrityPrimaryKeys(metadata.get(models[kind])!), sealedFields[kind])) {
+          await checkFinancialBatch(tx, kind, rows, false)
         }
         await assertNoOrphanSeals(tx)
       }, { maxWait:30000, timeout: 120000, isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
@@ -158,14 +242,8 @@ export async function initializeFinancialIntegrity(raw: PrismaClient) {
   // historic payments. No balance, expiry or original ledger row is altered.
   await raw.$transaction(async tx => {
     await tx.$queryRaw`SELECT true FROM pg_advisory_xact_lock(4130, 1)`
-    for (const kind of orderedKinds) {
-      const rows = await (tx as any)[models[kind]].findMany()
-      for (const row of rows) {
-        if (kind === 'wallet' && (row.balance.lessThan(0) || row.balance.greaterThan('99999999.99'))) throw new FinancialIntegrityError()
-        const existing = await tx.financialIntegritySeal.findUnique({ where: { kind_recordId: { kind, recordId: recordId(kind, row) } } })
-        if (existing) await verify(tx, kind, row)
-        else await seal(tx, kind, row)
-      }
+    for (const kind of orderedKinds) for await (const rows of prismaIntegrityBatches((tx as any)[models[kind]], integrityPrimaryKeys(metadata.get(models[kind])!), sealedFields[kind])) {
+      await checkFinancialBatch(tx, kind, rows, true)
     }
     await assertNoOrphanSeals(tx)
     const signed = signature('baseline', 'v1', { version: 1 })
@@ -200,37 +278,32 @@ export async function verifyFinancialDatabaseSeals(database: string, secret: str
       const {verifyAuthenticationDatabaseSeals}=await import('./authentication-integrity.js')
       await verifyAuthenticationDatabaseSeals(client,secret,authenticationRequired);return
     }
-    const seals = (await client.query('SELECT kind,record_id,signature FROM financial_integrity_seals')).rows
-    if (allowLegacy && !seals.length) {
+    const [baseline] = (await client.query("SELECT signature FROM financial_integrity_seals WHERE kind='baseline' AND record_id='v1'")).rows
+    if (allowLegacy && !baseline && !(await client.query('SELECT 1 FROM financial_integrity_seals LIMIT 1')).rows.length) {
       const { verifyAuthenticationDatabaseSeals }=await import('./authentication-integrity.js')
       await verifyAuthenticationDatabaseSeals(client,secret,authenticationRequired)
       return
     }
-    const index = new Map(seals.map(row => [`${row.kind}:${row.record_id}`, row.signature]))
-    if (!matches(index.get('baseline:v1'), signature('baseline', 'v1', { version: 1 }, secret))) throw new FinancialIntegrityError()
-    index.delete('baseline:v1')
+    if (!matches(baseline?.signature, signature('baseline', 'v1', { version: 1 }, secret))) throw new FinancialIntegrityError()
     // SQL names/columns are from the installed Prisma model, never the archive.
     for (const kind of orderedKinds) {
-      const model = metadata.get(models[kind])!
-      const columns = model.fields.filter(field => sealedFields[kind].includes(field.name))
-      const rows = (await client.query(`SELECT ${columns.map(field => '"' + (field.dbName || field.name) + '"' + (field.type === 'DateTime' ? " AT TIME ZONE 'UTC'" : '') + ' AS "' + field.name + '"').join(',')} FROM "${model.dbName}"`)).rows
-      for (const row of rows) {
-        for (const field of columns) if (row[field.name] !== null) {
-          if (field.type === 'Decimal') row[field.name] = new Prisma.Decimal(row[field.name])
-          if (field.type === 'BigInt') row[field.name] = BigInt(row[field.name])
+      const model = metadata.get(models[kind])!, columns = model.fields.filter(field => sealedFields[kind].includes(field.name))
+      for await (const rows of sqlIntegrityBatches(client, integritySqlProjection(model, sealedFields[kind]), integrityIdentifier(model.dbName!), integritySqlKeys(model))) {
+        const receipts = (await client.query('SELECT record_id AS "recordId",signature FROM financial_integrity_seals WHERE kind=$1 AND record_id=ANY($2::text[])', [kind, rows.map(row => recordId(kind, row))])).rows
+        const index = new Map(receipts.map(receipt => [receipt.recordId, receipt.signature]))
+        if (index.size !== receipts.length) throw new FinancialIntegrityError()
+        const heads = kind === 'wallet' ? await sqlLedgerHeads(client, rows.map(row => row.id)) : undefined
+        for (const row of rows) {
+          for (const field of columns) if (row[field.name] !== null) {
+            if (field.type === 'Decimal') row[field.name] = new Prisma.Decimal(row[field.name])
+            if (field.type === 'BigInt') row[field.name] = BigInt(row[field.name])
+          }
+          const id = recordId(kind, row), value = kind === 'wallet' ? { ...facts(kind, row), ledger: heads!.get(row.id) } : facts(kind, row)
+          if (!matches(index.get(id), signature(kind, id, value, secret))) throw new FinancialIntegrityError()
         }
-        const id = recordId(kind, row)
-        let value = facts(kind, row)
-        if (kind === 'wallet') {
-          const logs = (await client.query(`SELECT l.id,s.signature,encode(sha256(convert_to(${ledgerSqlFacts}::text,'UTF8')),'hex') hash FROM balance_logs l LEFT JOIN financial_integrity_seals s ON s.kind='ledger' AND s.record_id=l.id::text WHERE l.user_id=$1 ORDER BY l.id`, [row.id])).rows
-          if (logs.some(log => !log.signature)) throw new FinancialIntegrityError()
-          value = { ...value, ledger: { count: String(logs.length), hash: createHash('sha256').update(logs.map(log => `${log.id}:${log.signature}:${log.hash}`).join(',')).digest('hex') } }
-        }
-        if (!matches(index.get(`${kind}:${id}`), signature(kind, id, value, secret))) throw new FinancialIntegrityError()
-        index.delete(`${kind}:${id}`)
       }
     }
-    if (index.size) throw new FinancialIntegrityError()
+    await assertNoOrphanSqlSeals(client, secret)
     const { verifyAuthenticationDatabaseSeals } = await import('./authentication-integrity.js')
     await verifyAuthenticationDatabaseSeals(client, secret, authenticationRequired)
   } finally { await client.query('ROLLBACK'); client.release(); await pool.end() }

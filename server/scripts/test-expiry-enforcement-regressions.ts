@@ -22,7 +22,7 @@ execFileSync(process.env.REVIEW_OPENSSL||'openssl',['req','-x509','-newkey','rsa
 const cert=await readFile(join(root,'tls.crt'),'utf8'),guests=new Map<string,any>();let requests:string[]=[],execTarget:string|null=null,failDiscovery=false,loseStop=false,loseDelete=false,noStop=false,busyStopTarget:string|null=null
 const server=createServer({key:await readFile(join(root,'tls.key')),cert,ca:cert,requestCert:true,rejectUnauthorized:true},(req,res)=>{void(async()=>{
  const u=new URL(req.url!,'https://fixture');requests.push(req.method+' '+u.pathname)
- const json=(code:number,metadata:unknown)=>{res.writeHead(code,{'content-type':'application/json'});res.end(JSON.stringify(code<400?{type:'sync',metadata}:{type:'error',error:'fixture absence'}))}
+ const json=(code:number,metadata:unknown)=>{res.writeHead(code,{'content-type':'application/json'});res.end(JSON.stringify(code<400?{type:'sync',metadata}:{type:'error',error:'fixture absence',error_code:code}))}
  if(u.pathname==='/1.0'){json(200,{auth:'trusted',api_version:'1.0'});return}
  if(u.pathname==='/1.0/operations'){json(200,busyStopTarget?{running:[{id:'stale-update',status:'Running',may_cancel:true,resources:{instances:['/1.0/instances/'+busyStopTarget]}}]}:execTarget?{running:[{id:'fixture-exec',class:'websocket',description:'Executing command',status:'Running',resources:{instances:['/1.0/instances/'+execTarget]}}]}:{});return}
  if(u.pathname==='/1.0/operations/stale-update'&&req.method==='DELETE'){busyStopTarget=null;json(200,{});return}

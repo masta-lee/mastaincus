@@ -10,6 +10,7 @@ import { Prisma } from '@prisma/client'
 import type { User, UserQuota } from '../types/database.js'
 import { verifyCodeInTransaction } from './email-verification.js'
 import { accountOperationVerificationBinding } from './operation-verification-binding.js'
+import { revokeUserApiCredentialsInTransaction } from './api-credentials.js'
 import { authorizeUserWrite, lockAdministrativeUserMutation, revokeUserSessionsInTransaction, type WriteActor, type WriteSession } from './user-write-authorization.js'
 import {
   USER_BALANCE_LOCK_NAMESPACE,
@@ -1015,6 +1016,7 @@ export async function updateUserProfileIfCurrent(
     }, data })
     if (updated.count !== 1) throw new Error('AUTHENTICATION_STATE_CHANGED')
     if (data.passwordHash !== undefined) {
+      await revokeUserApiCredentialsInTransaction(tx, expected.id)
       await tx.refreshToken.deleteMany({ where: { userId: expected.id } })
       const invalidatedAt = Math.floor(Date.now() / 1000)
       await tx.tokenInvalidation.upsert({
@@ -1042,6 +1044,7 @@ export async function resetPasswordWithEmailVerification(
       twoFactorSecret: expected.twoFactorSecret, twoFactorRecoveryCodes: expected.twoFactorRecoveryCodes
     }, data: { passwordHash, twoFactorEnabled: false, twoFactorSecret: null, twoFactorRecoveryCodes: null } })
     if (updated.count !== 1) throw new Error('AUTHENTICATION_STATE_CHANGED')
+    await revokeUserApiCredentialsInTransaction(tx, expected.id)
     await tx.refreshToken.deleteMany({ where: { userId: expected.id } })
     const invalidatedAt = Math.floor(Date.now() / 1000)
     await tx.tokenInvalidation.upsert({
@@ -1076,6 +1079,9 @@ export async function replace2FAStateIfCurrent(
     }, data })
     if (changed.count !== 1) return false
     if (revokeSessions) {
+      // Disabling 2FA is a recovery/security boundary. Ordinary setup/enable and
+      // consuming or regenerating recovery codes must not break API integrations.
+      if (expected.twoFactorEnabled && data.twoFactorEnabled === false) await revokeUserApiCredentialsInTransaction(tx, expected.id)
       await tx.refreshToken.deleteMany({ where: { userId: expected.id } })
       const invalidatedAt = Math.floor(Date.now() / 1000)
       await tx.tokenInvalidation.upsert({
@@ -1112,6 +1118,7 @@ export async function disable2FAComplete(userId: number, actor: WriteActor): Pro
     await tx.user.update({ where: { id: userId }, data: {
       twoFactorEnabled: false, twoFactorSecret: null, twoFactorRecoveryCodes: null
     } })
+    await revokeUserApiCredentialsInTransaction(tx, userId)
     await revokeUserSessionsInTransaction(tx, userId)
   })
 }

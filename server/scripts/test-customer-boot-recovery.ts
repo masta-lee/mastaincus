@@ -53,7 +53,7 @@ const server=createServer({key:await readFile(key),cert:certificate,ca:certifica
       assert.deepEqual(action,{action:'stop',timeout:30,force:false});stopCalls++;remoteState='Stopped';return send({})
     }
     assert.deepEqual(action,{action:'start',timeout:30});startCalls++
-    if(denyStart){response.writeHead(500);return response.end(JSON.stringify({type:'error',error:'fixed fixture failure'}))}
+    if(denyStart){response.writeHead(500);return response.end(JSON.stringify({type:'error',error:'fixed fixture failure',error_code:500}))}
     remoteState='Running'
     if(loseStart)return response.destroy()
     return send({})
@@ -68,7 +68,7 @@ const server=createServer({key:await readFile(key),cert:certificate,ca:certifica
   if(path===`/1.0/instances/${name}/logs/inspection`) {
     response.writeHead(200,{'content-type':'text/plain'});return response.end(oversizedProbe?'x'.repeat(65537):`INCUDAL_ALPINE_SSH_FIXED\n256 ${originalFingerprint} root (ED25519)\n`)
   }
-  response.writeHead(404);response.end(JSON.stringify({type:'error',error:'unexpected fixture path'}))
+  response.writeHead(404);response.end(JSON.stringify({type:'error',error:'unexpected fixture path',error_code:404}))
 })
 await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
 const owner=await prisma.user.create({data:{username:name,passwordHash:'fixture',role:'admin'}})

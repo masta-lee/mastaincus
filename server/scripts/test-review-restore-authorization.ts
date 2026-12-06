@@ -11,7 +11,7 @@ assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(database.hostname) && dat
   'Use isolated local *_pool_test PostgreSQL')
 const { prisma, closePrismaDatabase } = await import('../src/db/prisma.js')
 const { createRestoreTask, cancelRestoreTask } = await import('../src/db/restore-tasks.js')
-const { claimNextTask, executeRestoreTask, stopRestoreWorker } = await import('../src/workers/restoreTaskWorker.js')
+const { claimNextTask, executeRestoreTask, startRestoreWorker, stopRestoreWorker, cleanupStaleTasks } = await import('../src/workers/restoreTaskWorker.js')
 const { transferHostIdentity } = await import('../src/lib/transfer-host-identity.js')
 const { default: Fastify } = await import('fastify')
 const { default: backupRoutes } = await import('../src/routes/backups.js')
@@ -32,7 +32,10 @@ const server = createServer({ cert, key: await readFile(keyPath), ca: cert, requ
   requests++
   if (req.method !== 'GET') writes++
   if (remoteMode !== 'connect-refused') {
-    const json = (status: number, metadata: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(metadata)) }
+    const json = (status: number, metadata: unknown) => {
+      const envelope = metadata && typeof metadata === 'object' && 'type' in metadata && metadata.type === 'error' ? { ...metadata, error_code: status } : metadata
+      res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(envelope))
+    }
     if (req.url === '/1.0') { json(200, { type: 'sync', metadata: {} }); return }
     if (req.url === `/1.0/instances/${tag}`) {
       json(200, { type: 'sync', metadata: { name: tag, type: 'container', status: 'Running',
@@ -52,7 +55,7 @@ const server = createServer({ cert, key: await readFile(keyPath), ca: cert, requ
   }
   assert.equal(req.url, '/1.0', 'this authorization fixture must never reach instance mutations')
   connectEntered?.()
-  const respond = () => { res.writeHead(503, { 'content-type': 'application/json' }); res.end(JSON.stringify({ type: 'error', error: 'fixture-connect-refused' })) }
+  const respond = () => { res.writeHead(503, { 'content-type': 'application/json' }); res.end(JSON.stringify({ type: 'error', error: 'fixture-connect-refused', error_code: 503 })) }
   if (connectGate) void connectGate.then(respond)
   else respond()
 })
@@ -260,12 +263,14 @@ try {
   const entered = new Promise<void>(resolve => { connectEntered = resolve })
   const before = requests
   const execution = executeRestoreTask(accepted.id)
-    let drained=false
-    const drain=stopRestoreWorker().then(()=>{drained=true})
+  let drained = false, drain: Promise<void> | undefined
   const nextAttempt = randomUUID()
   try {
     await Promise.race([entered, execution.then(() => { throw new Error('dispatch exited before mTLS') })])
-      assert.equal(drained,false,'worker stop must wait for its actual in-flight mTLS execution')
+    // Stop after this request is genuinely accepted, not before its asynchronous
+    // authorization/dispatch. Existing I/O drains; stopping admits no new I/O.
+    drain = stopRestoreWorker().then(() => { drained = true })
+    assert.equal(drained,false,'worker stop must wait for its actual in-flight mTLS execution')
     await executeRestoreTask(accepted.id)
     assert.equal(requests, before + 1)
     await prisma.restoreTask.update({ where: { id: accepted.id }, data: { attemptId: nextAttempt, progress: 'successor' } })
@@ -274,6 +279,9 @@ try {
   assert.equal(successor.status, 'PROCESSING'); assert.equal(successor.attemptId, nextAttempt); assert.equal(successor.progress, 'successor')
   await finish(accepted.id)
   connectGate = undefined; connectEntered = undefined
+  // Later scenarios exercise a normally running worker, never post-stop dispatch.
+  startRestoreWorker()
+  await cleanupStaleTasks()
   const refused = await makeTask('dispatch')
   await executeRestoreTask(refused.id)
   assert.equal((await prisma.restoreTask.findUniqueOrThrow({ where: { id: refused.id } })).progress, 'preparation_failed')
@@ -305,6 +313,7 @@ try {
   console.log('PASS worker mTLS stop failure and success-but-running abort before backup export/import/cleanup; backup records retained and no pre-import rollback side effects')
   console.log('PASS real PG/Fastify restore authorization: owner/host-owner/admin, 14 target/session changes at admission/claim/dispatch, admin demotion, legacy tasks, workflow/recovery fences, cancellation races, ten-task host limit, rollback-safe rejection, enqueue DB fault and attempt CAS. Real mTLS only covers accepted dispatch and refusal; no real Incus disk restore or SIGKILL evidence.')
 } finally {
+  await stopRestoreWorker()
   if (triggerInstalled) {
     await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${trigger} ON restore_tasks`)
     await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS ${trigger}()`)

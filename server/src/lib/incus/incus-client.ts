@@ -22,6 +22,15 @@ import { assertRebuildBootReady } from '../instance-rebuild-state.js'
 import { readBoundedResponse } from '../bounded-response.js'
 
 export class IncusApiError extends Error {
+  // Trusted typed fixtures retain this constructor's native API semantics.
+  readonly nativeResponse = true
+  constructor(message: string, readonly statusCode: number, readonly path: string) { super(message) }
+}
+
+/** HTTP/proxy/parse failures are not native Incus absence/operation receipts.
+ * Keep the diagnostic fields, but never satisfy an instanceof API-error gate. */
+export class IncusTransportError extends Error {
+  readonly nativeResponse = false
   constructor(message: string, readonly statusCode: number, readonly path: string) { super(message) }
 }
 
@@ -248,18 +257,19 @@ export class IncusClient {
           error: text || `HTTP ${response.statusCode}`
         })
         // Incus returns plain text for some errors (like mTLS failures)
-        throw new IncusApiError(text || `HTTP ${response.statusCode}`, response.statusCode, path)
+        throw new IncusTransportError(text || `HTTP ${response.statusCode}`, response.statusCode, path)
       }
 
       // Incus API 返回格式: { type: "sync/async", status: "Success", metadata: {...} }
-      if (data.type === 'error' || response.statusCode >= 400) {
+      if (data?.type === 'error' || response.statusCode >= 400) {
+        const errorCode = (data as IncusApiResponse<T> & { error_code?: unknown } | null)?.error_code
+        const nativeError = data?.type === 'error' && typeof data.error === 'string' &&
+          typeof errorCode === 'number' && Number.isSafeInteger(errorCode) && errorCode === response.statusCode
+        const message = typeof data?.error === 'string' && data.error ? data.error : 'Incus API 错误'
         // 记录错误日志
-        console.error('[Incus API Error]', {
-          method,
-          url,
-          error: data.error || 'Incus API 错误'
-        })
-        throw new IncusApiError(data.error || 'Incus API 错误', response.statusCode, path)
+        console.error('[Incus API Error]', { method, url, error: message })
+        const ErrorType = nativeError ? IncusApiError : IncusTransportError
+        throw new ErrorType(message, response.statusCode, path)
       }
 
       const etag = response.headers.etag

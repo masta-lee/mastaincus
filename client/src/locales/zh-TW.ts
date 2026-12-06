@@ -14,8 +14,19 @@ import { zhTW as expiryEnforcement } from './expiry-enforcement'
 import { zhTW as gatewayEndpoint } from './gateway-endpoint'
 import { zhTW as hostAbuse } from './host-abuse-policy'
 import { zhTW as automaticRecovery } from './automatic-recovery'
+import { zhTW as oauthFeedback } from './oauth-feedback'
+import { zhTW as apiCredentials } from './api-credentials'
+import { zhTW as apiCredentialFeedback } from './api-credential-feedback'
+import { zhTW as updateUi } from './update-ui'
+import { zhTW as paymentQuery } from './payment-query'
+import { zhTW as reconciliationUi } from './reconciliation-ui'
 const zhTW = {
     adminUserEmail,
+    oauthFeedback,
+    apiCredentials: { ...apiCredentials, ...apiCredentialFeedback },
+    updateUi,
+    paymentQuery,
+    reconciliationUi,
     instanceExpiry,
     instanceRenewalPrice,
     securityHardening,
@@ -1230,6 +1241,9 @@ pool: {
         oauthProviderDisabled: '該登入方式已被停用',
         oauthTokenError: '取得授權失敗，請重試',
         oauthError: 'OAuth 登入失敗，請重試',
+        adminOnlyError: '管理員帳號請使用獨立管理後台登入',
+        adminPortalTitle: '後台管理系統',
+        adminAccountOnly: '僅限管理員帳號登入',
         loginFailed: '登入失敗',
         createAccount: '註冊',
         creatingAccount: '建立中...',
@@ -6273,6 +6287,16 @@ pool: {
         NOT_FOUND: '資源不存在',
         UNAUTHORIZED: '未授權',
         SESSION_REFRESH_UNAVAILABLE: '登入續期暫時無法使用，請稍後重試；目前登入狀態仍保留。',
+        HOST_TLS_IDENTITY_REQUIRED: '宿主 TLS 身分尚未可信登記，請透過受信接入流程登記後再驗證。',
+        API_TOKEN_STEP_UP_REQUIRED: '簽發寫入或操作權杖需要目前密碼，已啟用兩步驟驗證時還需目前驗證碼。',
+        API_TOKEN_STEP_UP_FAILED: '目前密碼驗證失敗，網頁登入狀態未撤銷。',
+        OTA_SIGNED_ARTIFACT_REQUIRED: '必須取得完整可信簽章發行套件，不會回復到未簽章原始碼建置。',
+        SYSTEM_UPDATE_LOG_UNAVAILABLE: '無法讀取此工作記錄，請重試或確認記錄檔案權限。',
+        AGENT_UPGRADE_SUPERVISOR_REQUIRED: '請先透過受信引導流程安裝獨立 Agent 升級監督器，再重試升級。',
+        AGENT_UPGRADE_TARGET_UNAVAILABLE: '此架構需要完整簽章的 Agent 與監督器發行檔案。',
+        IPV6_MANAGEMENT_IDENTITY_CHANGED: 'IPv6 連線期間宿主管理身分已變更，未套用變更；請確認原登記身分。',
+        IPV6_SYNC_STOPPING: 'IPv6 同步正在停止，已保留原交付狀態等待後續驗證。',
+        PAYMENT_ACTIVE_QUERY_UNAVAILABLE: '此管道未啟用可信主動查單。若付款未確認，請在支付平台核對原憑證並重送簽章回呼，不要重複付款。',
         FORBIDDEN: '無權存取',
         ADMIN_REQUIRED: '需要管理員權限',
         // 使用者錯誤

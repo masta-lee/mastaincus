@@ -596,10 +596,9 @@ assert.ok(
     !loginViewSource.includes('to="/register"') &&
     !loginViewSource.includes('to="/forgot-password"') &&
     loginViewSource.includes('authStore.isAdmin') &&
-    loginViewSource.includes('管理员账号请使用独立管理后台登录') &&
-    adminLoginViewSource.includes('后台管理系统') &&
-    adminLoginViewSource.includes('该入口仅限管理员登录') &&
-    adminLoginViewSource.includes('仅限管理员账号登录') &&
+    loginViewSource.includes("t('auth.adminOnlyError')") &&
+    adminLoginViewSource.includes("t('auth.adminPortalTitle')") &&
+    adminLoginViewSource.includes("t('auth.adminAccountOnly')") &&
     adminLoginViewSource.includes("'/admin/users'") &&
     adminLoginViewSource.includes("from '@/api/admin'") &&
     adminRouterSource.includes("path: '/admin/login'") &&
@@ -790,7 +789,7 @@ assert.ok(
 assert.ok(
   oauthAuthorizeViewSource.includes('function describeConsentError(err: unknown): { message: string; hint: string }') &&
     oauthAuthorizeViewSource.includes("apiError?.code === 'OAUTH_CONSENT_FAILED'") &&
-    oauthAuthorizeViewSource.includes('授权应用不可用') &&
+    oauthAuthorizeViewSource.includes("t('oauthFeedback.consent.appUnavailable')") &&
     oauthAuthorizeViewSource.includes('errorHint.value = friendlyError.hint') &&
     oauthAuthorizeViewSource.includes('v-if="errorHint"'),
   'OAuth authorize must show a clear unavailable-app hint for invalid or disabled OAuth client consent failures'
@@ -1350,6 +1349,15 @@ assert.ok(
     extensionsViewSource.includes('v-else-if="!loadFailed"') &&
     extensionsViewSource.includes('onBeforeUnmount'),
   'init command state changes must serialize per row, apply the captured state and discard obsolete list/session replies'
+)
+const poolPurchaseWizardSource = readRepoFile('client/src/components/purchase/PoolPurchaseWizard.vue')
+assert.ok(
+  poolPurchaseWizardSource.includes("import InitCommandSelector from '@/components/extensions/InitCommandSelector.vue'") &&
+    poolPurchaseWizardSource.includes('v-model="customInitCommandIds" :distro="selectedImageDistro"') &&
+    poolPurchaseWizardSource.includes('customInitCommandIds: [...customInitCommandIds.value]') &&
+    poolPurchaseWizardSource.includes('watch(image, () => { customInitCommandIds.value = [] }') &&
+    poolPurchaseWizardSource.includes("image.value = ''; customInitCommandIds.value = [];"),
+  'pool purchases must offer the existing distro-scoped selector, snapshot selected commands and clear old image/session choices'
 )
 assert.ok(
   initCommandSelectorSource.includes("import { extensionsPath } from '@/utils/app-paths'") &&

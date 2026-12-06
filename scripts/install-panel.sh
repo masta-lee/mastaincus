@@ -947,7 +947,7 @@ ensure_env_keys() {
     set_env_if_missing "SYSTEM_UPDATE_STARTED_BY_USER_ID" "" "命令行更新任务发起管理员 ID" || return "$?"
     set_env_if_missing "SYSTEM_UPDATE_RELEASE_REPOSITORY" "$system_repository" "在线更新 GitHub Release 仓库" || return "$?"
     set_env_if_missing "SYSTEM_UPDATE_RELEASE_TOKEN" "" "在线更新私有 Release Token" || return "$?"
-    set_env_if_missing "SYSTEM_UPDATE_APPLY_MODE" "auto" "在线更新应用模式" || return "$?"
+    set_env_if_missing "SYSTEM_UPDATE_APPLY_MODE" "artifact" "在线更新应用模式" || return "$?"
     set_env_if_missing "INCUDAL_AGENT_RELEASE_REPOSITORY" "$agent_repository" "Agent GitHub Release 仓库" || return "$?"
     local repository_key
     for repository_key in SYSTEM_UPDATE_RELEASE_REPOSITORY INCUDAL_AGENT_RELEASE_REPOSITORY GITHUB_REPO GITHUB_REPOSITORY; do
@@ -1970,7 +1970,7 @@ SYSTEM_UPDATE_LOG_DIR=${INSTALL_DIR}/update-logs
 SYSTEM_UPDATE_STARTED_BY_USER_ID=
 SYSTEM_UPDATE_RELEASE_REPOSITORY=${GITHUB_REPO}
 SYSTEM_UPDATE_RELEASE_TOKEN=
-SYSTEM_UPDATE_APPLY_MODE=auto
+SYSTEM_UPDATE_APPLY_MODE=artifact
 
 # ============ Agent Release 配置 ============
 # 可使用 GitHub Release 仓库、本地 release 目录，或自定义二进制 URL+SHA256。
@@ -2120,8 +2120,8 @@ create_service() {
 [Unit]
 Description=PayIncus 容器虚拟化管理平台
 Documentation=https://github.com/${GITHUB_REPO}
-After=network.target postgresql.service redis-server.service
-Requires=postgresql.service redis-server.service
+After=network.target postgresql.service
+Requires=postgresql.service
 StartLimitIntervalSec=300
 StartLimitBurst=5
 
@@ -2227,8 +2227,8 @@ create_online_update_service() {
 [Unit]
 Description=PayIncus online update task %i
 Documentation=https://github.com/${GITHUB_REPO}
-After=network.target postgresql.service redis-server.service incudal-backend.service
-Requires=postgresql.service redis-server.service
+After=network.target postgresql.service incudal-backend.service
+Requires=postgresql.service
 
 [Service]
 Type=oneshot
@@ -2249,8 +2249,8 @@ EOF
 [Unit]
 Description=PayIncus online update rollback task %i
 Documentation=https://github.com/${GITHUB_REPO}
-After=network.target postgresql.service redis-server.service incudal-backend.service
-Requires=postgresql.service redis-server.service
+After=network.target postgresql.service incudal-backend.service
+Requires=postgresql.service
 
 [Service]
 Type=oneshot
@@ -3168,7 +3168,7 @@ do_install() {
     install_nodejs || return "$?"
     install_pnpm || return "$?"
     install_postgresql || return "$?"
-    install_redis || return "$?"
+    # Runtime workers use PostgreSQL; do not install or control an unrelated Redis service.
 
     # 创建用户（必须早于 install_release）：install_release 会创建 server/certs 并立即
     # 调用 incudal-online-task harden，而 harden 会把 .env / server/certs 等 chown 到
@@ -3204,8 +3204,7 @@ do_install() {
     # 配置数据库
     setup_database "$db_password" || return "$?"
 
-    # 配置 Redis
-    setup_redis "$redis_password" || return "$?"
+    # Retain legacy REDIS_URL metadata without changing any existing Redis service.
 
     # 生成 .env
     local initial_admin_password

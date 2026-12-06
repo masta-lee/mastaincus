@@ -646,6 +646,9 @@ INSTALL_RESUME_GUARD
         configured-checksum-failed|configured-env-read-failed) resume_expected=42 ;;
     esac
     if [[ "$resume_case" == fresh-* && "$resume_case" != fresh-network-read-failed ]]; then resume_expected=42; fi
+    # Redis has no runtime consumer. Its simulated installation/configuration failure
+    # must not be reached or prevent a verified panel from being installed.
+    case "$resume_case" in fresh-dependency-redis-failed|fresh-redis-failed) resume_expected=0 ;; esac
     [[ "$resume_status" -eq "$resume_expected" ]] || {
         printf 'installer resume case %s returned %s instead of %s\n' "$resume_case" "$resume_status" "$resume_expected" >&2
         cat "$resume_root/output.log" >&2
@@ -668,7 +671,9 @@ INSTALL_RESUME_GUARD
             ! grep -Fxq generated-password "$resume_root/trace"
             ! grep -Fxq administrator-prompt "$resume_root/trace"
             ;;
-        fresh|partial|partial-env|partial-env-single-quoted|partial-env-double-quoted|partial-env-spaced|partial-certs|partial-empty-certs)
+        fresh|partial|partial-env|partial-env-single-quoted|partial-env-double-quoted|partial-env-spaced|partial-certs|partial-empty-certs|fresh-dependency-redis-failed|fresh-redis-failed)
+            ! grep -Fxq dependency:redis "$resume_root/trace"
+            ! grep -Fxq configuration:redis "$resume_root/trace"
             grep -Fxq obtain-release "$resume_root/trace"
             if [[ "$resume_case" == partial* ]]; then
                 grep -Fxq install-release:true "$resume_root/trace"

@@ -6,38 +6,40 @@
      - 状态色 mint/amber 语义保留；中性色带冷 slate 偏色（刻意选，非默认灰）。
      ============================================================ */
   .light {
-    --kawaii-bg: #fbfbfc;
+    --kawaii-bg: #ffffff;
     --kawaii-surface: #ffffff;
-    --kawaii-surface-soft: #f4f5f7;
-    --kawaii-line: #e9ebf0;
-    --kawaii-line-strong: #dfe2e9;
-    --kawaii-text: #0b0e14;
-    --kawaii-muted: #525a68;
-    --kawaii-primary: #5e6ad2;
-    --kawaii-primary-strong: #4f5bc9;
+    --kawaii-surface-soft: #f5f5f5;
+    --kawaii-line: #e5e5e5;
+    --kawaii-line-strong: #a3a3a3;
+    --kawaii-text: #000000;
+    --kawaii-muted: #525252;
+    --kawaii-primary: #000000;
+    --kawaii-primary-strong: #171717;
+    --kawaii-on-primary: #ffffff;
     --kawaii-pink: var(--kawaii-primary);
     --kawaii-mint: #16a34a;
     --kawaii-lavender: var(--kawaii-primary);
     --kawaii-amber: #c2770b;
-    --kawaii-faint: #868e9c;
+    --kawaii-faint: #737373;
     --kawaii-shadow: 0 0 0 1px rgb(17 17 26 / .04), 0 1px 2px rgb(17 17 26 / .04), 0 8px 24px -14px rgb(17 17 26 / .12);
   }
 
   .dark {
-    --kawaii-bg: #08090a;
-    --kawaii-surface: #131417;
-    --kawaii-surface-soft: #17181b;
-    --kawaii-line: #1e222b;
-    --kawaii-line-strong: #2a303b;
-    --kawaii-text: #eef1f6;
-    --kawaii-muted: #98a1b0;
-    --kawaii-primary: #8b8ff5;
-    --kawaii-primary-strong: #a3a6f8;
+    --kawaii-bg: #000000;
+    --kawaii-surface: #111111;
+    --kawaii-surface-soft: #171717;
+    --kawaii-line: #333333;
+    --kawaii-line-strong: #525252;
+    --kawaii-text: #ffffff;
+    --kawaii-muted: #b3b3b3;
+    --kawaii-primary: #ffffff;
+    --kawaii-primary-strong: #e5e5e5;
+    --kawaii-on-primary: #000000;
     --kawaii-pink: var(--kawaii-primary);
     --kawaii-mint: #3ad07f;
     --kawaii-lavender: var(--kawaii-primary);
     --kawaii-amber: #e0a13a;
-    --kawaii-faint: #6b7280;
+    --kawaii-faint: #a3a3a3;
     --kawaii-shadow: 0 0 0 1px rgb(255 255 255 / .05), 0 1px 2px rgb(0 0 0 / .4), 0 8px 24px -14px rgb(0 0 0 / .6);
   }
 }
@@ -53,7 +55,7 @@
     --border-hover: var(--kawaii-line-strong);
     --text-primary: var(--kawaii-text);
     --text-secondary: var(--kawaii-muted);
-    --text-tertiary: color-mix(in srgb, var(--kawaii-muted) 78%, transparent);
+    --text-tertiary: var(--kawaii-faint);
     --accent: var(--kawaii-primary);
     background: var(--kawaii-bg);
   }
@@ -118,8 +120,8 @@
   }
 
   .kawaii-header-cta {
-    background: linear-gradient(135deg, var(--kawaii-primary), var(--kawaii-lavender)) !important;
-    color: #fff !important;
+    background: var(--kawaii-primary) !important;
+    color: var(--kawaii-on-primary) !important;
     box-shadow: 0 10px 26px rgb(17 17 26 / 0.24);
   }
 
@@ -472,16 +474,16 @@
 
   .kawaii-app-shell .btn-primary:not(.kawaii-action-button) {
     border-color: transparent !important;
-    background: linear-gradient(135deg, var(--kawaii-primary), var(--kawaii-lavender)) !important;
-    color: #fff !important;
+    background: var(--kawaii-primary) !important;
+    color: var(--kawaii-on-primary) !important;
     box-shadow: 0 10px 24px rgb(17 17 26 / 0.18);
   }
 
   .kawaii-auth-shell .btn-primary {
     border-color: transparent !important;
     border-radius: 14px !important;
-    background: linear-gradient(135deg, var(--kawaii-primary), var(--kawaii-lavender)) !important;
-    color: #fff !important;
+    background: var(--kawaii-primary) !important;
+    color: var(--kawaii-on-primary) !important;
     box-shadow: 0 12px 26px rgb(17 17 26 / 0.22);
   }
 
@@ -574,8 +576,8 @@
 
   .modal-content .btn-primary {
     border-color: transparent !important;
-    background: linear-gradient(135deg, var(--kawaii-primary), var(--kawaii-lavender)) !important;
-    color: #fff !important;
+    background: var(--kawaii-primary) !important;
+    color: var(--kawaii-on-primary) !important;
     box-shadow: 0 12px 26px rgb(17 17 26 / 0.22) !important;
   }
 
@@ -1421,8 +1423,8 @@
 
   .kawaii-tab-active {
     border-color: var(--kawaii-primary) !important;
-    background: linear-gradient(135deg, var(--kawaii-primary), var(--kawaii-lavender)) !important;
-    color: #fff !important;
+    background: var(--kawaii-primary) !important;
+    color: var(--kawaii-on-primary) !important;
     box-shadow: 0 10px 24px rgb(17 17 26 / 0.2);
   }
 
@@ -2916,8 +2918,8 @@
 
   .kawaii-app-shell :where(.pagination, .pager) :where(button[aria-current='page'], .active, .is-active) {
     border-color: transparent !important;
-    background: linear-gradient(135deg, var(--kawaii-primary), var(--kawaii-lavender)) !important;
-    color: #fff !important;
+    background: var(--kawaii-primary) !important;
+    color: var(--kawaii-on-primary) !important;
     box-shadow: 0 10px 22px rgb(17 17 26 / 0.18);
   }
 
@@ -3238,4 +3240,43 @@
 /* 立绘移除后，实例云卡内容不再需要给右侧留白 */
 .kawaii-instance-cloud-card dl {
   max-width: 100% !important;
+}
+
+/* Audit follow-up: neutral business surfaces, not a stylesheet rewrite. */
+.light body { background: var(--kawaii-bg); color: var(--kawaii-text); }
+.dark body { background: var(--kawaii-bg); color: var(--kawaii-text); }
+.kawaii-public-shell,
+.kawaii-app-shell,
+.dark .kawaii-public-shell,
+.dark .kawaii-app-shell { background: var(--kawaii-bg) !important; }
+.kawaii-app-shell :is(.card, .kawaii-card, .nimbus-card):not(:where([data-game-colors], [data-game-colors] *)),
+.kawaii-auth-shell :is(.card, .kawaii-auth-panel),
+.modal-content:not(:where([data-game-colors], [data-game-colors] *)) {
+  background: var(--kawaii-surface) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+.kawaii-public-header,
+.kawaii-public-header:not(.is-scrolled),
+.kawaii-app-shell .kawaii-sidebar,
+.kawaii-app-shell .kawaii-topbar {
+  background: var(--kawaii-surface) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+:is(.kawaii-app-shell, .kawaii-auth-shell, .modal-content) .btn-primary,
+.kawaii-header-cta, .kawaii-primary-button {
+  background: var(--kawaii-primary) !important;
+  color: var(--kawaii-on-primary) !important;
+  box-shadow: none !important;
+}
+.kawaii-auth-shell :where(.btn-primary, .kawaii-primary-button)::before { background: none !important; }
+:is(.kawaii-app-shell, .kawaii-auth-shell, .modal-content) :is(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid var(--kawaii-text);
+  outline-offset: 3px;
+}
+@media (pointer: coarse), (max-width: 639px) {
+  :is(.kawaii-app-shell, .kawaii-auth-shell, .modal-content) :is(button, .btn, .input, select) { min-height: 44px; }
+  :is(.kawaii-app-shell, .kawaii-auth-shell, .modal-content) button { min-width: 44px; }
 }

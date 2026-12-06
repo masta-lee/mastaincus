@@ -1,20 +1,13 @@
-// 纯黑白墨阶：用于把所有装饰性冷色/粉紫色系收敛为中性灰（仅保留 绿/琥珀/红 作状态色）
+import tailwindColors from 'tailwindcss/colors.js'
+
+// Business chrome uses neutral ink; explicit game contexts retain the original palettes.
 const neutralRamp = {
-  50: '#fafafa',
-  100: '#f2f2f4',
-  200: '#e6e6e9',
-  300: '#d7d7dc',
-  400: '#a3a3a8',
-  500: '#737378',
-  600: '#52525a',
-  700: '#3a3a40',
-  800: '#262629',
-  900: '#151518',
-  950: '#0a0a0a'
+  50: '#fafafa', 100: '#f5f5f5', 200: '#e5e5e5', 300: '#d4d4d4',
+  400: '#a3a3a3', 500: '#737373', 600: '#525252', 700: '#404040',
+  800: '#262626', 900: '#171717', 950: '#0a0a0a'
 }
 
-// Nimbus 信号色阶（Linear 靛紫）：给散落的 bg-primary-*/text-primary-*/ring-primary-* 等
-// accent 死类恢复为可见的靛紫主色（与 --kawaii-primary=#5e6ad2 一致，500=#5e6ad2、600=#4f5bc9）。
+// Original entertainment accent, available only inside data-game-colors.
 const indigoRamp = {
   50: '#f0f1fb',
   100: '#e2e4f7',
@@ -44,6 +37,22 @@ const dangerRamp = {
   900: '#7f1d1d',
   950: '#450a0a'
 }
+
+const decorativePalettes = {
+  primary: indigoRamp, blue: tailwindColors.blue, sky: tailwindColors.sky,
+  cyan: tailwindColors.cyan, indigo: tailwindColors.indigo, violet: tailwindColors.violet,
+  purple: tailwindColors.purple, fuchsia: tailwindColors.fuchsia, pink: tailwindColors.pink
+}
+const rgbChannels = value => {
+  const hex = value.slice(1)
+  return [0, 2, 4].map(offset => parseInt(hex.slice(offset, offset + 2), 16)).join(' ')
+}
+const decorativeColor = name => Object.fromEntries(Object.entries(neutralRamp).map(([tone, value]) =>
+  [tone, `rgb(var(--decor-${name}-${tone}, ${rgbChannels(value)}) / <alpha-value>)`]
+))
+const gameColorVariables = Object.fromEntries(Object.entries(decorativePalettes).flatMap(([name, ramp]) =>
+  Object.entries(ramp).map(([tone, value]) => [`--decor-${name}-${tone}`, rgbChannels(value)])
+))
 
 /** @type {import('tailwindcss').Config} */
 export default {
@@ -143,11 +152,13 @@ export default {
           primary: 'var(--accent)',
           secondary: 'var(--accent)'
         },
-        // primary 色阶 - 代码里散落 bg-primary-*/text-primary-*/ring-primary-* 作强调用；
-        // Nimbus 下恢复为靛蓝信号色阶（选中态/复选框/强调可见且成品牌）
-        primary: indigoRamp,
-        // 状态色。保留 Tailwind 自带 blue/sky/teal 等语义色，
-        // 避免处理中、信息、选中和图表状态被全局灰化后失去区分。
+        // Decorative ramps are neutral in business pages; game components opt into their original colors.
+        ...Object.fromEntries(Object.keys(decorativePalettes).map(name => [name, decorativeColor(name)])),
+        slate: neutralRamp,
+        teal: tailwindColors.emerald,
+        orange: tailwindColors.amber,
+        yellow: tailwindColors.amber,
+        // Running / pending / failure retain green, amber and red semantics.
         success: '#16a34a',
         warning: '#d97706',
         error: '#dc2626',
@@ -282,6 +293,15 @@ export default {
     }
   },
   plugins: [
-    require('@tailwindcss/forms')({ strategy: 'class' })
+    require('@tailwindcss/forms')({ strategy: 'class' }),
+    ({ addBase }) => addBase({
+      '[data-game-colors]': {
+        ...gameColorVariables, '--kawaii-primary': '#5e6ad2', '--kawaii-primary-strong': '#4f5bc9',
+        '--accent': 'var(--kawaii-primary)', '--kawaii-on-primary': '#ffffff'
+      },
+      '.dark [data-game-colors]': {
+        '--kawaii-primary': '#8b8ff5', '--kawaii-primary-strong': '#a3a6f8', '--kawaii-on-primary': '#0a0a0a'
+      }
+    })
   ]
 }

@@ -46,6 +46,21 @@ build_one() {
   )
   chmod +x "${output}"
   gzip -9 -c "${output}" > "${output}.gz"
+
+  # A separate, purpose-signed executable owns activation/rollback. Never use
+  # the downloaded Agent candidate as its own upgrade supervisor.
+  local supervisor="${DIST_DIR}/incudal-agent-upgrade-supervisor-linux-${goarch}"
+  (
+    cd "${ROOT_DIR}"
+    CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" \
+      go build \
+        -trimpath \
+        -buildvcs=false \
+        -ldflags "-s -w" \
+        -o "${supervisor}" \
+        ./cmd/incudal-agent-upgrade-supervisor
+  )
+  chmod +x "${supervisor}"
 }
 
 build_one amd64
@@ -62,6 +77,8 @@ size_file() {
 GENERATED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 AMD64_GZ="${DIST_DIR}/incudal-agent-linux-amd64.gz"
 ARM64_GZ="${DIST_DIR}/incudal-agent-linux-arm64.gz"
+AMD64_SUPERVISOR="${DIST_DIR}/incudal-agent-upgrade-supervisor-linux-amd64"
+ARM64_SUPERVISOR="${DIST_DIR}/incudal-agent-upgrade-supervisor-linux-arm64"
 cat > "${DIST_DIR}/manifest.json" <<EOF_MANIFEST
 {
   "version": "${VERSION}",
@@ -78,9 +95,25 @@ cat > "${DIST_DIR}/manifest.json" <<EOF_MANIFEST
       "sha256": "$(sha256_file "${ARM64_GZ}")",
       "size": $(size_file "${ARM64_GZ}"),
       "gzip": true
+    },
+    "supervisor-linux-amd64": {
+      "name": "incudal-agent-upgrade-supervisor-linux-amd64",
+      "architecture": "amd64",
+      "sha256": "$(sha256_file "${AMD64_SUPERVISOR}")",
+      "binarySha256": "$(sha256_file "${AMD64_SUPERVISOR}")",
+      "size": $(size_file "${AMD64_SUPERVISOR}"),
+      "gzip": false
+    },
+    "supervisor-linux-arm64": {
+      "name": "incudal-agent-upgrade-supervisor-linux-arm64",
+      "architecture": "arm64",
+      "sha256": "$(sha256_file "${ARM64_SUPERVISOR}")",
+      "binarySha256": "$(sha256_file "${ARM64_SUPERVISOR}")",
+      "size": $(size_file "${ARM64_SUPERVISOR}"),
+      "gzip": false
     }
   }
 }
 EOF_MANIFEST
 
-ls -lh "${DIST_DIR}"/incudal-agent-linux-* "${DIST_DIR}/manifest.json"
+ls -lh "${DIST_DIR}"/incudal-agent-linux-* "${DIST_DIR}"/incudal-agent-upgrade-supervisor-linux-* "${DIST_DIR}/manifest.json"

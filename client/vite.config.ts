@@ -181,7 +181,12 @@ function keepLocaleSubtreeAndScalars(
 }
 
 function stripAdminOnlyLocaleMessages(source: string): string {
-  let stripped = source
+  let stripped = source.replace(
+    /^import \{ (?:zhCN|zhTW|en) as apiCredentials \} from '\.\/api-credentials'\r?\n/m, ''
+  ).replace(
+    /^    apiCredentials: \{ \.\.\.apiCredentials, \.\.\.apiCredentialFeedback \},\r?$/m,
+    '    apiCredentials: apiCredentialFeedback,'
+  )
   const userOnlyTopLevelKeys = [
     'homeMapDemo',
     'freeSite',
@@ -339,6 +344,10 @@ function stripUserOnlyLocaleMessages(source: string): string {
   )
   stripped = stripped.replace(/^import \{ (?:zhCN|zhTW|en) as instanceRenewalPrice \} from '\.\/instance-renewal-price'\r?\n/m, '')
     .replace(/^    instanceRenewalPrice,\r?\n/m, '')
+    .replace(/^import \{ (?:zhCN|zhTW|en) as updateUi \} from '\.\/update-ui'\r?\n/m, '')
+    .replace(/^    updateUi,\r?\n/m, '')
+    .replace(/^import \{ (?:zhCN|zhTW|en) as reconciliationUi \} from '\.\/reconciliation-ui'\r?\n/m, '')
+    .replace(/^    reconciliationUi,\r?\n/m, '')
   const adminOnlyTopLevelKeys = [
     'statistics',
     'hosting',
@@ -352,6 +361,12 @@ function stripUserOnlyLocaleMessages(source: string): string {
     'billingManage',
     'helpManage'
   ]
+  const latestAuthRange = findLocaleObjectRange(stripped, 'auth', 4)
+  if (latestAuthRange) {
+    stripped = removeLocaleObjectProperty(stripped, 'adminPortalTitle', 8, latestAuthRange[0], latestAuthRange[1])
+    const currentAuthRange = findLocaleObjectRange(stripped, 'auth', 4)
+    if (currentAuthRange) stripped = removeLocaleObjectProperty(stripped, 'adminAccountOnly', 8, currentAuthRange[0], currentAuthRange[1])
+  }
   const adminOnlyNavKeys = [
     'aliyunOss',
     'admin',

@@ -32,6 +32,7 @@ const emit = defineEmits<{
       leave-to-class="opacity-0"
     >
       <div
+        data-game-colors
         v-if="visible"
         class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
         @click.self="emit('close')"

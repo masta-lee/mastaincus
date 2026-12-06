@@ -108,7 +108,6 @@ for (const worker of [runTask, rollbackTask]) {
 for (const [begin, end, mutation] of [
   ['async function applyArtifactLegacy', 'async function applyArtifactUpdate', 'await clearInstallDirForArtifact()'],
   ['async function applyArtifactAtomic', 'async function applyArtifactLegacy', 'await switchCurrentRelease(releaseDir)'],
-  ['async function applyGitUpdate', 'async function refreshLocalOnboardingGateway', "await run('git', ['checkout'"],
 ] as const) {
   const body = runTask.slice(runTask.indexOf(begin), runTask.indexOf(end))
   assert.ok(body.indexOf("await run('systemctl', ['stop', serviceName]") >= 0 &&
@@ -147,20 +146,19 @@ assert.ok(
     versionLib.includes('ota-manifest.json') &&
     versionLib.includes('SYSTEM_UPDATE_RELEASE_REPOSITORY') &&
     route.includes('isValidReleaseTag(targetVersion)') &&
-    route.includes('GIT_REPOSITORY_REQUIRED') &&
+    route.includes('OTA_SIGNED_ARTIFACT_REQUIRED') &&
     route.includes('additionalProperties: false'),
   'system update must only accept controlled release tags, keep the Git working-tree probe available, expose OTA manifest metadata, and reject extra input'
 )
 
-// OTA 的 artifact 模式（下载 release 包 + 校验 sha256 + 原子发布）不需要 Git —— Git 只是拿不到
-// artifact 时「在机器上从源码构建」的回退路径。用 release 包部署（一键脚本的默认形态）的机器
-// 曾被入口处的硬性 Git 检查整个挡在门外，无法在线更新。因此判定必须是「有本机可用 artifact
-// 或 是 Git 工作区」，且这个判定必须在所有入口保持一致，绝不能退回成无条件要求 Git。
+// OTA does not require a Git checkout, and having one is never a substitute for
+// an authenticated release artifact. Missing/bad signatures fail closed in every entrypoint.
 assert.ok(
   versionLib.includes('export async function hasUsableOtaArtifact') &&
     versionLib.includes('export async function canApplyUpdate') &&
-    versionLib.includes('if (await hasUsableOtaArtifact(tag)) return true') &&
-    versionLib.includes('return await isGitRepository(root)') &&
+    versionLib.includes('return await hasUsableOtaArtifact(tag)') &&
+    !versionLib.includes('return await isGitRepository(root)') &&
+    !runTask.includes('applyGitUpdate(') &&
     versionLib.includes('async function listReleaseTagsFromGitHub') &&
     versionLib.includes('/releases?per_page=30') &&
     versionLib.includes('async function checkForUpdatesWithoutGit') &&
@@ -169,7 +167,7 @@ assert.ok(
     !route.includes('if (!(await isGitRepository()))') &&
     !startTask.includes('if (!(await isGitRepository(appDir)))') &&
     !onlineScript.includes('在线更新需要 /opt/incudal 是包含 release tag 的 Git checkout'),
-  'online updates must be allowed whenever a usable OTA artifact exists, falling back to requiring a Git checkout only for source-build mode; no entry point may hard-require Git again'
+  'online updates must require a usable authenticated OTA artifact; Git metadata neither blocks a valid artifact nor authorizes unsigned source fallback'
 )
 
 assert.ok(
@@ -206,15 +204,15 @@ assert.ok(
 )
 
 assert.ok(
-  runTask.includes("git', ['checkout', '--force', targetVersion]") &&
-    runTask.includes("git', ['clean', '-fdx'") &&
-    runTask.includes("'-e', '.env'") &&
-    runTask.includes("'-e', '.gitconfig'") &&
-    runTask.includes("git', ['config', '--global', '--add', 'safe.directory', appDir]") &&
+  !runTask.includes('applyGitUpdate(') &&
+    runTask.includes('const artifact = await getRuntimeArtifact(targetVersion)') &&
+    runTask.includes('await applyArtifactUpdate(artifact, backupDir, timestamp)') &&
+    runTask.includes('await assertArtifactStaging(stagingDir)') &&
+    runTask.includes('await restoreRuntimeAssets(backupDir)') &&
     runTask.includes("targetVersion = task.targetVersion") &&
-    runTask.includes("pnpm', ['build']") &&
-    runTask.includes("test:frontend-dist-boundary-guards") &&
-    runTask.includes("test:frontend-route-guards") &&
+    runTask.includes('await deployDatabaseMigrations()') &&
+    runTask.includes('runBundledSystemUpdateMigrations') &&
+    runTask.includes('assertBundledSystemUpdateRuntime') &&
     runTask.includes("systemctl', ['restart', serviceName]") &&
     runTask.includes('waitForBackendHealth()') &&
     runTask.includes("verify:production") &&
@@ -223,7 +221,7 @@ assert.ok(
     runTask.includes("tryMarkSystemUpdateTaskRunning(taskId, ['pending'], logPath)") &&
     runTask.includes('already claimed or finished; skipping duplicate worker') &&
     runTask.includes('await closePrismaDatabase()'),
-  'online updater must build, migrate, guard, restart, and verify before marking success'
+  'online updater must validate a complete signed artifact, preserve assets, migrate, restart and verify before marking success; never execute unsigned source builds'
 )
 
 assert.ok(
@@ -248,7 +246,8 @@ assert.ok(
     runTask.includes("tar', ['--no-same-owner', '-xzf', artifactPath") &&
     runTask.includes('assertArtifactStaging') &&
     runTask.includes("'.git'") &&
-    runTask.includes('No usable OTA artifact found; falling back to Git build mode') &&
+    runTask.includes('No usable signed OTA artifact is available; source fallback is disabled') &&
+    !runTask.includes("run('git', ['checkout'") &&
     runTask.includes('Skipping source-based Agent release smoke in artifact mode') &&
     runTask.includes('autoRollbackFromBackup') &&
     runTask.includes('switchCurrentRelease') &&
@@ -280,7 +279,7 @@ assert.ok(
     runTask.includes('Auto rollback completed successfully') &&
     runTask.includes("status: rolledBack ? 'rolled_back' : 'failed'") &&
     runTask.includes('failed-update'),
-  'online updater must prefer checksum-verified OTA release artifacts, support atomic current/release switching, clean OTA caches, preflight disk space, prune old releases safely, and preserve Git fallback mode'
+  'online updater must require signed checksum-verified artifacts, preserve atomic/legacy rollback and resource guards, and never downgrade publisher failures to Git source execution'
 )
 
 assert.ok(
@@ -295,7 +294,7 @@ assert.ok(
 )
 
 assert.ok(
-  runTask.includes("const requiredCommands = ['bash', 'corepack', 'curl', 'git', 'pg_dump', 'pnpm', 'systemctl', 'tar']") &&
+  runTask.includes("const requiredCommands = ['bash', 'curl', 'pg_dump', 'pnpm', 'systemctl', 'tar']") &&
     runTask.includes('async function backupDatabase') &&
     runTask.includes('db-pre-migrate-${targetVersion}-${timestamp}.sql') &&
     runTask.includes("run('pg_dump', ['--format=plain', '--no-owner', '--no-privileges', '--file', temporaryPath]") &&
@@ -341,7 +340,7 @@ assert.ok(
     installPanel.includes('readonly SERVICE_NAME="incudal-backend"') &&
     installPanel.includes('SYSTEM_UPDATE_RELEASE_REPOSITORY') &&
     installPanel.includes('SYSTEM_UPDATE_RELEASE_TOKEN') &&
-    installPanel.includes('SYSTEM_UPDATE_APPLY_MODE=auto') &&
+    installPanel.includes('SYSTEM_UPDATE_APPLY_MODE=artifact') &&
     installPanel.includes('app_dir="${INSTALL_DIR}/current"') &&
     updateService.includes('Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin') &&
     rollbackService.includes('Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin') &&
@@ -370,10 +369,10 @@ assert.ok(
 )
 
 assert.ok(
-  runTask.includes("pnpm', ['install', '--frozen-lockfile', '--prod=false']") &&
-    runTask.includes("NODE_ENV: 'development'") &&
-    runTask.includes("PNPM_CONFIG_PROD: 'false'"),
-  'online updater must install build-time dependencies even when the production service environment sets NODE_ENV=production'
+  !runTask.includes("pnpm', ['install', '--frozen-lockfile', '--prod=false']") &&
+    !runTask.includes("run('corepack'") &&
+    !runTask.includes('applyGitUpdate('),
+  'online updater must never execute source-mode package installation or unauthenticated Git builds on a live host'
 )
 
 assert.ok(

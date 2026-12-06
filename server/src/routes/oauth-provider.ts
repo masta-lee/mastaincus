@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { createLog, LogModule, LogResult } from '../db/logs.js'
+import { ApiCredentialError } from '../db/api-credentials.js'
 import { listPublicApiScopeMetadata } from '../lib/public-api-auth.js'
 import {
   createOAuthAuthorizationCode,
@@ -61,9 +62,7 @@ interface AuthorizationParams {
   id: string
 }
 
-function getRequestUser(request: FastifyRequest): { id: number; username: string } {
-  return request.user as { id: number; username: string }
-}
+function getRequestUser(request: FastifyRequest): FastifyRequest['user'] { return request.user }
 
 function stringValue(value: unknown, maxLength = 500): string | null {
   if (typeof value !== 'string') return null
@@ -79,7 +78,7 @@ function normalizeRedirectUri(value: unknown): string | null {
 function parsePositiveId(value: string): number | null {
   if (!/^[1-9]\d*$/.test(value)) return null
   const parsed = Number(value)
-  return Number.isSafeInteger(parsed) ? parsed : null
+  return Number.isSafeInteger(parsed) && parsed <= 2147483647 ? parsed : null
 }
 
 function buildAuthorizationErrorRedirect(redirectUri: string, state: string | null, error: string, description: string) {
@@ -101,6 +100,14 @@ function readAuthorizeInput(body: AuthorizeBody | AuthorizeQuery) {
 }
 
 export default async function oauthProviderRoutes(fastify: FastifyInstance) {
+  fastify.setErrorHandler((error, _request, reply) => {
+    if (error instanceof ApiCredentialError) return reply.code(error.statusCode).send({ error: error.code, code: error.code })
+    throw error
+  })
+  fastify.addHook('onSend', async (_request, reply, payload) => {
+    reply.header('Cache-Control', 'no-store')
+    return payload
+  })
   fastify.get('/scopes', async () => {
     return {
       scopes: listPublicApiScopeMetadata(),
@@ -145,6 +152,7 @@ export default async function oauthProviderRoutes(fastify: FastifyInstance) {
         }
       }
     } catch (error) {
+      if (error instanceof ApiCredentialError) throw error
       const message = error instanceof Error ? error.message : String(error)
       return reply.code(400).send({ error: message, code: 'OAUTH_CONSENT_FAILED' })
     }
@@ -180,7 +188,9 @@ export default async function oauthProviderRoutes(fastify: FastifyInstance) {
         redirectUri: input.redirectUri,
         scopes: input.scopes,
         state: input.state,
-        userId: user.id
+        userId: user.id,
+        actor: user,
+        confirmed: body.confirmed === true
       })
       await createLog(
         user.id,
@@ -191,6 +201,7 @@ export default async function oauthProviderRoutes(fastify: FastifyInstance) {
       )
       return authorization
     } catch (error) {
+      if (error instanceof ApiCredentialError) throw error
       const message = error instanceof Error ? error.message : String(error)
       return reply.code(400).send({ error: message, code: 'OAUTH_AUTHORIZE_FAILED' })
     }
@@ -215,7 +226,9 @@ export default async function oauthProviderRoutes(fastify: FastifyInstance) {
         redirectUri: input.redirectUri,
         scopes: input.scopes,
         state: input.state,
-        userId: user.id
+        userId: user.id,
+        actor: user,
+        confirmed: body.confirmed === true
       })
       await createLog(
         user.id,
@@ -226,6 +239,7 @@ export default async function oauthProviderRoutes(fastify: FastifyInstance) {
       )
       return authorization
     } catch (error) {
+      if (error instanceof ApiCredentialError) throw error
       const message = error instanceof Error ? error.message : String(error)
       return reply.code(400).send({ error: message, code: 'OAUTH_AUTHORIZE_FAILED' })
     }
@@ -278,6 +292,7 @@ export default async function oauthProviderRoutes(fastify: FastifyInstance) {
         scope: result.scope
       }
     } catch (error) {
+      if (error instanceof ApiCredentialError) throw error
       const message = error instanceof Error ? error.message : String(error)
       return reply.code(400).send({ error: message, code: 'OAUTH_TOKEN_EXCHANGE_FAILED' })
     }
@@ -304,7 +319,7 @@ export default async function oauthProviderRoutes(fastify: FastifyInstance) {
     onRequest: [fastify.authenticate]
   }, async (request: FastifyRequest) => {
     const user = getRequestUser(request)
-    const grants = await listOAuthAuthorizations(user.id)
+    const grants = await listOAuthAuthorizations(user.id, user)
     return { authorizations: grants.map(serializeOAuthAuthorization) }
   })
 
@@ -314,7 +329,7 @@ export default async function oauthProviderRoutes(fastify: FastifyInstance) {
     const user = getRequestUser(request)
     const id = parsePositiveId(request.params.id)
     if (!id) return reply.code(400).send({ error: 'Invalid authorization id', code: 'INVALID_AUTHORIZATION_ID' })
-    const grant = await revokeOAuthAuthorization(user.id, id)
+    const grant = await revokeOAuthAuthorization(user.id, id, user)
     if (!grant) return reply.code(404).send({ error: 'OAuth authorization not found', code: 'OAUTH_AUTHORIZATION_NOT_FOUND' })
     await createLog(
       user.id,

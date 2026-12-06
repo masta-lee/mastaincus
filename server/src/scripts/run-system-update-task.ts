@@ -30,7 +30,7 @@ const backendUrl = process.env.BACKEND_URL || 'http://127.0.0.1:3001'
 const logDir = resolve(process.env.SYSTEM_UPDATE_LOG_DIR || join(installDir, 'update-logs'))
 const logPath = resolve(process.env.SYSTEM_UPDATE_LOG_PATH || join(logDir, `system-update-${taskId}.log`))
 const updateDownloadDir = resolve(process.env.SYSTEM_UPDATE_DOWNLOAD_DIR || join(installDir, '.incudal-update-downloads'))
-const updateApplyMode = process.env.SYSTEM_UPDATE_APPLY_MODE || 'auto'
+const updateApplyMode = process.env.SYSTEM_UPDATE_APPLY_MODE || 'artifact'
 const minimumDiskFreeMb = parseNonNegativeIntegerEnv(process.env.SYSTEM_UPDATE_MIN_FREE_MB, 4096)
 const releaseRetentionCount = parseNonNegativeIntegerEnv(process.env.SYSTEM_UPDATE_RELEASES_KEEP, 8)
 const backupTaskRetentionCount = parseNonNegativeIntegerEnv(process.env.SYSTEM_UPDATE_BACKUP_TASKS_KEEP, 3)
@@ -104,7 +104,7 @@ async function commandExists(command: string): Promise<boolean> {
 }
 
 async function assertRequiredCommands(): Promise<void> {
-  const requiredCommands = ['bash', 'corepack', 'curl', 'git', 'pg_dump', 'pnpm', 'systemctl', 'tar']
+  const requiredCommands = ['bash', 'curl', 'pg_dump', 'pnpm', 'systemctl', 'tar']
   if (process.platform === 'linux') {
     requiredCommands.push('chown', 'id')
   }
@@ -476,14 +476,10 @@ async function updateTask(data: Parameters<typeof prisma.systemUpdateTask.update
   })
 }
 
-async function configureGitSafeDirectory(): Promise<void> {
-  await run('git', ['config', '--global', '--add', 'safe.directory', appDir], {
-    timeoutMs: 30000
-  })
-}
-
-async function getRuntimeArtifact(targetVersion: string): Promise<OtaArtifactInfo | null> {
-  if (updateApplyMode === 'git') return null
+async function getRuntimeArtifact(targetVersion: string): Promise<OtaArtifactInfo> {
+  if (!['auto', 'artifact'].includes(updateApplyMode)) {
+    throw new Error('Online updates require a signed release artifact; unsigned Git source updates are not supported')
+  }
   const ota = await getOtaReleaseInfo(targetVersion)
   const artifact = selectRuntimeArtifact(ota.artifacts)
   if (artifact) {
@@ -492,11 +488,7 @@ async function getRuntimeArtifact(targetVersion: string): Promise<OtaArtifactInf
   }
 
   const reason = ota.error || `no artifact for ${getRuntimePlatform()}/${getRuntimeArch()}`
-  if (updateApplyMode === 'artifact') {
-    throw new Error(`OTA artifact mode requested but no usable artifact is available: ${reason}`)
-  }
-  await log(`No usable OTA artifact found; falling back to Git build mode: ${reason}`)
-  return null
+  throw new Error(`No usable signed OTA artifact is available; source fallback is disabled: ${reason}`)
 }
 
 async function copyStagingToRelease(stagingDir: string, releaseDir: string): Promise<void> {
@@ -556,38 +548,6 @@ async function applyArtifactUpdate(artifact: OtaArtifactInfo, backupDir: string,
   }
 
   return await applyArtifactLegacy(stagingDir, backupDir)
-}
-
-async function applyGitUpdate(backupDir: string): Promise<string> {
-  // A retired origin remains an identity until a successful update. Source
-  // fallback must still fetch only the maintained repository during this run.
-  await run('git', ['fetch', '--tags', '--quiet', 'https://github.com/masta-lee/mastaincus.git'], { timeoutMs: 120000 })
-  await run('git', ['rev-parse', '--verify', `${targetVersion}^{commit}`], { timeoutMs: 30000 })
-
-  await log(`Backup directory: ${backupDir}`)
-  await backupSystemUpdateApplication(installDir, backupDir)
-  await updateTask({ backupPath: backupDir })
-
-  await run('systemctl', ['stop', serviceName], { timeoutMs: 36 * 60 * 1000 })
-  await run('git', ['checkout', '--force', targetVersion], { timeoutMs: 120000 })
-  await run('git', ['clean', '-fdx', '-e', '.env', '-e', '.gitconfig', '-e', 'server/certs', '-e', 'agent-release', '-e', '.npm', '-e', '.cache', '-e', 'update-logs'], { timeoutMs: 120000 })
-  await restoreRuntimeAssets(backupDir)
-
-  await run('corepack', ['enable'], { timeoutMs: 120000 })
-  await run('corepack', ['prepare', 'pnpm@9.14.2', '--activate'], { timeoutMs: 120000 })
-  await run('pnpm', ['install', '--frozen-lockfile', '--prod=false'], {
-    timeoutMs: 600000,
-    env: {
-      NODE_ENV: 'development',
-      PNPM_CONFIG_PROD: 'false'
-    }
-  })
-  await run('pnpm', ['build'], { timeoutMs: 900000 })
-  await run('pnpm', ['--filter', 'server', 'exec', 'prisma', 'generate'], { timeoutMs: 180000 })
-  await run('pnpm', ['--filter', 'server', 'test:frontend-dist-boundary-guards'], { timeoutMs: 120000 })
-  await run('pnpm', ['--filter', 'server', 'test:frontend-route-guards'], { timeoutMs: 120000 })
-  await writeVersionFile()
-  return backupDir
 }
 
 async function refreshLocalOnboardingGateway(): Promise<void> {
@@ -729,7 +689,6 @@ async function main(): Promise<void> {
   await assertRequiredCommands()
   await cleanupUpdateDownloadDir('更新开始前')
   await assertEnoughDiskSpace('更新开始前', minimumDiskFreeMb)
-  await configureGitSafeDirectory()
 
   const currentVersion = await getCurrentVersionMetadata(appDir)
   await updateTask({ fromVersion: currentVersion.version })
@@ -746,15 +705,9 @@ async function main(): Promise<void> {
     await run('bash', [join(appDir, 'scripts/install-panel.sh'), '--migrate-release-repository'], { timeoutMs: 120000 })
     const artifact = await getRuntimeArtifact(targetVersion)
     await ensureSystemUpdateEnvironmentDefaults(join(installDir, '.env'))
-    if (artifact) {
-      const backupRequirementMb = (await isAtomicReleaseLayout()) ? 0 : (await getInstallDirectorySizeMb()) || 0
-      await assertEnoughDiskSpace('下载、解压 OTA 包并备份当前版本', getArtifactDiskRequirementMb(artifact) + backupRequirementMb)
-      backupPath = await applyArtifactUpdate(artifact, backupDir, timestamp)
-    } else {
-      if (await isAtomicReleaseLayout()) throw new Error('Atomic release updates require a complete release artifact; source-build fallback is unavailable')
-      await assertEnoughDiskSpace('Git 构建并备份当前版本', minimumDiskFreeMb + ((await getInstallDirectorySizeMb()) || 0))
-      backupPath = await applyGitUpdate(backupDir)
-    }
+    const backupRequirementMb = (await isAtomicReleaseLayout()) ? 0 : (await getInstallDirectorySizeMb()) || 0
+    await assertEnoughDiskSpace('下载、解压 OTA 包并备份当前版本', getArtifactDiskRequirementMb(artifact) + backupRequirementMb)
+    backupPath = await applyArtifactUpdate(artifact, backupDir, timestamp)
     databaseBackupPath = await backupDatabase(backupDir, timestamp)
     databaseMigrationAttempted = true
     await deployDatabaseMigrations()

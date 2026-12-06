@@ -19,7 +19,7 @@ const cert=await readFile(certPath),writes:string[]=[]
 let mode='',remotePool:any=null,failed=false,cachePresent=true
 const server=createServer({key:await readFile(keyPath),cert,ca:cert,requestCert:true,rejectUnauthorized:true},async(req,res)=>{
  res.setHeader('content-type','application/json')
- const ok=(metadata:unknown={})=>res.end(JSON.stringify({type:'sync',metadata})),bad=(code:number)=>{res.statusCode=code;res.end(JSON.stringify({type:'error',error:'fixture failure'}))}
+ const ok=(metadata:unknown={})=>res.end(JSON.stringify({type:'sync',metadata})),bad=(code:number)=>{res.statusCode=code;res.end(JSON.stringify({type:'error',error:'fixture failure',error_code:code}))}
  try{
  assert.ok((req.socket as any).authorized)
  const path=req.url!,method=req.method!

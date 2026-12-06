@@ -31,7 +31,7 @@ let concurrentStop:Promise<unknown>|undefined
 const server = createServer({ key: await readFile(keyPath), cert: certificate, ca: certificate, requestCert: true, rejectUnauthorized: true }, async (request, response) => {
   response.setHeader('content-type', 'application/json')
   const ok = (metadata: unknown = {}) => response.end(JSON.stringify({ type: 'sync', metadata }))
-  const fail = (status: number, error: string) => { response.statusCode = status; response.end(JSON.stringify({ type: 'error', error })) }
+  const fail = (status: number, error: string) => { response.statusCode = status; response.end(JSON.stringify({ type: 'error', error, error_code: status })) }
   try {
     assert.ok((request.socket as any).authorized)
     const path = request.url || ''

@@ -2978,7 +2978,7 @@ function previewMatchesTargets(items: Array<{ id: number }>, targetIds: number[]
     box-shadow: 0 14px 32px rgb(15 23 42 / 0.12);
   }
 
-  :is(:global(.dark)) .nimbus-card-lift:hover {
+  .dark .nimbus-card-lift:hover {
     box-shadow: 0 16px 34px rgb(0 0 0 / 0.5);
   }
 }

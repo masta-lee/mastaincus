@@ -1051,7 +1051,7 @@ export function buildPublicApiOpenApiDocument() {
                 'application/json': {
                   schema: {
                     type: 'object',
-                    required: ['scopes', 'tokens'],
+                    required: ['scopes', 'tokens', 'policy'],
                     properties: {
                       scopes: {
                         type: 'array',
@@ -1060,7 +1060,8 @@ export function buildPublicApiOpenApiDocument() {
                       tokens: {
                         type: 'array',
                         items: { $ref: '#/components/schemas/PublicApiToken' }
-                      }
+                      },
+                      policy: { $ref: '#/components/schemas/PublicApiTokenPolicy' }
                     }
                   }
                 }
@@ -1072,7 +1073,7 @@ export function buildPublicApiOpenApiDocument() {
         post: {
           tags: ['API Tokens'],
           summary: 'Create an API token',
-          description: 'This management endpoint is served at /api/api-tokens. The raw token is returned once and only its SHA256 hash is stored.',
+          description: 'This session-JWT management endpoint is served at /api/api-tokens. New tokens expire after 30 days by default; explicit expiry must be 1 hour to 365 days ahead. Write/operation scopes require the current password and an enabled-account TOTP code. Existing legacy tokens are not modified. The raw token is returned once; only its SHA256 hash is stored.',
           operationId: 'createPublicApiToken',
           security: [{ sessionJwt: [] }],
           requestBody: {
@@ -1119,8 +1120,8 @@ export function buildPublicApiOpenApiDocument() {
                 'application/json': {
                   schema: {
                     type: 'object',
-                    required: ['message'],
-                    properties: { message: { type: 'string' } }
+                    required: ['message', 'apiToken'],
+                    properties: { message: { type: 'string' }, apiToken: { $ref: '#/components/schemas/PublicApiToken' } }
                   }
                 }
               }
@@ -1128,6 +1129,25 @@ export function buildPublicApiOpenApiDocument() {
             '400': { $ref: '#/components/responses/BadRequest' },
             '401': { $ref: '#/components/responses/Unauthorized' },
             '404': { $ref: '#/components/responses/NotFound' }
+          }
+        }
+      },
+      '/api-tokens/revoke-all': {
+        post: {
+          tags: ['API Tokens'], operationId: 'revokeOwnApiCredentials', summary: 'Revoke all own API credentials',
+          description: 'Requires the current session JWT and revokes PATs, OAuth grants, access/refresh tokens and unused authorization codes. Web sessions, OAuth sign-in bindings and SSH keys remain unchanged.',
+          security: [{ sessionJwt: [] }],
+          responses: {
+            '200': { description: 'All own API credentials revoked.', content: { 'application/json': { schema: {
+              type: 'object', required: ['revoked', 'counts'], properties: {
+                revoked: { type: 'boolean', const: true }, counts: { type: 'object', properties: {
+                  apiTokens: { type: 'integer', minimum: 0 }, oauthGrants: { type: 'integer', minimum: 0 },
+                  oauthAccessTokens: { type: 'integer', minimum: 0 }, oauthRefreshTokens: { type: 'integer', minimum: 0 },
+                  oauthAuthorizationCodes: { type: 'integer', minimum: 0 }
+                } }
+              }
+            } } } },
+            '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }
           }
         }
       },
@@ -1994,6 +2014,15 @@ export function buildPublicApiOpenApiDocument() {
             updatedAt: { type: 'string', format: 'date-time' }
           }
         },
+        PublicApiTokenPolicy: {
+          type: 'object',
+          properties: {
+            defaultLifetimeSeconds: { type: 'integer', const: 2592000 },
+            minLifetimeSeconds: { type: 'integer', const: 3600 },
+            maxLifetimeSeconds: { type: 'integer', const: 31536000 },
+            stepUpScopes: { type: 'array', items: { $ref: '#/components/schemas/PublicApiScope' } }
+          }
+        },
         CreatePublicApiTokenRequest: {
           type: 'object',
           required: ['name', 'scopes'],
@@ -2006,7 +2035,9 @@ export function buildPublicApiOpenApiDocument() {
               uniqueItems: true,
               items: { $ref: '#/components/schemas/PublicApiScope' }
             },
-            expiresAt: { type: ['string', 'null'], format: 'date-time' }
+            expiresAt: { type: 'string', format: 'date-time', description: 'Omit for 30 days. Explicit expiry must be between 1 hour and 365 days from issuance; null/empty values are rejected.' },
+            currentPassword: { type: 'string', maxLength: 1000, writeOnly: true, description: 'Required for write/operation scopes. Accounts without a local password must first use the existing secure password setup/recovery flow.' },
+            totpCode: { type: 'string', pattern: '^[0-9]{6}$', writeOnly: true, description: 'Required with currentPassword for high-risk scopes when two-factor authentication is enabled.' }
           },
           additionalProperties: false
         },

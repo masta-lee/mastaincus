@@ -259,7 +259,7 @@ onUnmounted(() => { disposed = true; contextSequence++; readSequence++; readCont
 <template>
   <Teleport to="body">
     <Transition name="modal">
-      <div v-if="active" class="modal-overlay">
+      <div data-game-colors v-if="active" class="modal-overlay">
         <div class="modal-backdrop" @click="emit('close')" />
 
         <div class="modal-content !max-w-5xl w-full max-h-[88vh] flex flex-col overflow-hidden">

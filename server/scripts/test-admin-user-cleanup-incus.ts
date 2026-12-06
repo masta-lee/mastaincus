@@ -16,7 +16,7 @@ const tag='cleanup-incus-'+randomUUID(),key=join(dir,'key'),cert=join(dir,'cert'
 execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=fixture','-keyout',key,'-out',cert],{stdio:'pipe',windowsHide:true})
 const certificate=await readFile(cert),guests=new Map<string,any>(),calls:string[]=[];let rejectDelete=false
 const server=createServer({key:await readFile(key),cert:certificate,ca:certificate,requestCert:true,rejectUnauthorized:true},async(req,res)=>{
-const path=new URL(req.url!,'https://fixture').pathname,method=req.method!;calls.push(method+' '+path);res.setHeader('content-type','application/json');const ok=(metadata:any={})=>res.end(JSON.stringify({type:'sync',metadata})),bad=(code:number)=>{res.statusCode=code;res.end(JSON.stringify({type:'error',error:'fixture failure'}))}
+const path=new URL(req.url!,'https://fixture').pathname,method=req.method!;calls.push(method+' '+path);res.setHeader('content-type','application/json');const ok=(metadata:any={})=>res.end(JSON.stringify({type:'sync',metadata})),bad=(code:number)=>{res.statusCode=code;res.end(JSON.stringify({type:'error',error:'fixture failure',error_code:code}))}
 if(path==='/1.0')return ok({api_version:'1.0'})
 if(path==='/1.0/instances')return ok(req.url!.includes('recursion=1')?[...guests.values()]:[...guests.keys()].map(name=>'/1.0/instances/'+name))
 if(path==='/1.0/operations')return ok({})

@@ -99,7 +99,7 @@ export async function checkRecoveryInstance(folder:string,batchId:string,actorId
       if(mode==='owner-change')live.config['user.payincus.user-id']=String(originalUserId+1)
       if(mode==='resource-change')live.config['limits.memory']='1024MB'
       res.end(JSON.stringify({type:'sync',metadata:live}))
-    }catch(error){res.statusCode=500;res.end(JSON.stringify({type:'error',error:String(error)}))}
+    }catch(error){res.statusCode=500;res.end(JSON.stringify({type:'error',error:String(error),error_code:500}))}
   })
   remote.on('connection',socket=>{sockets.add(socket);socket.on('close',()=>sockets.delete(socket))})
   const saved=Object.fromEntries(['ONBOARDING_GATEWAY_HOST','ONBOARDING_GATEWAY_PORT','ONBOARDING_GATEWAY_KEY_PATH','ONBOARDING_GATEWAY_FINGERPRINT','ONBOARDING_WG_ENDPOINT'].map(key=>[key,process.env[key]]))
