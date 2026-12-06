@@ -171,7 +171,6 @@ export default async function hostingRoutes(fastify: FastifyInstance) {
       select: {
         id: true,
         username: true,
-        email: true,
         avatarStyle: true,
         avatarBadgeId: true,
         hostingBlocksReceived: {
@@ -187,7 +186,7 @@ export default async function hostingRoutes(fastify: FastifyInstance) {
       users: users.map(item => ({
         id: item.id,
         username: item.username,
-        email: item.email,
+        email: null,
         avatarStyle: item.avatarStyle,
         avatarBadgeId: item.avatarBadgeId ?? null,
         blocked: item.hostingBlocksReceived.length > 0

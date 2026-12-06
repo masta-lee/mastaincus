@@ -13,6 +13,8 @@ import { authorizeUserWrite, type WriteActor } from './user-write-authorization.
 import { claimOperationVerificationRequirement } from '../lib/operation-verification.js'
 import { isTransactionConflict } from '../lib/transaction-conflict.js'
 import { recoveryHeld } from '../services/platform-backup-core.js'
+import { closeInstanceUserSessions } from '../lib/terminal-proxy.js'
+import { revokeTerminalTicketsForInstance } from '../lib/action-ticket.js'
 
 // 事务隔离级别配置
 const TRANSFER_TRANSACTION_OPTIONS = {
@@ -739,6 +741,8 @@ export async function executeTransfer(
                     })
                 }
             }, TRANSFER_TRANSACTION_OPTIONS)
+            revokeTerminalTicketsForInstance(instanceId, fromUserId)
+            closeInstanceUserSessions(instanceId, fromUserId, 'Instance ownership transferred')
             return
         } catch (error) {
             if (!isTransactionConflict(error)) throw error

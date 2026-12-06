@@ -67,6 +67,8 @@
     "pnpm --filter server test:review-ipv6-route-recovery",
     "pnpm --filter server test:review-vm-network-macs",
     "pnpm --filter server test:review-secondary-boundaries",
+    "pnpm --filter server test:project-security-fixes",
+    "pnpm --filter server test:project-operation-fixes",
     "pnpm --filter server test:review-incus-pool",
     "pnpm --filter server test:review-markdown",
     "pnpm --filter server test:review-core-boundaries",

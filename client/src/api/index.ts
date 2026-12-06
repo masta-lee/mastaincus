@@ -2926,6 +2926,11 @@ getPublicCatalog: (): Promise<{ maxInstances?: number; regions: Array<{
       giftCard: GiftCardRecord
       newBalance: number
     }> => http.post('/gift-cards/user/generate', { faceValue, remark, turnstileToken }),
+    revoke: (id: number): Promise<{
+      success: boolean
+      refundedAmount: number
+      balanceAfter: number
+    }> => http.post(`/gift-cards/user/${id}/revoke`),
     mine: (params?: { page?: number; pageSize?: number; status?: string }): Promise<GiftCardListResponse> =>
       http.get('/gift-cards/user/mine', { params })
   },

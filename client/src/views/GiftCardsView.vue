@@ -5,6 +5,7 @@ import api from '@/api'
 import { useToast } from '@/stores/toast'
 import { useThemeStore } from '@/stores/theme'
 import TurnstileWidget from '@/components/TurnstileWidget.vue'
+import { translateError } from '@/utils/errorHandler'
 import type { GiftCardRecord, GiftCardStatus } from '@/types/api'
 
 const { t, locale } = useI18n()
@@ -18,6 +19,10 @@ const cards = ref<GiftCardRecord[]>([])
 const loading = ref(false)
 const redeeming = ref(false)
 const generating = ref(false)
+const revokingId = ref<number | null>(null)
+const pageNumber = ref(1)
+const pageSize = 20
+const totalCards = ref(0)
 const statusFilter = ref<GiftCardStatus | ''>('')
 const lastGeneratedCode = ref('')
 const revealedCodeIds = ref<Set<number>>(new Set())
@@ -103,20 +108,56 @@ async function loadTurnstileConfig(): Promise<void> {
   }
 }
 
+const totalPages = computed(() => Math.max(1, Math.ceil(totalCards.value / pageSize)))
+
 async function loadCards(): Promise<void> {
   loading.value = true
   try {
     const response = await api.giftCards.mine({
-      page: 1,
-      pageSize: 100,
+      page: pageNumber.value,
+      pageSize,
       status: statusFilter.value || undefined
     })
     cards.value = response.records
+    totalCards.value = typeof response.total === 'number' ? response.total : response.records.length
     revealedCodeIds.value = new Set()
   } catch (err: any) {
-    toast.error(t('giftCards.toast.loadFailed', { message: err?.message || String(err) }))
+    toast.error(t('giftCards.toast.loadFailed', { message: translateError(err) }))
   } finally {
     loading.value = false
+  }
+}
+
+function goPage(nextPage: number): void {
+  const clamped = Math.min(Math.max(1, nextPage), totalPages.value)
+  if (clamped === pageNumber.value) return
+  pageNumber.value = clamped
+  void loadCards()
+}
+
+function onStatusFilterChange(): void {
+  pageNumber.value = 1
+  void loadCards()
+}
+
+function canRevokeCard(card: GiftCardRecord): boolean {
+  if (card.status !== 'active') return false
+  if (card.expiresAt && new Date(card.expiresAt).getTime() <= Date.now()) return false
+  return true
+}
+
+async function revokeCard(card: GiftCardRecord): Promise<void> {
+  if (!canRevokeCard(card) || revokingId.value !== null) return
+  if (!window.confirm(t('giftCards.revokeConfirm', { amount: formatMoney(card.balanceValue) }))) return
+  revokingId.value = card.id
+  try {
+    const result = await api.giftCards.revoke(card.id)
+    toast.success(t('giftCards.toast.revokeSuccess', { amount: formatMoney(result.refundedAmount ?? card.balanceValue) }))
+    await loadCards()
+  } catch (err: any) {
+    toast.error(t('giftCards.toast.revokeFailed', { message: translateError(err) }))
+  } finally {
+    revokingId.value = null
   }
 }
 
@@ -184,7 +225,7 @@ async function redeemGiftCard(): Promise<void> {
     redeemCode.value = ''
     await loadCards()
   } catch (err: any) {
-    toast.error(t('giftCards.toast.redeemFailed', { message: err?.message || String(err) }))
+    toast.error(t('giftCards.toast.redeemFailed', { message: translateError(err) }))
   } finally {
     resetTurnstile()
     redeeming.value = false
@@ -206,9 +247,10 @@ async function generateGiftCard(): Promise<void> {
     toast.success(t('giftCards.toast.generateSuccess', { balance: formatMoney(response.newBalance) }))
     generateAmount.value = null
     generateRemark.value = ''
+    pageNumber.value = 1
     await loadCards()
   } catch (err: any) {
-    toast.error(t('giftCards.toast.generateFailed', { message: err?.message || String(err) }))
+    toast.error(t('giftCards.toast.generateFailed', { message: translateError(err) }))
   } finally {
     resetTurnstile()
     generating.value = false
@@ -312,7 +354,7 @@ onMounted(async () => {
           <h2 class="text-base font-semibold text-themed">{{ t('giftCards.mineTitle') }}</h2>
           <p class="mt-1 text-sm font-mono tabular-nums text-themed-muted">{{ t('giftCards.activeTotal', { amount: formatMoney(totalActiveValue) }) }}</p>
         </div>
-        <select v-model="statusFilter" class="input w-full md:w-44" @change="loadCards">
+        <select v-model="statusFilter" class="input w-full md:w-44" @change="onStatusFilterChange">
           <option v-for="item in statusOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
         </select>
       </div>
@@ -336,11 +378,19 @@ onMounted(async () => {
               <div class="text-themed">{{ formatDate(card.expiresAt) }}</div>
             </div>
           </div>
-          <div class="mt-4 flex gap-2">
+          <div class="mt-4 flex flex-wrap gap-2">
             <button class="btn btn-sm btn-secondary flex-1" @click="toggleCodeReveal(card)">
               {{ isCodeRevealed(card) ? t('giftCards.hideCode') : t('giftCards.showCode') }}
             </button>
             <button class="btn btn-sm btn-secondary flex-1" @click="copyCode(card.code)">{{ t('giftCards.copy') }}</button>
+            <button
+              v-if="canRevokeCard(card)"
+              class="btn btn-sm btn-danger flex-1"
+              :disabled="revokingId !== null"
+              @click="revokeCard(card)"
+            >
+              {{ revokingId === card.id ? t('giftCards.revoking') : t('giftCards.revoke') }}
+            </button>
           </div>
         </div>
         <div v-if="!loading && cards.length === 0" class="flex flex-col items-center gap-3 rounded-xl border border-dashed border-themed py-12 text-center">
@@ -354,11 +404,11 @@ onMounted(async () => {
       <div class="mt-5 hidden overflow-hidden lg:block">
         <table class="w-full table-fixed text-sm">
           <colgroup>
-            <col style="width: 28%" />
-            <col style="width: 16%" />
+            <col style="width: 26%" />
             <col style="width: 14%" />
-            <col style="width: 24%" />
-            <col style="width: 18%" />
+            <col style="width: 12%" />
+            <col style="width: 22%" />
+            <col style="width: 26%" />
           </colgroup>
           <thead class="border-b border-themed text-left text-xs uppercase tracking-wide text-themed-muted">
             <tr>
@@ -377,12 +427,20 @@ onMounted(async () => {
               <td class="py-3 pr-4 font-mono tabular-nums text-themed">{{ formatMoney(card.balanceValue) }}</td>
               <td class="py-3 pr-4 font-medium" :class="statusClass(card.status)">{{ statusLabel(card.status) }}</td>
               <td class="py-3 pr-4 text-themed-muted">{{ formatDate(card.expiresAt) }}</td>
-              <td class="py-3 pr-4 whitespace-nowrap">
-                <div class="flex gap-2">
+              <td class="py-3 pr-4">
+                <div class="flex flex-wrap gap-2">
                   <button class="btn btn-sm btn-secondary" @click="toggleCodeReveal(card)">
                     {{ isCodeRevealed(card) ? t('giftCards.hideCode') : t('giftCards.showCode') }}
                   </button>
                   <button class="btn btn-sm btn-secondary" @click="copyCode(card.code)">{{ t('giftCards.copy') }}</button>
+                  <button
+                    v-if="canRevokeCard(card)"
+                    class="btn btn-sm btn-danger"
+                    :disabled="revokingId !== null"
+                    @click="revokeCard(card)"
+                  >
+                    {{ revokingId === card.id ? t('giftCards.revoking') : t('giftCards.revoke') }}
+                  </button>
                 </div>
               </td>
             </tr>
@@ -398,6 +456,19 @@ onMounted(async () => {
             </tr>
           </tbody>
         </table>
+      </div>
+
+      <div v-if="totalPages > 1" class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-themed pt-4 text-sm text-themed-muted">
+        <span>{{ t('orders.totalRecords', { count: totalCards }) }}</span>
+        <div class="flex items-center gap-2">
+          <button class="btn btn-sm btn-secondary" :disabled="loading || pageNumber <= 1" @click="goPage(pageNumber - 1)">
+            {{ t('orders.prevPage') }}
+          </button>
+          <span class="font-mono tabular-nums">{{ pageNumber }} / {{ totalPages }}</span>
+          <button class="btn btn-sm btn-secondary" :disabled="loading || pageNumber >= totalPages" @click="goPage(pageNumber + 1)">
+            {{ t('orders.nextPage') }}
+          </button>
+        </div>
       </div>
     </section>
   </div>

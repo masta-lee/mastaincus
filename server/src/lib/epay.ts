@@ -5,6 +5,7 @@
 
 import crypto from 'crypto'
 import { assertSafeHttpUrl, safeFetch } from './outbound-security.js'
+import { readLimitedTextResponse } from './http-response.js'
 
 // SDK 版本类型
 export type EpayVersion = 'v1' | 'v2'
@@ -228,14 +229,16 @@ export class EpayCoreV1 implements IEpayClient {
       const response = await safeFetch(url, {
         method: 'GET',
         headers: { 'Accept': 'application/json' },
-        redirect: 'manual'
+        redirect: 'manual',
+        signal: AbortSignal.timeout(15_000)
       }, 'Epay API URL')
-      
+
       if (!response.ok) {
+        await response.body?.cancel().catch(() => {})
         return { success: false, paid: false, error: `HTTP错误: ${response.status}` }
       }
-      
-      const data = await response.json() as Record<string, unknown>
+
+      const data = JSON.parse(await readLimitedTextResponse(response, 'Epay order query response', 262144)) as Record<string, unknown>
       
       // 检查返回状态码
       if (data.code !== 1) {

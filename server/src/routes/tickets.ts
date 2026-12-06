@@ -9,7 +9,7 @@
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import * as ticketDb from '../db/tickets.js'
-import { ticketUploadBudget, beginTicketUploadProcessing, completeTicketUploadProcessing } from '../lib/request-budget.js'
+import { ticketUploadBudget, beginTicketUploadProcessing, completeTicketUploadProcessing, limitTicketPayload } from '../lib/request-budget.js'
 import * as db from '../db/index.js'
 import { prisma } from '../db/prisma.js'
 import { getAllAdminUserIds } from '../db/users.js'
@@ -168,6 +168,7 @@ export default async function ticketsRoutes(fastify: FastifyInstance) {
    */
   fastify.post('/', {
     onRequest: [fastify.authenticate, ticketUploadBudget],
+    preParsing: [limitTicketPayload],
     bodyLimit: TICKET_UPLOAD_BODY_LIMIT
   }, async (request: FastifyRequest, reply: FastifyReply) => {
     const { user } = request
@@ -636,6 +637,7 @@ export default async function ticketsRoutes(fastify: FastifyInstance) {
     Params: { id: string }
   }>('/:id/messages', {
     onRequest: [fastify.authenticate, ticketUploadBudget],
+    preParsing: [limitTicketPayload],
     bodyLimit: TICKET_UPLOAD_BODY_LIMIT
   }, async (request: FastifyRequest<{
     Params: { id: string }

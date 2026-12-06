@@ -11,6 +11,7 @@ import { setTimeout as waitForReconnect } from 'node:timers/promises'
 import { X509Certificate } from 'node:crypto'
 import type { ConnectionOptions } from 'node:tls'
 import { readBoundedResponse } from './bounded-response.js'
+import { createTerminalRelay, type TerminalRelay } from './terminal-flow-control.js'
 import type { Host } from '../types/database.js'
 import { resolveCertificatePair } from './incus/certificate-paths.js'
 
@@ -60,6 +61,9 @@ export const TERMINAL_CONFIG = {
     heartbeatTimeout: 30000,           // 心跳超时 30秒（给足够时间响应）
     idleTimeout: 12 * 60 * 60 * 1000,  // 空闲超时 12 小时（SSH 风格长连接）
     maxMessageSize: 1048576,           // 最大消息 1MB
+    highWatermarkBytes: 1024 * 1024,   // 1MB 暂停上游读取（背压高水位）
+    lowWatermarkBytes: 256 * 1024,     // 256KB 恢复上游读取（背压低水位）
+    maxBufferedBytes: 16 * 1024 * 1024,// 16MB 单向缓冲硬上限，防止单慢连接拖垮唯一后端内存
     reconnectDelay: 1000,              // 重连延迟
     maxReconnectAttempts: 10,          // 最大重连次数
 }
@@ -84,6 +88,9 @@ export interface TerminalSession {
     incusReconnectAttempts: number
     reconnectGeneration: number
     reconnectCancellation: AbortController | null
+    clientToIncusRelay?: TerminalRelay
+    incusToClientRelay?: TerminalRelay
+    clientToControlRelay?: TerminalRelay
     authorizeConnection?: <T>(open: () => Promise<T>) => Promise<T>
 }
 
@@ -245,8 +252,15 @@ function waitForTerminalSocket(socket: WsWebSocket, signal?: AbortSignal): Promi
 }
 
 function cleanupIncusSockets(session: TerminalSession): void {
+    session.incusWebSocket?.removeAllListeners()
+    session.controlWebSocket?.removeAllListeners()
+    session.clientToIncusRelay?.dispose()
+    session.incusToClientRelay?.dispose()
+    session.clientToControlRelay?.dispose()
+    session.clientToIncusRelay = undefined
+    session.incusToClientRelay = undefined
+    session.clientToControlRelay = undefined
     if (session.incusWebSocket) {
-        session.incusWebSocket.removeAllListeners()
         try {
             if (session.incusWebSocket.readyState === session.incusWebSocket.OPEN || session.incusWebSocket.readyState === session.incusWebSocket.CONNECTING) {
                 session.incusWebSocket.close()
@@ -258,7 +272,6 @@ function cleanupIncusSockets(session: TerminalSession): void {
     }
 
     if (session.controlWebSocket) {
-        session.controlWebSocket.removeAllListeners()
         try {
             if (session.controlWebSocket.readyState === session.controlWebSocket.OPEN || session.controlWebSocket.readyState === session.controlWebSocket.CONNECTING) {
                 session.controlWebSocket.close()
@@ -271,15 +284,20 @@ function cleanupIncusSockets(session: TerminalSession): void {
 }
 
 function bindIncusSocketHandlers(session: TerminalSession, dataWs: WsWebSocket, controlWs: WsWebSocket | null): void {
+    const limits = { highWatermarkBytes: TERMINAL_CONFIG.highWatermarkBytes, lowWatermarkBytes: TERMINAL_CONFIG.lowWatermarkBytes, maxBufferedBytes: TERMINAL_CONFIG.maxBufferedBytes }
+    const fail = (reason: string) => closeTerminalSession(session.id, reason)
+    session.clientToIncusRelay = createTerminalRelay(session.clientWebSocket, dataWs, reason => {
+        if (reason === 'Terminal data send failed') void reconnectIncusConnection(session.id, reason)
+        else fail(reason)
+    }, limits)
+    session.incusToClientRelay = createTerminalRelay(dataWs, session.clientWebSocket, fail, limits)
+    if (controlWs) session.clientToControlRelay = createTerminalRelay(session.clientWebSocket, controlWs, reason => {
+        if (reason === 'Terminal data send failed') void reconnectIncusConnection(session.id, reason)
+        else fail(reason)
+    }, limits)
     dataWs.on('message', (data: Buffer) => {
         session.lastActivity = Date.now()
-        if (session.clientWebSocket.readyState === session.clientWebSocket.OPEN) {
-            try {
-                session.clientWebSocket.send(data)
-            } catch (err) {
-                console.debug('[Terminal] Failed to send terminal data to client:', err)
-            }
-        }
+        session.incusToClientRelay?.forward(data)
     })
 
     dataWs.on('pong', () => {
@@ -740,12 +758,7 @@ export async function createTerminalSession(
                         }
                     })
                     if (currentControlWs && currentControlWs.readyState === currentControlWs.OPEN) {
-                        try {
-                            currentControlWs.send(resizeCmd)
-                        } catch (err) {
-                            // resize 命令发送失败，非关键错误，静默忽略
-                            console.debug(`[Terminal] Failed to send resize command:`, err)
-                        }
+                        session.clientToControlRelay?.forward(resizeCmd)
                     }
                     return
                 }
@@ -757,12 +770,7 @@ export async function createTerminalSession(
         // 转发到 Incus
         const currentDataWs = session.incusWebSocket
         if (currentDataWs && currentDataWs.readyState === currentDataWs.OPEN) {
-            try {
-                currentDataWs.send(data)
-            } catch (err) {
-                // 发送失败（可能连接已关闭），静默忽略
-                console.debug(`[Terminal] Failed to send to Incus:`, err)
-            }
+            session.clientToIncusRelay?.forward(data)
         }
     })
 
@@ -912,6 +920,23 @@ export function closeInstanceSessions(instanceId: number, reason: string = 'Inst
         closeTerminalSession(sessionId, reason)
     }
     return sessionsToClose.length
+}
+
+/** Revoke only the former owner's channels, including in-flight openings.
+ * A duplicate transfer receipt must not disconnect the new owner's session.
+ */
+export function instanceUserSessionIds(instanceId: number, userId: number, ...collections: Iterable<[string, { instanceId: number; userId: number }]>[]): string[] {
+    const ids = new Set<string>()
+    for (const sessions of collections) for (const [id, session] of sessions) {
+        if (session.instanceId === instanceId && session.userId === userId) ids.add(id)
+    }
+    return [...ids]
+}
+
+export function closeInstanceUserSessions(instanceId: number, userId: number, reason = 'Instance ownership transferred'): number {
+    const ids = instanceUserSessionIds(instanceId, userId, openingSessions, activeSessions)
+    for (const id of ids) closeTerminalSession(id, reason)
+    return ids.length
 }
 
 /**

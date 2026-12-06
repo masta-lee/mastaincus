@@ -493,7 +493,7 @@ function getProviderInfo(provider: string): ProviderInfo {
   border: 1px solid color-mix(in srgb, #dc2626 24%, transparent);
 }
 
-:global(.dark) .admin-auth-error {
+:is(:global(.dark)) .admin-auth-error {
   color: #f87171;
 }
 

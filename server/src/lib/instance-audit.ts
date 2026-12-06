@@ -1,3 +1,6 @@
+import { isMainThread } from 'node:worker_threads'
+import { AuditComputationError, runAuditComputation, type AuditWorkerOptions } from './audit-worker.js'
+
 export type AuditSeverity = 'info' | 'low' | 'medium' | 'high'
 export type AuditFindingTarget = 'process' | 'network' | 'startup' | 'capability'
 export type AuditRuleTarget = 'process' | 'network' | 'startup'
@@ -294,12 +297,49 @@ function buildFindingId(prefix: string, index: number, ruleId: string): string {
   return `${prefix}-${index}-${ruleId}`
 }
 
+const MAX_AUDIT_REGEX_PATTERN_LENGTH = 500
+
+/** Only the isolated worker may compile an untrusted pattern. */
+export function validateAuditRegexSyntax(pattern: string): void {
+  if (isMainThread) throw new AuditComputationError('AUDIT_REGEX_WORKER_REQUIRED', 500)
+  if (typeof pattern !== 'string' || !pattern.trim() || pattern.trim().length > MAX_AUDIT_REGEX_PATTERN_LENGTH) throw new AuditComputationError('AUDIT_REGEX_LENGTH_INVALID', 400)
+  new RegExp(pattern.trim())
+}
+
+export async function assertSafeAuditRegexPattern(pattern: string, options: AuditWorkerOptions = {}): Promise<void> {
+  if (typeof pattern !== 'string' || !pattern.trim() || pattern.trim().length > MAX_AUDIT_REGEX_PATTERN_LENGTH) throw new AuditComputationError('AUDIT_REGEX_LENGTH_INVALID', 400)
+  await runAuditComputation(import.meta.url, { kind: 'regex', pattern }, options)
+}
+
+export async function analyzeAuditDataSafely(input: Parameters<typeof analyzeAuditData>[0], options: AuditWorkerOptions = {}): Promise<ReturnType<typeof analyzeAuditData>> {
+  const collections = [input.processes, input.connections, input.startupItems, input.rules ?? [], input.ignores ?? []]
+  let characters = 0
+  if ((input.rules?.length ?? 0) > 512) throw new AuditComputationError('AUDIT_COMPUTE_LIMIT', 413)
+  for (const rows of collections) {
+    if (!Array.isArray(rows) || rows.length > 1024) throw new AuditComputationError('AUDIT_COMPUTE_LIMIT', 413)
+    for (const row of rows) {
+      for (const field of Object.values(row)) {
+        if (typeof field === 'string') characters += field.length
+        else if (Array.isArray(field)) for (const part of field) if (typeof part === 'string') characters += part.length
+      }
+      if (characters > 2 * 1024 * 1024) throw new AuditComputationError('AUDIT_COMPUTE_LIMIT', 413)
+    }
+  }
+  const value = await runAuditComputation<{ result: ReturnType<typeof analyzeAuditData>; processes: AuditProcess[]; startupItems: AuditStartupItem[] }>(import.meta.url, { kind: 'analysis', input }, options)
+  // Preserve the existing per-row annotations without sharing mutable objects
+  // with the worker. No truncation or altered matching semantics are needed.
+  input.processes.forEach((row, index) => { row.findings = value.processes[index].findings })
+  input.startupItems.forEach((row, index) => { row.findings = value.startupItems[index].findings })
+  return value.result
+}
+
 function findMatch(rule: AuditRuleDefinition, text: string): string | null {
   if (!rule.enabled) return null
   const patternText = rule.patternText.trim()
   if (!patternText) return null
 
   if (rule.matchType === 'regex') {
+    if (isMainThread && rule.source === 'custom') throw new AuditComputationError('AUDIT_REGEX_WORKER_REQUIRED', 500)
     try {
       const regex = new RegExp(patternText, rule.caseSensitive ? '' : 'i')
       const match = text.match(regex)

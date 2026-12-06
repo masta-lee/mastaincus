@@ -38,7 +38,7 @@ setInterval(() => {
       actionTickets.delete(token)
     }
   }
-}, 60 * 1000)
+}, 60 * 1000).unref()
 
 function createTicket<T extends ActionTicket>(ticket: T): string {
   const token = nanoid(32)
@@ -166,6 +166,17 @@ export function revokeActionTicketsForSession(sessionId: string): number {
   let revoked = 0
   for (const [token, data] of actionTickets.entries()) {
     if (data.sessionId === sessionId) {
+      actionTickets.delete(token)
+      revoked += 1
+    }
+  }
+  return revoked
+}
+
+export function revokeTerminalTicketsForInstance(instanceId: number, userId?: number): number {
+  let revoked = 0
+  for (const [token, data] of actionTickets.entries()) {
+    if (data.type === 'terminal' && data.instanceId === instanceId && (userId === undefined || data.userId === userId)) {
       actionTickets.delete(token)
       revoked += 1
     }

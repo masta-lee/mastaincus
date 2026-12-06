@@ -16,6 +16,8 @@ import * as trafficDb from '../db/traffic.js'
 import { sendTrafficWarningNotification, sendTrafficThrottledNotification } from './traffic-notifier.js'
 import { collectTrafficForInstanceWithClient } from './instance-traffic-collector.js'
 import { reconcileEffectiveBandwidth } from './traffic-bandwidth.js'
+import { createOperationBudget, drainAllWork, type OperationBudget } from '../lib/operation-budget.js'
+import { budgetIncusClient } from '../lib/incus/budget-client.js'
 import {
     calculateUserTrafficStatus,
     getEffectiveLimit,
@@ -104,27 +106,22 @@ async function getHostClient(host: {
     url: string
     certPath: string | null
     keyPath: string | null
-}): Promise<IncusClient | null> {
-    if (!host.certPath || !host.keyPath) {
-        return null
-    }
-
+}, budget?: OperationBudget): Promise<IncusClient | null> {
+    if (!host.certPath || !host.keyPath) return null
+    const connection = createOperationBudget(15000, budget?.signal)
     try {
         const startTime = Date.now()
-        const client = await getIncusClientFromPool({
-            id: host.id,
-            url: host.url,
-            certPath: host.certPath,
-            keyPath: host.keyPath
-        })
-        const duration = Date.now() - startTime
-        updateClientResponseTime(host.id, duration)
-        return client
+        const client = await connection.wait(getIncusClientFromPool({
+            id: host.id, url: host.url, certPath: host.certPath, keyPath: host.keyPath
+        }, undefined, connection.remaining()))
+        updateClientResponseTime(host.id, Date.now() - startTime)
+        return budget ? budgetIncusClient(client, budget) : client
     } catch (error) {
+        if (budget?.signal.aborted) throw budget.signal.reason
         console.error(`[Traffic] Failed to get client for host ${host.id}:`, error)
         recordClientError(host.id)
         return null
-    }
+    } finally { connection.close() }
 }
 
 /**
@@ -137,8 +134,10 @@ async function collectInstanceTraffic(
         userId: number
         monthlyTrafficUsed: bigint
     },
-    client: IncusClient
+    client: IncusClient,
+    budget?: OperationBudget
 ): Promise<TrafficDelta | null> {
+    budget?.remaining()
     const result = await collectTrafficForInstanceWithClient({
         instanceId: instance.id,
         userId: instance.userId,
@@ -167,8 +166,10 @@ async function collectInstanceTraffic(
  */
 async function checkAndThrottle(
     instance: RunningTrafficInstance,
-    client: IncusClient
+    client: IncusClient,
+    budget?: OperationBudget
 ): Promise<void> {
+    budget?.remaining()
     const userQuota = instance.user.quota
     if (!userQuota) return
 
@@ -256,8 +257,10 @@ async function checkAndThrottle(
  */
 async function checkAndRestore(
     instance: RunningTrafficInstance,
-    client: IncusClient
+    client: IncusClient,
+    budget?: OperationBudget
 ): Promise<void> {
+    budget?.remaining()
     const userQuota = instance.user.quota
     if (!userQuota) return
 
@@ -294,7 +297,8 @@ async function checkAndRestore(
     }
 }
 
-async function reconcileTrafficState(instances: RunningTrafficInstance[]): Promise<void> {
+async function reconcileTrafficState(instances: RunningTrafficInstance[], budget?: OperationBudget): Promise<void> {
+    budget?.remaining()
     if (instances.length === 0) {
         return
     }
@@ -315,16 +319,18 @@ async function reconcileTrafficState(instances: RunningTrafficInstance[]): Promi
             url: host.url,
             certPath: host.certPath,
             keyPath: host.keyPath
-        })
+        }, budget)
 
         if (!client) continue
 
         const hostLimit = pLimit(CONCURRENCY_PER_HOST)
-        await Promise.all(
+        await drainAllWork(
             hostInstances.map(instance =>
                 hostLimit(async () => {
-                    await checkAndThrottle(instance, client)
-                    await checkAndRestore(instance, client)
+                    budget?.remaining()
+                    await checkAndThrottle(instance, client, budget)
+                    budget?.remaining()
+                    await checkAndRestore(instance, client, budget)
                 })
             )
         )
@@ -365,14 +371,39 @@ async function withTimeout<T>(
 /**
  * 主流量采集任务
  */
+let activeTrafficCollection: Promise<void> | null = null
+let activeTrafficBudget: OperationBudget | undefined
+let trafficStopping = false
+
+export async function stopTrafficScheduler(): Promise<void> {
+    trafficStopping = true
+    activeTrafficBudget?.close(new Error('TRAFFIC_SCHEDULER_STOPPING'))
+    if (activeTrafficCollection) await Promise.allSettled([activeTrafficCollection])
+}
+
 export async function runTrafficJob(): Promise<void> {
+    if (trafficStopping) return
+    if (activeTrafficCollection) {
+        console.log('[Traffic] Previous collection is still running; skip overlapping pass')
+        return
+    }
     console.log('[Traffic] Starting traffic collection job...')
     const startTime = Date.now()
+    const budget = createOperationBudget(JOB_TIMEOUT_MS)
+    activeTrafficBudget = budget
+    const work = trackScheduledWork(() => executeTrafficJob(startTime, budget))
+    activeTrafficCollection = work
+    void work.finally(() => {
+        budget.close()
+        if (activeTrafficCollection === work) activeTrafficCollection = null
+        if (activeTrafficBudget === budget) activeTrafficBudget = undefined
+    }).catch(() => {})
 
     try {
-        // 使用超时包装整个任务
+        // The timeout ends observation only. Admission remains closed until the
+        // actual collection has finished, so a slow host never multiplies scans.
         await withTimeout(
-            trackScheduledWork(() => executeTrafficJob(startTime)),
+            work,
             JOB_TIMEOUT_MS,
             `[Traffic] Job timeout after ${JOB_TIMEOUT_MS}ms`
         )
@@ -391,8 +422,10 @@ export async function runTrafficJob(): Promise<void> {
  * 执行流量采集任务（实际逻辑）
  * 高可用优化：按宿主机分批处理，控制并发
  */
-async function executeTrafficJob(startTime: number): Promise<void> {
+async function executeTrafficJob(startTime: number, budget: OperationBudget): Promise<void> {
+    budget.remaining()
     const instances = await trafficDb.getRunningInstancesForTraffic()
+    budget.remaining()
     console.log(`[Traffic] Found ${instances.length} running instances`)
 
     if (instances.length === 0) return
@@ -431,7 +464,7 @@ async function executeTrafficJob(startTime: number): Promise<void> {
             url: host.url,
             certPath: host.certPath,
             keyPath: host.keyPath
-        })
+        }, budget)
 
         if (!client) {
             return { deltas: [], success: 0, error: hostInstances.length }
@@ -441,9 +474,9 @@ async function executeTrafficJob(startTime: number): Promise<void> {
         const hostLimit = pLimit(CONCURRENCY_PER_HOST)
         
         // 并发采集该主机上的所有实例
-        const results = await Promise.all(
+        const results = await drainAllWork(
             hostInstances.map(instance =>
-                hostLimit(() => collectInstanceTraffic(instance, client))
+                hostLimit(() => collectInstanceTraffic(instance, client, budget))
             )
         )
 
@@ -467,7 +500,7 @@ async function executeTrafficJob(startTime: number): Promise<void> {
     const hostLimit = pLimit(HOST_CONCURRENCY)
     const hostEntries = Array.from(instancesByHost.entries())
     
-    const hostResults = await Promise.all(
+    const hostResults = await drainAllWork(
         hostEntries.map(([hostId, hostInstances]) =>
             hostLimit(() => collectHostTraffic(hostId, hostInstances))
         )
@@ -485,9 +518,11 @@ async function executeTrafficJob(startTime: number): Promise<void> {
     // 需要检查的实例：1) 有流量更新的实例 2) 当前处于限速状态的实例（可能因为配额调整而需要恢复）
     const instancesToCheckForThrottle = new Set<number>()
     
-    // 添加有流量更新的实例
+    // 添加有实际流量增量的实例（零增量正常实例不重复触发远端带宽仲裁）
     for (const delta of deltas) {
-        instancesToCheckForThrottle.add(delta.instanceId)
+        if (delta.totalDelta > 0n) {
+            instancesToCheckForThrottle.add(delta.instanceId)
+        }
     }
     
     // 添加当前处于限速状态的实例（可能需要恢复）
@@ -533,9 +568,11 @@ async function executeTrafficJob(startTime: number): Promise<void> {
             const instance = instanceMap.get(instanceId)
             if (instance?.user.quota) affectedUserIds.add(instance.userId)
         }
-        const extraTrafficUsedByUser = new Map(await Promise.all(Array.from(affectedUserIds, async userId => (
-            [userId, await trafficDb.syncUserExtraTrafficUsed(userId)] as const
-        ))))
+        const userSyncLimit = pLimit(5)
+        const extraTrafficUsedByUser = new Map(await drainAllWork(Array.from(affectedUserIds, userId => userSyncLimit(async () => {
+            budget.remaining()
+            return [userId, await trafficDb.syncUserExtraTrafficUsed(userId)] as const
+        }))))
 
         // 构建用于限速检查的实例列表
         const instancesToCheck = Array.from(instancesToCheckForThrottle)
@@ -565,7 +602,7 @@ async function executeTrafficJob(startTime: number): Promise<void> {
                 }
             })
 
-        await reconcileTrafficState(instancesToCheck)
+        await reconcileTrafficState(instancesToCheck, budget)
     }
 
     const duration = Date.now() - startTime
@@ -716,6 +753,9 @@ export async function runSystemCleanupJob(): Promise<void> {
  */
 export function startTrafficScheduler(): void {
     if (schedulerStarted) {
+        return
+    }
+    if (trafficStopping) {
         return
     }
 

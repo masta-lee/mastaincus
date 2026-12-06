@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import api from '@/api/admin'
 import { useToast } from '@/stores/toast'
+import { hostDetailPath } from '@/utils/app-paths-admin'
 import { availableFlagCountryCodes, getLocalizedCountryName } from '@/utils/countryDisplay'
 import { OnboardingCsvError, parseHostOnboardingCsv } from '@/utils/hostOnboardingCsv'
 import HostInventoryPanel from '@/components/host/HostInventoryPanel.vue'
@@ -351,7 +352,7 @@ onUnmounted(() => { disposed = true; ++addressSequence; clearTimeout(addressTime
             <div class="divide-y divide-gray-100 dark:divide-gray-800">
               <article v-for="node in batch.nodes" :key="node.id" class="p-4 grid grid-cols-1 md:grid-cols-[minmax(10rem,1fr)_minmax(14rem,2fr)_auto] gap-3 md:items-center">
                 <div class="min-w-0">
-                  <RouterLink v-if="node.hostId" :to="`/resources/hosts/${node.hostId}`" class="text-sm font-medium text-blue-600 dark:text-blue-400 break-all">{{ node.name }}</RouterLink>
+                  <RouterLink v-if="node.hostId" :to="hostDetailPath(node.hostId)" class="text-sm font-medium text-blue-600 dark:text-blue-400 break-all">{{ node.name }}</RouterLink>
                   <span v-else class="text-sm font-medium text-themed break-all">{{ node.name }}</span>
                   <p class="text-xs text-themed-muted font-mono mt-1" data-onboarding-current-ip>{{ node.currentPublicIp || node.publicIp }}</p>
                   <p v-if="node.currentPublicIp && node.currentPublicIp !== node.publicIp" class="mt-1 text-xs text-themed-muted">{{ t('hostIpSync.original') }}: <span class="font-mono">{{ node.publicIp }}</span></p>

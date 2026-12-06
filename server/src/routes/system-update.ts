@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'child_process'
-import { mkdir, readFile } from 'fs/promises'
+import { mkdir, open } from 'fs/promises'
 import { join, resolve, sep } from 'path'
 import { promisify } from 'util'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
@@ -230,8 +230,25 @@ export default async function systemUpdateRoutes(fastify: FastifyInstance) {
     }
 
     try {
-      const logs = await readFile(logPath, 'utf8')
-      return { logs: logs.slice(-200000) }
+      const file = await open(logPath, 'r')
+      try {
+        const info = await file.stat()
+        const maxBytes = 800000 // at most 200k four-byte UTF-8 characters
+        const readBytes = Math.min(info.size, maxBytes)
+        const start = Math.max(0, info.size - readBytes)
+        const buffer = Buffer.alloc(readBytes)
+        const { bytesRead } = await file.read(buffer, 0, readBytes, start)
+        let offset = 0
+        if (start > 0) {
+          while (offset < bytesRead && offset < 3 && (buffer[offset]! & 0b1100_0000) === 0b1000_0000) {
+            offset++
+          }
+        }
+        const logs = buffer.subarray(offset, bytesRead).toString('utf8')
+        return { logs: logs.slice(-200000) }
+      } finally {
+        await file.close()
+      }
     } catch {
       return { logs: '' }
     }

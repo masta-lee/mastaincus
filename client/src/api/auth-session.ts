@@ -5,7 +5,15 @@ import { buildApiUrl } from '@/utils/api-url'
 type Session = { aligned: boolean; current: () => boolean }
 type SessionRequest = InternalAxiosRequestConfig & { authSession?: Session; authRetried?: boolean }
 let refresh: { session: Session; promise: Promise<string> } | undefined
-let lastAttempt: { session: Session; time: number } | undefined
+let lastAttempt: { session: Session; token: string | null; time: number; unavailable: boolean } | undefined
+
+function refreshUnavailable() {
+  return { code: 'SESSION_REFRESH_UNAVAILABLE', message: 'Session refresh is temporarily unavailable, please retry', httpStatus: 503 }
+}
+function recentlyUnavailable(session: Session, token: string | null): boolean {
+  return !!lastAttempt?.unavailable && lastAttempt.session.current() && session.current() &&
+    lastAttempt.token === token && Date.now() - lastAttempt.time < 5000
+}
 
 function stateChanged() {
   return { code: 'AUTHENTICATION_STATE_CHANGED', message: 'Authentication state changed' }
@@ -26,10 +34,12 @@ function clearSession(session: Session, redirect: () => void) {
 function refreshToken(session: Session, redirect: () => void): Promise<string> {
   current(session)
   if (refresh?.session.current()) return refresh.promise
-  const original = claims(localStorage.getItem('token'))
+  const originalToken = localStorage.getItem('token')
+  const original = claims(originalToken)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 15_000)
-  lastAttempt = { session, time: Date.now() }
+  const attempt = { session, token: originalToken, time: Date.now(), unavailable: false }
+  lastAttempt = attempt
   const pending = { session, promise: Promise.resolve('') }
   pending.promise = (async () => {
     try {
@@ -53,6 +63,12 @@ function refreshToken(session: Session, redirect: () => void): Promise<string> {
       // A changed role invalidates operations prepared with the former role.
       current(session)
       return data.token as string
+    } catch (error) {
+      if (lastAttempt === attempt && session.current() && (error as { code?: string }).code !== 'UNAUTHORIZED') {
+        attempt.unavailable = true
+        attempt.time = Date.now()
+      }
+      throw error
     } finally {
       clearTimeout(timer)
       if (refresh === pending) refresh = undefined
@@ -88,6 +104,8 @@ export function bindAuthSession(http: AxiosInstance, redirect: () => void) {
       }
     }
     current(session)
+    const remainingExpiry = claims(token)?.exp
+    if (!authEndpoint && remainingExpiry && remainingExpiry * 1000 <= Date.now() && recentlyUnavailable(session, token)) throw refreshUnavailable()
     if (token) request.headers.set('Authorization', `Bearer ${token}`)
     else request.headers.delete('Authorization')
     return transport(request)
@@ -103,6 +121,11 @@ export function bindAuthSession(http: AxiosInstance, redirect: () => void) {
     const data = error.response?.data
     const isAuthEndpoint = /^\/auth\/(?:login|register|refresh|check-2fa|logout)(?:[/?]|$)/.test(request.url || '')
     if (error.response?.status === 401 && !isAuthEndpoint && localStorage.getItem('token')) {
+      if (data?.code === 'ACCOUNT_BANNED' || data?.code === 'SESSION_INVALIDATED') {
+        clearSession(session, redirect)
+        return Promise.reject({ code: data.code, message: data.error || 'Session invalidated' })
+      }
+      if (recentlyUnavailable(session, localStorage.getItem('token'))) return Promise.reject(refreshUnavailable())
       if (request.authRetried) {
         clearSession(session, redirect)
         return Promise.reject({ ...data, code: data?.code || 'UNAUTHORIZED', message: data?.error || 'Unauthorized' })

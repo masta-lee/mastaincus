@@ -7,6 +7,7 @@ import { useToast } from '@/stores/toast'
 import SkeletonLoader from '@/components/SkeletonLoader.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 import FlagIcon from '@/components/FlagIcon.vue'
+import { translateError } from '@/utils/errorHandler'
 
 const { t } = useI18n()
 const themeStore = useThemeStore()
@@ -175,7 +176,7 @@ async function handleAccept(transfer: Transfer) {
     toast.success(t('transfer.messages.acceptSuccess'))
     await Promise.all([loadTransfers(true), loadPendingCount()])
   } catch (error: any) {
-    toast.error(error?.message || t('common.error'))
+    toast.error(translateError(error) || t('common.error'))
     await loadTransfers(true)
   } finally {
     actionLoading.value = null
@@ -190,7 +191,7 @@ function openRejectModal(transfer: Transfer) {
 
 async function handleReject() {
   if (!rejectingTransferId.value) return
-  
+
   rejectLoading.value = true
   try {
     await api.transfers.reject(rejectingTransferId.value, rejectReason.value || undefined)
@@ -198,7 +199,7 @@ async function handleReject() {
     showRejectModal.value = false
     await Promise.all([loadTransfers(true), loadPendingCount()])
   } catch (error: any) {
-    toast.error(error?.message || t('common.error'))
+    toast.error(translateError(error) || t('common.error'))
   } finally {
     rejectLoading.value = false
   }
@@ -206,14 +207,14 @@ async function handleReject() {
 
 async function handleCancel(transfer: Transfer) {
   if (!confirm(t('transfer.actions.cancel') + '?')) return
-  
+
   actionLoading.value = transfer.id
   try {
     await api.transfers.cancel(transfer.id)
     toast.success(t('transfer.messages.cancelSuccess'))
     await loadTransfers(true)
   } catch (error: any) {
-    toast.error(error?.message || t('common.error'))
+    toast.error(translateError(error) || t('common.error'))
   } finally {
     actionLoading.value = null
   }
@@ -221,14 +222,14 @@ async function handleCancel(transfer: Transfer) {
 
 async function handlePush(transfer: Transfer) {
   if (!confirm(t(transfer.status === 'processing' ? 'common.retry' : 'transfer.actions.push') + '?')) return
-  
+
   pushLoading.value = transfer.id
   try {
     await api.transfers.push(transfer.id)
     toast.success(t('transfer.messages.pushSuccess'))
     await Promise.all([loadTransfers(true), loadPendingCount()])
   } catch (error: any) {
-    toast.error(error?.message || t('common.error'))
+    toast.error(translateError(error) || t('common.error'))
     await loadTransfers(true)
   } finally {
     pushLoading.value = null

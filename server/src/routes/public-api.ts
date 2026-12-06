@@ -1,5 +1,5 @@
 import { instanceTermExpired } from '../lib/instance-expiry.js'
-import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import { renewalRequest, readRenewalItems, RenewalRequestError, type RenewalRequest } from '../db/renewal-requests.js'
 import { restoreRenewalResult } from '../db/billing-operations.js'
 import type { BalanceAdjustmentRequestStatus, BalanceAdjustmentRequestType, BalanceLogType, BillingRecordType, InstanceStatus, Prisma, RechargeStatus, TicketPriority, TicketStatus } from '@prisma/client'
@@ -22,6 +22,8 @@ import {
   TICKET_UPLOAD_BODY_LIMIT,
   uploadTicketImages
 } from '../lib/ticket-attachments.js'
+import { beginTicketUploadProcessing, completeTicketUploadProcessing, ticketUploadBudget, limitTicketPayload } from '../lib/request-budget.js'
+import { canUserAccessPackage } from '../db/package-shares.js'
 
 const MAX_PAGE_SIZE = 100
 const MIN_PUBLIC_TICKET_SUBJECT_LENGTH = 2
@@ -1230,6 +1232,8 @@ export default async function publicApiRoutes(fastify: FastifyInstance) {
     if (!sort) return reply.code(400).send({ error: 'Invalid sort', code: 'INVALID_PUBLIC_API_SORT' })
     const where = {
       active: true,
+      globalShared: true,
+      hidden: false,
       plans: { some: { isActive: true } }
     }
     const [total, packages] = await Promise.all([
@@ -1304,6 +1308,12 @@ export default async function publicApiRoutes(fastify: FastifyInstance) {
       }
     })
     if (!pkg) return reply.code(404).send({ error: 'Product not found', code: 'PRODUCT_NOT_FOUND' })
+    if (!pkg.globalShared || pkg.hidden) {
+      const canAccess = apiToken.user.role === 'admin' || pkg.userId === apiToken.userId || await canUserAccessPackage(apiToken.userId, pkg.id) || Boolean(
+        await prisma.instance.findFirst({ where: { userId: apiToken.userId, packageId: pkg.id, status: { not: 'deleted' } }, select: { id: true } })
+      )
+      if (!canAccess) return reply.code(404).send({ error: 'Product not found', code: 'PRODUCT_NOT_FOUND' })
+    }
     await createLog(apiToken.userId, LogModule.PLUGIN, 'public_api.product_read', `Public API ${apiToken.source} read product #${id}`, LogResult.SUCCESS)
     return {
       data: {
@@ -2004,13 +2014,27 @@ export default async function publicApiRoutes(fastify: FastifyInstance) {
     }
   })
 
+  type AuthenticatedPublicTicketRequest = FastifyRequest & {
+    publicApiTicketAuth?: NonNullable<Awaited<ReturnType<typeof authenticatePublicApiRequest>>>
+  }
+
+  async function authenticatePublicTicketWriteOnRequest(request: FastifyRequest, reply: FastifyReply) {
+    const apiToken = await authenticatePublicApiRequest(request, reply, 'tickets:write')
+    if (!apiToken) return
+    ;(request as AuthenticatedPublicTicketRequest).publicApiTicketAuth = apiToken
+  }
+
   fastify.post<{ Body: PublicApiCreateTicketBody }>('/tickets', {
+    onRequest: [authenticatePublicTicketWriteOnRequest, ticketUploadBudget],
+    preParsing: [limitTicketPayload],
     bodyLimit: TICKET_UPLOAD_BODY_LIMIT,
     config: { rateLimit: PUBLIC_API_RATE_LIMITS.ticketCreate }
   }, async (request, reply) => {
-    const apiToken = await authenticatePublicApiRequest(request, reply, 'tickets:write')
+    const apiToken = (request as AuthenticatedPublicTicketRequest).publicApiTicketAuth
+      ?? await authenticatePublicApiRequest(request, reply, 'tickets:write')
     if (!apiToken) return
 
+    beginTicketUploadProcessing(request)
     let uploadedAttachments: CreateTicketMessageAttachmentData[] = []
 
     try {
@@ -2150,6 +2174,8 @@ export default async function publicApiRoutes(fastify: FastifyInstance) {
         throw error
       }
       return reply.code(400).send({ error: error.message, code: 'INVALID_TICKET_ATTACHMENT' })
+    } finally {
+      completeTicketUploadProcessing(request)
     }
   })
 
@@ -2263,14 +2289,18 @@ export default async function publicApiRoutes(fastify: FastifyInstance) {
   })
 
   fastify.post<{ Params: PublicApiIdParams; Body: PublicApiTicketReplyBody }>('/tickets/:id/replies', {
+    onRequest: [authenticatePublicTicketWriteOnRequest, ticketUploadBudget],
+    preParsing: [limitTicketPayload],
     bodyLimit: TICKET_UPLOAD_BODY_LIMIT,
     config: { rateLimit: PUBLIC_API_RATE_LIMITS.ticketReply }
   }, async (request, reply) => {
-    const apiToken = await authenticatePublicApiRequest(request, reply, 'tickets:write')
+    const apiToken = (request as AuthenticatedPublicTicketRequest).publicApiTicketAuth
+      ?? await authenticatePublicApiRequest(request, reply, 'tickets:write')
     if (!apiToken) return
     const id = parsePositiveId(request.params.id)
     if (!id) return reply.code(400).send({ error: 'Invalid ticket id', code: 'INVALID_TICKET_ID' })
 
+    beginTicketUploadProcessing(request)
     let uploadedAttachments: CreateTicketMessageAttachmentData[] = []
 
     try {
@@ -2375,6 +2405,8 @@ export default async function publicApiRoutes(fastify: FastifyInstance) {
         throw error
       }
       return reply.code(400).send({ error: error.message, code: 'INVALID_TICKET_ATTACHMENT' })
+    } finally {
+      completeTicketUploadProcessing(request)
     }
   })
 

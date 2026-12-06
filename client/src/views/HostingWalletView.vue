@@ -1050,9 +1050,15 @@ onMounted(async () => {
             >
               <!-- 无实例信息的紧凑卡片（提现、扣余额等） -->
               <div v-if="!log.instance" class="flex items-center justify-between gap-2 px-4 py-3">
-                <div class="flex items-center gap-2">
+                <div class="flex items-center gap-2 flex-wrap">
                   <span :class="['badge', getActionTypeBadgeClass(log.actionType)]">
                     {{ getActionTypeLabel(log.actionType) }}
+                  </span>
+                  <span v-if="log.frozen" class="text-xs font-medium text-amber-600 dark:text-amber-400">
+                    {{ t('hostingWallet.logs.status.frozen') }}
+                  </span>
+                  <span v-else-if="log.actionType === 'purchase' || log.actionType === 'renew' || log.actionType === 'upgrade'" class="text-xs text-themed-muted">
+                    {{ t('hostingWallet.logs.status.unfrozen') }}
                   </span>
                   <span :class="['font-mono font-semibold text-sm', log.amount >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400']">
                     {{ log.amount >= 0 ? '+' : '' }}{{ formatMoney(log.amount) }}
@@ -1064,11 +1070,19 @@ onMounted(async () => {
               <!-- 有实例信息的详细卡片 -->
               <template v-else>
                 <div class="px-4 pt-3 pb-2">
-                  <!-- 第一行：类型 + 金额 -->
+                  <!-- 第一行：类型 + 冻结状态 + 金额 -->
                   <div class="flex items-center justify-between gap-2 mb-2">
-                    <span :class="['badge', getActionTypeBadgeClass(log.actionType)]">
-                      {{ getActionTypeLabel(log.actionType) }}
-                    </span>
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <span :class="['badge', getActionTypeBadgeClass(log.actionType)]">
+                        {{ getActionTypeLabel(log.actionType) }}
+                      </span>
+                      <span v-if="log.frozen" class="text-xs font-medium text-amber-600 dark:text-amber-400">
+                        {{ t('hostingWallet.logs.status.frozen') }}
+                      </span>
+                      <span v-else class="text-xs text-themed-muted">
+                        {{ t('hostingWallet.logs.status.unfrozen') }}
+                      </span>
+                    </div>
                     <span :class="['font-mono font-semibold text-sm', log.amount >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400']">
                       {{ log.amount >= 0 ? '+' : '' }}{{ formatMoney(log.amount) }}
                     </span>

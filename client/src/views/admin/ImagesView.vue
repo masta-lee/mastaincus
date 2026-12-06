@@ -117,6 +117,7 @@ function getInstanceTypeBadgeClass(instanceType?: string): string {
   return 'bg-gray-100 text-gray-700 ring-1 ring-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:ring-gray-700'
 }
 
+const loadError = ref('')
 // 加载镜像列表
 async function loadImages(background = false): Promise<void> {
   const sequence = ++listSequence, generation = viewGeneration, context = auth.captureAuthentication()
@@ -129,11 +130,14 @@ async function loadImages(background = false): Promise<void> {
     if (!active || generation !== viewGeneration || sequence !== listSequence || !context.current() || !auth.isAdmin) return
     if (!response.success || !Array.isArray(response.images)) throw Error('IMAGE_LIST_INVALID')
     images.value = response.images || []
+    loadError.value = ''
     refreshFailures = 0
   } catch (err: any) {
     if (!active || generation !== viewGeneration || sequence !== listSequence || !context.current()) return
     refreshFailures++
-    if (!background) toast.error(err.message || t('admin.images.loadFailed'))
+    const message = err?.message || t('admin.images.loadFailed')
+    loadError.value = message
+    if (!background) toast.error(message)
     if ([401, 403].includes(err.response?.status || err.status)) { pauseDownloads(); return }
   } finally {
     if (active && generation === viewGeneration && sequence === listSequence && context.current()) {
@@ -328,13 +332,27 @@ onBeforeUnmount(pauseDownloads)
       </div>
 
       <!-- Images List -->
+      <div v-if="loadError && images.length > 0" role="alert" class="card flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+        <span class="text-rose-600 dark:text-rose-400">{{ loadError }}</span>
+        <button type="button" class="btn-secondary min-h-11" @click="loadImages(false)">
+          {{ t('common.retry') }}
+        </button>
+      </div>
       <div v-if="filteredImages.length === 0" class="card p-12 text-center text-themed-muted">
-        <span class="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-themed-secondary text-themed-faint">
-          <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909M18 15.75h.008v.008H18v-.008zM6 6h12a2.25 2.25 0 012.25 2.25v9A2.25 2.25 0 0118 19.5H6a2.25 2.25 0 01-2.25-2.25v-9A2.25 2.25 0 016 6z" />
-          </svg>
-        </span>
-        {{ images.length === 0 ? t('admin.images.noImages') : t('admin.images.noImagesForArchitecture') }}
+        <template v-if="loadError && images.length === 0">
+          <p role="alert" class="text-sm font-medium text-rose-600 dark:text-rose-400">{{ loadError }}</p>
+          <button type="button" class="btn-secondary mt-4 min-h-11" @click="loadImages(false)">
+            {{ t('common.retry') }}
+          </button>
+        </template>
+        <template v-else>
+          <span class="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-themed-secondary text-themed-faint">
+            <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909M18 15.75h.008v.008H18v-.008zM6 6h12a2.25 2.25 0 012.25 2.25v9A2.25 2.25 0 0118 19.5H6a2.25 2.25 0 01-2.25-2.25v-9A2.25 2.25 0 016 6z" />
+            </svg>
+          </span>
+          {{ images.length === 0 ? t('admin.images.noImages') : t('admin.images.noImagesForArchitecture') }}
+        </template>
       </div>
 
       <template v-else>
@@ -528,78 +546,88 @@ onBeforeUnmount(pauseDownloads)
 
     <!-- Modal -->
     <Teleport to="body">
-      <div v-if="showModal" class="image-cache-editor fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div
+        v-if="showModal"
+        class="image-cache-editor fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4"
+        @keydown.esc="!saving && (showModal = false)"
+      >
         <div class="absolute inset-0 bg-black/50" @click="showModal = false"></div>
-        <div class="relative w-full max-w-lg overflow-hidden rounded-xl border border-themed bg-themed-surface shadow-2xl">
-          <div class="p-6">
-            <h3 class="mb-5 text-base font-semibold text-themed">{{ modalTitle }}</h3>
-            
-            <form class="space-y-4" @submit.prevent="saveImage">
-              <div>
-                <label class="block text-xs text-themed-muted mb-1.5">{{ t('admin.images.fields.name') }} *</label>
-                <input v-model="form.name" type="text" class="input" :placeholder="t('admin.images.placeholder.name')" />
-              </div>
-              
-              <div>
-                <label class="block text-xs text-themed-muted mb-1.5">{{ t('admin.images.fields.remoteAlias') }} *</label>
-                <input v-model="form.remoteAlias" type="text" class="input font-mono" :placeholder="t('admin.images.placeholder.remoteAlias')" />
-                <p class="text-xs text-themed-muted mt-1">{{ t('admin.images.hint.remoteAlias') }}</p>
-              </div>
-              
-              <div class="grid grid-cols-2 gap-4">
-                <div>
-                  <label class="block text-xs text-themed-muted mb-1.5">{{ t('admin.images.fields.osType') }}</label>
-                  <input v-model="form.osType" type="text" class="input" />
-                </div>
-                <div>
-                  <label class="block text-xs text-themed-muted mb-1.5">{{ t('admin.images.fields.architecture') }}</label>
-                  <select v-model="form.architecture" class="input">
-                    <option v-for="option in architectureOptions" :key="option.value" :value="option.value">
-                      {{ option.label }}
-                    </option>
-                  </select>
-                </div>
-              </div>
-              
-              <div>
-                <label class="block text-xs text-themed-muted mb-1.5">{{ t('admin.images.fields.instanceType') }}</label>
-                <select v-model="form.instanceType" class="input">
-                  <option value="both">{{ t('admin.images.typeBoth') }}</option>
-                  <option value="container">{{ t('admin.images.typeContainer') }}</option>
-                  <option value="vm">{{ t('admin.images.typeVm') }}</option>
-                </select>
-                <p class="text-xs text-themed-muted mt-1">{{ t('admin.images.hint.instanceType') }}</p>
-              </div>
-              
-              <div>
-                <label class="block text-xs text-themed-muted mb-1.5">{{ t('admin.images.fields.icon') }} *</label>
-                <select v-model="form.icon" class="input">
-                  <option value="">{{ t('admin.images.placeholder.icon') }}</option>
-                  <option v-for="icon in iconOptions" :key="icon" :value="icon">{{ icon }}</option>
-                </select>
-              </div>
-              
-              <div>
-                <label class="block text-xs text-themed-muted mb-1.5">{{ t('admin.images.fields.sortOrder') }}</label>
-                <input v-model.number="form.sortOrder" type="number" class="input" min="0" />
-                <p class="text-xs text-themed-muted mt-1">{{ t('admin.images.hint.sortOrder') }}</p>
-              </div>
-              
-              <div class="flex items-center gap-2">
-                <input :id="'hidden'" v-model="form.hidden" type="checkbox" class="w-4 h-4 rounded" />
-                <label :for="'hidden'" class="text-sm text-themed-secondary cursor-pointer">{{ t('admin.images.fields.hidden') }}</label>
-              </div>
-              
-              <div class="flex justify-end gap-3 pt-4">
-                <button type="button" class="btn-secondary" @click="showModal = false">{{ t('common.cancel') }}</button>
-                <button type="submit" class="btn-primary" :disabled="saving">
-                  <span v-if="saving" class="loading-spinner w-4 h-4 mr-2"></span>
-                  {{ isEditMode ? t('common.save') : t('common.create') }}
-                </button>
-              </div>
-            </form>
+        <form
+          class="image-cache-editor-dialog relative flex max-h-[calc(100dvh-1.5rem)] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-themed bg-themed-surface shadow-2xl sm:max-h-[calc(100dvh-2rem)]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="image-editor-modal-title"
+          @submit.prevent="saveImage"
+        >
+          <div class="shrink-0 border-b border-themed px-4 py-3.5 sm:px-6 sm:py-4">
+            <h3 id="image-editor-modal-title" class="text-base font-semibold text-themed">{{ modalTitle }}</h3>
           </div>
-        </div>
+
+          <div class="image-cache-editor-body min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5">
+            <div>
+              <label class="block text-xs text-themed-muted mb-1.5">{{ t('admin.images.fields.name') }} *</label>
+              <input v-model="form.name" type="text" class="input" :placeholder="t('admin.images.placeholder.name')" />
+            </div>
+
+            <div>
+              <label class="block text-xs text-themed-muted mb-1.5">{{ t('admin.images.fields.remoteAlias') }} *</label>
+              <input v-model="form.remoteAlias" type="text" class="input font-mono" :placeholder="t('admin.images.placeholder.remoteAlias')" />
+              <p class="text-xs text-themed-muted mt-1">{{ t('admin.images.hint.remoteAlias') }}</p>
+            </div>
+
+            <div class="grid grid-cols-2 gap-4">
+              <div class="min-w-0">
+                <label class="block text-xs text-themed-muted mb-1.5">{{ t('admin.images.fields.osType') }}</label>
+                <input v-model="form.osType" type="text" class="input" />
+              </div>
+              <div class="min-w-0">
+                <label class="block text-xs text-themed-muted mb-1.5">{{ t('admin.images.fields.architecture') }}</label>
+                <select v-model="form.architecture" class="input">
+                  <option v-for="option in architectureOptions" :key="option.value" :value="option.value">
+                    {{ option.label }}
+                  </option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs text-themed-muted mb-1.5">{{ t('admin.images.fields.instanceType') }}</label>
+              <select v-model="form.instanceType" class="input">
+                <option value="both">{{ t('admin.images.typeBoth') }}</option>
+                <option value="container">{{ t('admin.images.typeContainer') }}</option>
+                <option value="vm">{{ t('admin.images.typeVm') }}</option>
+              </select>
+              <p class="text-xs text-themed-muted mt-1">{{ t('admin.images.hint.instanceType') }}</p>
+            </div>
+
+            <div>
+              <label class="block text-xs text-themed-muted mb-1.5">{{ t('admin.images.fields.icon') }} *</label>
+              <select v-model="form.icon" class="input">
+                <option value="">{{ t('admin.images.placeholder.icon') }}</option>
+                <option v-for="icon in iconOptions" :key="icon" :value="icon">{{ icon }}</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="block text-xs text-themed-muted mb-1.5">{{ t('admin.images.fields.sortOrder') }}</label>
+              <input v-model.number="form.sortOrder" type="number" class="input" min="0" />
+              <p class="text-xs text-themed-muted mt-1">{{ t('admin.images.hint.sortOrder') }}</p>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <input :id="'hidden'" v-model="form.hidden" type="checkbox" class="w-4 h-4 rounded" />
+              <label :for="'hidden'" class="text-sm text-themed-secondary cursor-pointer">{{ t('admin.images.fields.hidden') }}</label>
+            </div>
+          </div>
+
+          <div class="flex shrink-0 justify-end gap-3 border-t border-themed bg-themed-surface px-4 py-3.5 sm:px-6 sm:py-4">
+            <button type="button" class="btn-secondary min-h-11" @click="showModal = false">{{ t('common.cancel') }}</button>
+            <button type="submit" class="btn-primary min-h-11" :disabled="saving">
+              <span v-if="saving" class="loading-spinner w-4 h-4 mr-2"></span>
+              {{ isEditMode ? t('common.save') : t('common.create') }}
+            </button>
+          </div>
+        </form>
       </div>
     </Teleport>
   </div>
@@ -667,7 +695,25 @@ onBeforeUnmount(pauseDownloads)
   box-shadow: none !important;
 }
 .nimbus-view :deep(.btn-primary)::before,
-.nimbus-view :deep(.btn-primary)::after { display: none !important; }
+.nimbus-view :deep(.btn-primary)::after,
+.image-cache-editor :deep(.btn-primary)::before,
+.image-cache-editor :deep(.btn-primary)::after { display: none !important; }
+.image-cache-editor {
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100vh;
+  max-height: 100dvh;
+}
+.image-cache-editor-dialog {
+  max-height: calc(100vh - 1.5rem);
+  max-height: calc(100dvh - 1.5rem);
+}
+@media (min-width: 640px) {
+  .image-cache-editor-dialog {
+    max-height: calc(100vh - 2rem);
+    max-height: calc(100dvh - 2rem);
+  }
+}
 .nimbus-view :deep(.image-distro-icon) { filter: grayscale(1); }
 :global(.dark .kawaii-route-admin-images .image-distro-icon) { filter: grayscale(1) brightness(1.8); }
 .nimbus-view h1 { font-weight: 600; }
@@ -675,7 +721,10 @@ onBeforeUnmount(pauseDownloads)
 @media (prefers-reduced-motion: reduce) {
   .nimbus-view *,
   .nimbus-view *::before,
-  .nimbus-view *::after {
+  .nimbus-view *::after,
+  .image-cache-editor *,
+  .image-cache-editor *::before,
+  .image-cache-editor *::after {
     transition-duration: 0.001ms !important;
     animation-duration: 0.001ms !important;
   }

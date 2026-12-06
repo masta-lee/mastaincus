@@ -17,6 +17,7 @@ import { stopProxySiteOperationWorker } from './workers/proxySiteOperationWorker
 import { stopSessionCleanup, closeAllSessions } from './lib/terminal-proxy.js'
 import { stopManagedSchedules, scheduleInterval, trackScheduledWork } from './services/scheduler-lifecycle.js'
 import { closeApplicationHttp } from './lib/http-shutdown.js'
+import { stopTrafficScheduler } from './services/traffic-scheduler.js'
 import { stopBillingScheduler } from './services/billing-scheduler.js'
 import { stopMailExpiryScheduler } from './services/mail-expiry-scheduler.js'
 import { stopSystemMonitor } from './services/system-monitor.js'
@@ -559,7 +560,7 @@ function beginBackgroundShutdown(): Promise<void> {
   stopSystemMonitor()
   stopSessionCleanup()
   closeAllSessions('Server shutdown')
-  backgroundShutdown = Promise.allSettled([stopManagedSchedules(), stopBillingScheduler(), stopMailExpiryScheduler(),
+  backgroundShutdown = Promise.allSettled([stopManagedSchedules(), stopTrafficScheduler(), stopBillingScheduler(), stopMailExpiryScheduler(),
     stopTicketAutoCloseScheduler(), stopPlatformBackupScheduler(), stopHostNotificationEmailWorker(), stopProxySiteOperationWorker(),
     stopCheckoutWorker(), stopHostOnboardingWorker(), stopHostRepairWorker(), stopSecurityHardeningWorker(),
     stopSystemImageCacheWorker(), stopPoolResourceReconciliation(), stopPoolDiskPreparation(), stopUserCleanupWorker(),

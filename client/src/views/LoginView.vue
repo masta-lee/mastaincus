@@ -13,6 +13,7 @@ import { buildApiUrl } from '@/utils/api-url'
 import { forgotPasswordPath, registerPath } from '@/utils/app-paths'
 import { getDemoLoginAccount } from '@/utils/demo-login'
 import { useReveal } from '@/composables/useReveal'
+import { translateError } from '@/utils/errorHandler'
 
 const router = useRouter()
 const route = useRoute()
@@ -150,7 +151,7 @@ async function handleLogin(): Promise<void> {
     const safeRedirect = getSafeRedirectUrl(route.query.redirect as string, '/dashboard')
     await router.replace(safeRedirect)
   } catch (err: any) {
-    error.value = err?.message || String(err)
+    error.value = translateError(err)
     // 如果验证码错误，清空验证码让用户重新输入
     if (useRecoveryCode.value) {
       recoveryCode.value = ''

@@ -5,6 +5,7 @@ import api from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import SensitiveVerificationModal from '@/components/SensitiveVerificationModal.vue'
 import { loginPath } from '@/utils/app-paths'
+import { translateError } from '@/utils/errorHandler'
 
 const { t } = useI18n()
 const authStore = useAuthStore()
@@ -143,7 +144,7 @@ async function updatePassword(): Promise<void> {
       showVerificationModal.value = true
       return
     }
-    passwordError.value = error?.message || t('profile.password.updateFailed')
+    passwordError.value = translateError(error) || t('profile.password.updateFailed')
   } finally {
     passwordLoading.value = false
   }
@@ -165,7 +166,7 @@ async function onVerificationSuccess(): Promise<void> {
       confirmPasswordUpdate()
     } catch (error: any) {
       if (!context.current()) return
-      passwordError.value = error?.message || t('profile.password.updateFailed')
+      passwordError.value = translateError(error) || t('profile.password.updateFailed')
       // 如果当前密码错误，清空待处理状态
       if (error?.code === 'INVALID_CREDENTIALS' || error?.message?.includes('Current password is incorrect')) {
         clearPending()

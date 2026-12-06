@@ -824,19 +824,19 @@ function riskToneClass(severity: string): string {
   background-color: #e11d48;
 }
 
-:global(.dark) .chart-bar-blue {
+:is(:global(.dark)) .chart-bar-blue {
   background-color: #60a5fa;
 }
 
-:global(.dark) .chart-bar-emerald {
+:is(:global(.dark)) .chart-bar-emerald {
   background-color: #34d399;
 }
 
-:global(.dark) .chart-bar-amber {
+:is(:global(.dark)) .chart-bar-amber {
   background-color: #fbbf24;
 }
 
-:global(.dark) .chart-bar-rose {
+:is(:global(.dark)) .chart-bar-rose {
   background-color: #fb7185;
 }
 

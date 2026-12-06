@@ -210,9 +210,18 @@ export async function restoreBandwidth(
 ): Promise<void> {
     const instance = await getInstance(client, instanceName)
     const devices = instance.devices || {}
+    let changed = false
 
     for (const [deviceName, device] of Object.entries(devices)) {
         if (device.type === 'nic') {
+            const currentIngress = (device['limits.ingress'] as string | undefined) ?? null
+            const currentEgress = (device['limits.egress'] as string | undefined) ?? null
+            const targetIngress = limitsIngress || null
+            const targetEgress = limitsEgress || null
+            if (currentIngress === targetIngress && currentEgress === targetEgress) {
+                continue
+            }
+            changed = true
             const updatedDevice = { ...device }
 
             if (limitsIngress) {
@@ -231,6 +240,7 @@ export async function restoreBandwidth(
         }
     }
 
+    if (!changed) return
     await updateInstance(client, instanceName, { devices })
 }
 

@@ -43,10 +43,30 @@ function getInitialLocale(): Locale {
 // 匯出支援的語言列表
 export { supportedLocales }
 
+const sharedDateTimeFormat = {
+    short: {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+    },
+    long: {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+    },
+} as const
+
 const i18n = createI18n({
     legacy: false, // 使用 Composition API 模式
     locale: getInitialLocale(),
     fallbackLocale: 'en',
+    datetimeFormats: {
+        'zh-CN': sharedDateTimeFormat,
+        'zh-TW': sharedDateTimeFormat,
+        'en': sharedDateTimeFormat,
+    },
     messages: {
         'zh-CN': zhCN,
         'zh-TW': zhTW,

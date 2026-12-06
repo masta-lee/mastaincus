@@ -95,7 +95,8 @@ import {
   type AuditRuleMatchType,
   type AuditRuleTarget,
   type AuditSeverity,
-  analyzeAuditData,
+  analyzeAuditDataSafely,
+  assertSafeAuditRegexPattern,
   buildConnectionAuditCommand,
   buildProcessAuditCommand,
   buildStartupAuditCommand,
@@ -103,6 +104,9 @@ import {
   parseProcesses,
   parseStartupItems
 } from '../lib/instance-audit.js'
+import { OutboundTargetValidationError, assertSafeHttpUrl, revalidatingLookup } from '../lib/outbound-security.js'
+import { AuditComputationError } from '../lib/audit-worker.js'
+import { registeredHostVerificationTls } from '../lib/host-verification-identity.js'
 import { provisionManagedInstanceAsync } from '../lib/managed-instance-provision.js'
 import { finalizeManagedCleanupForDeletion } from '../lib/managed-cleanup-identity.js'
 import type { InstanceStatus } from '@prisma/client'
@@ -442,9 +446,26 @@ function normalizeAuditFindingTarget(value: unknown): AuditFindingTarget | null 
   return AUDIT_FINDING_TARGETS.has(value as AuditFindingTarget) ? value as AuditFindingTarget : null
 }
 
-function validateAuditRegex(matchType: AuditRuleMatchType, pattern: string): void {
+async function validateAuditRegex(matchType: AuditRuleMatchType, pattern: string, actorId: number): Promise<void> {
   if (matchType !== 'regex') return
-  new RegExp(pattern)
+  await assertSafeAuditRegexPattern(pattern, { actorId })
+}
+
+const HOST_VERIFY_TIMEOUT_MS = 15_000
+const HOST_VERIFY_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+async function readBoundedIncusVerifyText(body: AsyncIterable<Uint8Array>): Promise<string> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of body) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += buf.length
+    if (total > HOST_VERIFY_MAX_RESPONSE_BYTES) {
+      throw new Error('HOST_VERIFY_RESPONSE_TOO_LARGE')
+    }
+    chunks.push(buf)
+  }
+  return Buffer.concat(chunks, total).toString('utf8')
 }
 
 function toCustomAuditRuleDefinition(rule: any): AuditRuleDefinition {
@@ -1050,6 +1071,13 @@ export default async function hostRoutes(fastify: FastifyInstance) {
     if (!hostAddressValidation.valid) {
       return reply.code(400).send({ error: hostAddressValidation.message })
     }
+    if (request.user.role !== 'admin') {
+      try {
+        await assertSafeHttpUrl(urlValidation.sanitized || url, 'Host URL')
+      } catch (err) {
+        return reply.code(400).send({ error: err instanceof OutboundTargetValidationError ? '托管宿主机地址必须是公网可访问地址' : 'Host URL is invalid' })
+      }
+    }
 
     if (location) {
       const locationValidation = validateName(location, 'Location', 1, 100)
@@ -1621,7 +1649,7 @@ export default async function hostRoutes(fastify: FastifyInstance) {
     // 检查是否有待验证的安装会话（证书模式不再需要 installToken，但保留过期检查）
     const fullHost = await prisma.host.findUnique({
       where: { id: hostId },
-      select: { installTokenExpire: true, url: true, isInstalled: true, installPending: true, certPath: true, keyPath: true }
+      select: { userId: true, installTokenExpire: true, url: true, isInstalled: true, installPending: true, certPath: true, keyPath: true, serverCertificate: true, serverFingerprint: true }
     })
 
     if (fullHost?.isInstalled) {
@@ -1651,33 +1679,41 @@ export default async function hostRoutes(fastify: FastifyInstance) {
       return reply.code(400).send({ error: '安装会话已过期，请删除宿主机后重新创建' })
     }
 
-    // 直接使用存储的 url 字段，无需重新拼接（避免 IPv6 地址丢失方括号的问题）
-    const urlObj = new URL(host.url)
+    // First verification needs identity established through the authenticated
+    // installer/onboarding path. A TLS response cannot establish its own trust.
+    if (!fullHost) return reply.code(404).send(apiError(ErrorCode.HOST_NOT_FOUND))
+    if (fullHost.userId !== user.id && user.role !== 'admin') return reply.code(403).send(apiError(ErrorCode.FORBIDDEN))
+    let tlsIdentity: ReturnType<typeof registeredHostVerificationTls>
+    try { tlsIdentity = registeredHostVerificationTls(fullHost) }
+    catch {
+      return reply.code(409).send({ code: 'HOST_TLS_IDENTITY_REQUIRED', error: '尚未取得受信的 Incus 身份，请先完成自动接入；原身份与安装进度保持，不接受首次连接提供的新身份' })
+    }
+    const urlObj = new URL(fullHost.url)
     const hostPort = urlObj.port || '8443'
     const baseUrl = `${urlObj.protocol}//${urlObj.host}`
+    const enforcePublicHostTarget = user.role !== 'admin'
+    if (enforcePublicHostTarget) {
+      try { await assertSafeHttpUrl(baseUrl, 'Host URL') }
+      catch { return reply.code(400).send({ error: '托管宿主机地址必须是公网可访问地址' }) }
+    }
 
-    // 准备证书路径
-    const { certPath, keyPath } = getPanelCertificatePaths()
-
-    let cert: Buffer
-    let key: Buffer
-
-    try {
-      cert = readFileSync(certPath)
-      key = readFileSync(keyPath)
-    } catch (err) {
+    const defaults = getPanelCertificatePaths()
+    const certPath = fullHost.certPath || defaults.certPath
+    const keyPath = fullHost.keyPath || defaults.keyPath
+    let cert: Buffer, key: Buffer
+    try { cert = readFileSync(certPath); key = readFileSync(keyPath) }
+    catch (err) {
       request.log.error(err, 'Failed to read panel certificate files')
       return reply.code(500).send({ error: '面板证书文件读取失败，请检查服务器配置' })
     }
-
-    // 创建 undici Agent（携带面板的 Client 证书）
     const panelAgent = new Agent({
-      connect: {
-        cert,
-        key,
-        rejectUnauthorized: false  // 首次连接必须忽略宿主机的自签名证书错误
-      }
+      connect: { cert, key, ...tlsIdentity, timeout: HOST_VERIFY_TIMEOUT_MS,
+        ...(enforcePublicHostTarget ? { lookup: revalidatingLookup } : {}) },
+      headersTimeout: HOST_VERIFY_TIMEOUT_MS,
+      bodyTimeout: HOST_VERIFY_TIMEOUT_MS
     })
+    const verificationController = new AbortController()
+    const verificationSignal = AbortSignal.any([verificationController.signal, AbortSignal.timeout(HOST_VERIFY_TIMEOUT_MS)])
 
     try {
       // 证书模式：证书已在安装脚本中导入，直接测试连接
@@ -1686,13 +1722,14 @@ export default async function hostRoutes(fastify: FastifyInstance) {
       // 直接获取资源信息（测试连接）
       const resourcesUrl = `${baseUrl}/1.0/resources`
       const serverInfoUrl = `${baseUrl}/1.0`
-      
+
       const resourcesRes = await undiciRequest(resourcesUrl, {
         method: 'GET',
-        dispatcher: panelAgent
+        dispatcher: panelAgent,
+        signal: verificationSignal
       })
-      const resourcesText = await resourcesRes.body.text()
-      
+      const resourcesText = await readBoundedIncusVerifyText(resourcesRes.body)
+
       // 只在解析失败时记录错误日志
       let resourcesData
       try {
@@ -1704,15 +1741,17 @@ export default async function hostRoutes(fastify: FastifyInstance) {
           statusCode: resourcesRes.statusCode,
           error: `解析响应失败: ${resourcesText.substring(0, 200)}`
         })
-        throw new Error(`无效的响应: ${resourcesText.substring(0, 100)}`)
+        throw new Error(enforcePublicHostTarget ? '宿主机未返回有效的 Incus 资源信息' : `无效的响应: ${resourcesText.substring(0, 100)}`)
       }
-      const resources = resourcesData?.metadata || {}
+      if (resourcesRes.statusCode !== 200 || resourcesData?.type !== 'sync' || !resourcesData.metadata || typeof resourcesData.metadata !== 'object' || Array.isArray(resourcesData.metadata)) throw new Error('HOST_VERIFY_RESPONSE_INVALID')
+      const resources = resourcesData.metadata
 
       const serverInfoRes = await undiciRequest(serverInfoUrl, {
         method: 'GET',
-        dispatcher: panelAgent
+        dispatcher: panelAgent,
+        signal: verificationSignal
       })
-      const serverInfoText = await serverInfoRes.body.text()
+      const serverInfoText = await readBoundedIncusVerifyText(serverInfoRes.body)
       let serverInfoData
       try {
         serverInfoData = JSON.parse(serverInfoText)
@@ -1723,8 +1762,9 @@ export default async function hostRoutes(fastify: FastifyInstance) {
           statusCode: serverInfoRes.statusCode,
           error: `解析响应失败: ${serverInfoText.substring(0, 200)}`
         })
-        throw new Error(`无效的服务器信息响应: ${serverInfoText.substring(0, 100)}`)
+        throw new Error(enforcePublicHostTarget ? '宿主机未返回有效的 Incus 服务信息' : `无效的服务器信息响应: ${serverInfoText.substring(0, 100)}`)
       }
+      if (serverInfoRes.statusCode !== 200 || serverInfoData?.type !== 'sync' || serverInfoData?.metadata?.auth !== 'trusted') throw new Error('HOST_VERIFY_RESPONSE_INVALID')
       const hostArchitecture = normalizeArchitecture(
         serverInfoData?.metadata?.environment?.kernel_architecture ||
         serverInfoData?.metadata?.environment?.architectures?.[0]
@@ -1781,10 +1821,20 @@ export default async function hostRoutes(fastify: FastifyInstance) {
           request.log.info(`Auto-detected host IPv6: ${detectedIpv6} for host ${host.name}`)
         }
       }
-      await prisma.host.update({
-        where: { id: hostId },
-        data: updateData
-      })
+      verificationSignal.throwIfAborted()
+      await prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM hosts WHERE id = ${hostId} FOR UPDATE`
+        const current = await tx.host.findUnique({ where: { id: hostId } })
+        const actor = await tx.user.findUnique({ where: { id: user.id }, select: { role: true } })
+        if (!current || !await authorizeUserWrite(tx, user.id, user) || actor?.role !== user.role ||
+          (current.userId !== user.id && actor.role !== 'admin') || current.userId !== fullHost.userId || current.isInstalled ||
+          current.url !== fullHost.url || current.certPath !== fullHost.certPath || current.keyPath !== fullHost.keyPath ||
+          current.serverCertificate !== fullHost.serverCertificate || current.serverFingerprint !== fullHost.serverFingerprint ||
+          current.installTokenExpire?.getTime() !== fullHost.installTokenExpire?.getTime() ||
+          current.installTokenExpire && current.installTokenExpire.getTime() <= Date.now()) throw new Error('HOST_VERIFY_CONTEXT_CHANGED')
+        verificationSignal.throwIfAborted()
+        await tx.host.update({ where: { id: hostId }, data: updateData })
+      }, { maxWait: 2000, timeout: 5000 })
 
       await createLog(
         user.id,
@@ -1808,6 +1858,8 @@ export default async function hostRoutes(fastify: FastifyInstance) {
     } catch (err: any) {
       const errorMessage = err.message || String(err)
       request.log.error({ err, baseUrl }, 'Host verification failed')
+      if (errorMessage === 'HOST_VERIFY_CONTEXT_CHANGED') return reply.code(409).send({ code: errorMessage, error: '宿主身份、安装会话或当前权限已改变，验证结果未提交；请刷新后重试' })
+      if (verificationSignal.aborted) return reply.code(408).send({ code: 'HOST_VERIFY_TIMEOUT', error: '宿主验证超过期限，未标记接入成功，请稍后重试' })
 
       // 根据错误类型返回友好提示
       if (errorMessage.includes('ECONNREFUSED')) {
@@ -1830,7 +1882,7 @@ export default async function hostRoutes(fastify: FastifyInstance) {
         error: `连接失败：${errorMessage}`
       })
     } finally {
-      // 关闭 agent
+      verificationController.abort()
       await panelAgent.close()
     }
   })
@@ -2370,6 +2422,13 @@ export default async function hostRoutes(fastify: FastifyInstance) {
       const hostAddressValidation = validateIpOrDomain(new URL(urlValidation.sanitized || updates.url).hostname, 'Host address')
       if (!hostAddressValidation.valid) {
         return reply.code(400).send({ error: hostAddressValidation.message })
+      }
+      if (request.user.role !== 'admin') {
+        try {
+          await assertSafeHttpUrl(urlValidation.sanitized || updates.url, 'Host URL')
+        } catch (err) {
+          return reply.code(400).send({ error: err instanceof OutboundTargetValidationError ? '托管宿主机地址必须是公网可访问地址' : 'Host URL is invalid' })
+        }
       }
     }
 
@@ -7398,8 +7457,9 @@ export default async function hostRoutes(fastify: FastifyInstance) {
     const matchType = request.body.matchType !== undefined ? normalizeAuditMatchType(request.body.matchType) : baseRule.matchType
     const pattern = request.body.pattern !== undefined ? request.body.pattern.trim() : baseRule.patternText
     try {
-      validateAuditRegex(matchType, pattern)
-    } catch {
+      await validateAuditRegex(matchType, pattern, user.id)
+    } catch (error) {
+      if (error instanceof AuditComputationError && error.statusCode !== 400) return reply.code(error.statusCode).send({ code: error.code, error: '审查计算暂未完成，请稍后重试' })
       return reply.code(400).send({ error: '正则表达式无效' })
     }
 
@@ -7517,8 +7577,9 @@ export default async function hostRoutes(fastify: FastifyInstance) {
     const matchType = normalizeAuditMatchType(request.body.matchType)
     const pattern = request.body.pattern.trim()
     try {
-      validateAuditRegex(matchType, pattern)
-    } catch {
+      await validateAuditRegex(matchType, pattern, user.id)
+    } catch (error) {
+      if (error instanceof AuditComputationError && error.statusCode !== 400) return reply.code(error.statusCode).send({ code: error.code, error: '审查计算暂未完成，请稍后重试' })
       return reply.code(400).send({ error: '正则表达式无效' })
     }
 
@@ -7589,8 +7650,9 @@ export default async function hostRoutes(fastify: FastifyInstance) {
     if (request.body.enabled !== undefined) data.enabled = Boolean(request.body.enabled)
 
     try {
-      validateAuditRegex(data.matchType || existing.matchType, data.pattern || existing.pattern)
-    } catch {
+      await validateAuditRegex(data.matchType || existing.matchType, data.pattern || existing.pattern, user.id)
+    } catch (error) {
+      if (error instanceof AuditComputationError && error.statusCode !== 400) return reply.code(error.statusCode).send({ code: error.code, error: '审查计算暂未完成，请稍后重试' })
       return reply.code(400).send({ error: '正则表达式无效' })
     }
 
@@ -7874,7 +7936,7 @@ export default async function hostRoutes(fastify: FastifyInstance) {
         getAuditRuleDefinitions(hostId),
         getAuditIgnores(hostId, instance.id)
       ])
-      const analysis = analyzeAuditData({
+      const analysis = await analyzeAuditDataSafely({
         processes,
         connections,
         startupItems,
@@ -7883,7 +7945,7 @@ export default async function hostRoutes(fastify: FastifyInstance) {
           ...ignore,
           targetType: normalizeAuditFindingTarget(ignore.targetType)
         }))
-      })
+      }, { actorId: user.id })
       const ignoredCount = analysis.findings.filter(finding => finding.ignored).length
       const scan = await prisma.instanceAuditScan.create({
         data: {

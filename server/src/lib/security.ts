@@ -35,6 +35,7 @@ interface LoginAttempt {
 }
 
 const loginAttempts = new Map<string, LoginAttempt>()
+const MAX_LOGIN_ATTEMPT_ENTRIES = 10_000
 
 const LOGIN_CONFIG = {
     maxAttempts: 5,
@@ -42,12 +43,25 @@ const LOGIN_CONFIG = {
     attemptWindow: 5 * 60 * 1000   // 5分钟内的尝试计数
 }
 
+function normalizeLoginLockKey(ip: string, username: string): string {
+    return `${ip}:${username.trim().toLowerCase()}`
+}
+
+function pruneExpiredLoginAttempts(now = Date.now()): void {
+    for (const [key, attempt] of loginAttempts.entries()) {
+        const lockExpired = attempt.lockedUntil !== null && now >= attempt.lockedUntil
+        const windowExpired = attempt.lockedUntil === null && (now - attempt.lastAttempt > LOGIN_CONFIG.attemptWindow)
+        if (lockExpired || windowExpired) {
+            loginAttempts.delete(key)
+        }
+    }
+}
 
 /**
  * 检查登录是否被锁定
  */
 export function checkLoginLock(ip: string, username: string): { locked: boolean; retryAfter?: number } {
-    const key = `${ip}:${username}`
+    const key = normalizeLoginLockKey(ip, username)
     const attempt = loginAttempts.get(key)
 
     if (!attempt) {
@@ -73,13 +87,28 @@ export function checkLoginLock(ip: string, username: string): { locked: boolean;
  * 记录登录失败
  */
 export function recordLoginFailure(ip: string, username: string): void {
-    const key = `${ip}:${username}`
+    const key = normalizeLoginLockKey(ip, username)
     const now = Date.now()
     const attempt = loginAttempts.get(key)
 
+    if (!attempt && loginAttempts.size >= MAX_LOGIN_ATTEMPT_ENTRIES) {
+        pruneExpiredLoginAttempts(now)
+        if (loginAttempts.size >= MAX_LOGIN_ATTEMPT_ENTRIES) {
+            // Only evict unlocked stale attempts; never evict an active lock.
+            for (const [candidateKey, candidate] of loginAttempts.entries()) {
+                if (!candidate.lockedUntil || now >= candidate.lockedUntil) {
+                    loginAttempts.delete(candidateKey)
+                    break
+                }
+            }
+        }
+    }
+
     if (!attempt || (now - attempt.lastAttempt > LOGIN_CONFIG.attemptWindow)) {
         // 新的尝试周期
-        loginAttempts.set(key, { count: 1, lastAttempt: now, lockedUntil: null })
+        if (loginAttempts.size < MAX_LOGIN_ATTEMPT_ENTRIES) {
+            loginAttempts.set(key, { count: 1, lastAttempt: now, lockedUntil: null })
+        }
         return
     }
 
@@ -99,7 +128,7 @@ export function recordLoginFailure(ip: string, username: string): void {
  * 清除登录失败记录（登录成功时调用）
  */
 export function clearLoginFailure(ip: string, username: string): void {
-    const key = `${ip}:${username}`
+    const key = normalizeLoginLockKey(ip, username)
     loginAttempts.delete(key)
 }
 
@@ -587,6 +616,7 @@ const EXPORT_TASK_TTL = 30 * 60 * 1000  // 30分钟（毫秒）
 // 定期清理过期数据（每5分钟执行一次）
 setInterval(() => {
     const now = Date.now()
+    pruneExpiredLoginAttempts(now)
     // 清理过期导出任务
     for (const [id, task] of exportTaskStore.entries()) {
         if (task.expiresAt < now) {

@@ -101,8 +101,13 @@ function findLocaleObjectRange(source: string, key: string, indent: number, star
   if (!match || match.index === undefined) return null
 
   const valueStart = start + match.index + match[0].length
-  const objectStart = source.indexOf('{', valueStart)
-  if (objectStart === -1 || objectStart >= end) return null
+  const lineEnd = source.indexOf('\n', valueStart)
+  const propertyLineEnd = lineEnd === -1 || lineEnd > end ? end : lineEnd
+  let firstValueChar = valueStart
+  while (firstValueChar < propertyLineEnd && /\s/.test(source[firstValueChar])) firstValueChar += 1
+  if (source[firstValueChar] !== '{') return null
+
+  const objectStart = firstValueChar
   const objectEnd = findMatchingBrace(source, objectStart)
   if (objectEnd === -1 || objectEnd >= end) return null
   return [objectStart, objectEnd + 1]
@@ -132,25 +137,69 @@ function keepLocaleObjectProperties(source: string, key: string, indent: number,
   return `${source.slice(0, contentStart)}\n${keptProperties}${source.slice(contentEnd)}`
 }
 
+function keepLocaleSubtreeAndScalars(
+  source: string,
+  key: string,
+  indent: number,
+  keepKeys: string[],
+  start = 0,
+  end = source.length
+): string {
+  const range = findLocaleObjectRange(source, key, indent, start, end)
+  if (!range) return source
+
+  const contentStart = range[0] + 1
+  const contentEnd = range[1] - 1
+  const content = source.slice(contentStart, contentEnd)
+  const childIndent = indent + 4
+  const spaces = ' '.repeat(childIndent)
+  const parts: string[] = []
+
+  for (const keepKey of keepKeys) {
+    const subRange = findLocaleObjectRange(content, keepKey, childIndent)
+    if (subRange) {
+      const propPattern = new RegExp(`^${spaces}${escapeRegExp(keepKey)}:\\s*`, 'm')
+      const propMatch = propPattern.exec(content.slice(0, subRange[0] + 1))
+      if (propMatch && propMatch.index !== undefined) {
+        let blockEnd = subRange[1]
+        if (content[blockEnd] === ',') blockEnd += 1
+        const block = content.slice(propMatch.index, blockEnd).trimEnd()
+        parts.push(`${block.endsWith(',') ? block : `${block},`}\n`)
+        continue
+      }
+    }
+    const scalarPattern = new RegExp(`^${spaces}${escapeRegExp(keepKey)}:\\s*[^\\r\\n]+`, 'm')
+    const scalarMatch = scalarPattern.exec(content)
+    if (scalarMatch?.[0]) {
+      const line = scalarMatch[0].trimEnd()
+      parts.push(`${line.endsWith(',') ? line : `${line},`}\n`)
+    }
+  }
+
+  if (parts.length === 0) return source
+  return `${source.slice(0, contentStart)}\n${parts.join('')}${source.slice(contentEnd)}`
+}
+
 function stripAdminOnlyLocaleMessages(source: string): string {
   let stripped = source
   const userOnlyTopLevelKeys = [
     'homeMapDemo',
     'freeSite',
     'publicSite',
-    'wallet',
     'vipBenefits',
     'hostingWallet',
     'friends',
     'transfers',
     'transfer',
-    'checkin',
-    'orders'
+    'checkin'
   ]
 
   for (const key of userOnlyTopLevelKeys) {
     stripped = removeLocaleObjectProperty(stripped, key, 4)
   }
+
+  stripped = keepLocaleSubtreeAndScalars(stripped, 'orders', 4, ['totalRecords', 'prevPage', 'nextPage'])
+  stripped = keepLocaleSubtreeAndScalars(stripped, 'wallet', 4, ['paymentMethods', 'status', 'showLotteryGift', 'showingLotteryGift'])
 
   const adminEntertainmentRemovedKeys = [
     'title',
@@ -284,7 +333,10 @@ function stripAdminOnlyLocaleMessages(source: string): string {
 }
 
 function stripUserOnlyLocaleMessages(source: string): string {
-  let stripped = removeLocaleObjectProperty(source, 'oss', 4)
+  let stripped = source.replace(
+    /^    oss:\s*ossMessages,\r?$/m,
+    '    oss: { protectionTitle: ossMessages.protectionTitle, protectionMessage: ossMessages.protectionMessage },'
+  )
   stripped = stripped.replace(/^import \{ (?:zhCN|zhTW|en) as instanceRenewalPrice \} from '\.\/instance-renewal-price'\r?\n/m, '')
     .replace(/^    instanceRenewalPrice,\r?\n/m, '')
   const adminOnlyTopLevelKeys = [

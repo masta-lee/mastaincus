@@ -554,7 +554,7 @@ async function syncUserExtraTrafficUsedInTransaction(
 ): Promise<bigint> {
     const quota = await tx.userQuota.findUnique({
         where: { userId },
-        select: { extraTrafficQuota: true }
+        select: { extraTrafficQuota: true, extraTrafficUsed: true }
     })
     if (!quota) return 0n
 
@@ -576,10 +576,9 @@ async function syncUserExtraTrafficUsedInTransaction(
     }, 0n)
     const extraTrafficUsed = consumed > quota.extraTrafficQuota ? quota.extraTrafficQuota : consumed
 
-    await tx.userQuota.update({
-        where: { userId },
-        data: { extraTrafficUsed }
-    })
+    if (quota.extraTrafficUsed !== extraTrafficUsed) {
+        await tx.userQuota.update({ where: { userId }, data: { extraTrafficUsed } })
+    }
     return extraTrafficUsed
 }
 

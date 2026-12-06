@@ -11,6 +11,7 @@ import { publicIpState } from '../lib/host-public-ip.js'
 import { portProtocolView } from './host-port-protocol.js'
 import type { IncusClient } from '../lib/incus/incus-client.js'
 import { hostMaintenanceBlocked } from '../lib/host-maintenance-gate.js'
+import { recoveryHeld } from './platform-backup-core.js'
 
 const include = { onboardingNode: { select: { status: true, managementIp: true } },
   agent: { select: { enabled: true, capabilities: true } } } as const
@@ -164,10 +165,11 @@ export async function prepareDedicatedIpv6Delivery(client: IncusClient, instance
   return delivery
 }
 
-export async function scanHostPublicIpv6(deps = publicIpv6SyncDependencies): Promise<void> {
+export async function scanHostPublicIpv6(deps = publicIpv6SyncDependencies, shouldStop: () => boolean = () => false): Promise<void> {
   const hosts = await prisma.host.findMany({ where: { singleTenant: true, ipv6Mode: 3, ipv6Subnet: null,
     onboardingNode: { is: { status: 'succeeded' } } }, select: { id: true }, orderBy: { id: 'asc' } })
   for (const host of hosts) {
+    if (shouldStop() || recoveryHeld()) break
     try { await syncHostPublicIpv6(host.id, {}, deps) }
     catch { console.warn(`[HostPublicIpv6] Check failed for host #${host.id}; will retry`) }
   }
@@ -176,7 +178,7 @@ export function startHostPublicIpv6Sync(): void {
   if (!stopped) return
   stopped = false
   const tick = () => {
-    scan = scanHostPublicIpv6().catch(() => console.warn('[HostPublicIpv6] Scan failed; will retry')).finally(() => {
+    scan = scanHostPublicIpv6(publicIpv6SyncDependencies, () => stopped).catch(() => console.warn('[HostPublicIpv6] Scan failed; will retry')).finally(() => {
       scan = undefined
       if (!stopped) { timer = setTimeout(tick, 60000); timer.unref() }
     })

@@ -389,7 +389,7 @@ watch([session, active, () => route.fullPath], () => {
 .purchase-empty { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 20px; min-height: 270px; padding: 32px 22px; color: var(--text-secondary); font-size: 14px; text-align: center; }
 .purchase-alert { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 14px 18px; border: 1px solid rgb(239 68 68 / 0.25); border-radius: 12px; background: rgb(239 68 68 / 0.045); color: #dc2626; font-size: 13px; line-height: 1.65; }
 .purchase-alert button { font-weight: 600; text-decoration: underline; flex-shrink: 0; }
-:global(.dark) .purchase-alert { color: #f87171; }
+:is(:global(.dark)) .purchase-alert { color: #f87171; }
 .purchase-options-move, .purchase-options-enter-active { transition: transform 180ms ease-out, opacity 180ms ease-out; }
 .purchase-options-enter-from { opacity: 0; transform: translateY(5px); }
 .purchase-number-enter-active { transition: transform 180ms ease-out, opacity 180ms ease-out; }

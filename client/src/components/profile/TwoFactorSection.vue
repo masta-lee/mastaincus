@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import api from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import SensitiveVerificationModal from '@/components/SensitiveVerificationModal.vue'
+import { translateError } from '@/utils/errorHandler'
 
 const { t } = useI18n()
 const authStore = useAuthStore()
@@ -178,7 +179,7 @@ async function startSetup() {
     recoveryCodes.value = res.recoveryCodes
     setupMode.value = true
   } catch (e: any) {
-    if (context.current()) error.value = e.message || t('profile.twoFactorAuth.initFailed')
+    if (context.current()) error.value = translateError(e) || t('profile.twoFactorAuth.initFailed')
   } finally {
     context.finish()
   }
@@ -203,7 +204,7 @@ async function confirmEnable() {
     qrCode.value = ''; secret.value = ''; recoveryCodes.value = []; verifyCode.value = ''
     showSuccess(t('profile.twoFactorAuth.enabledSuccess'), 3000)
   } catch (e: any) {
-    if (context.current()) error.value = e.message || t('profile.twoFactorAuth.verifyFailed')
+    if (context.current()) error.value = translateError(e) || t('profile.twoFactorAuth.verifyFailed')
   } finally {
     context.finish()
   }
@@ -551,7 +552,7 @@ onUnmounted(() => { active.value = false; invalidateContext(false) })
 .nimbus-section .btn-danger {
   color: #b91c1c !important;
 }
-:global(.dark) .nimbus-section .btn-danger {
+:is(:global(.dark)) .nimbus-section .btn-danger {
   color: #fca5a5 !important;
 }
 </style>

@@ -358,7 +358,7 @@ export async function getSentFriendRequests(userId: number): Promise<FriendReque
         id: r.id,
         userId: r.friend.id,
         username: r.friend.username,
-        email: r.friend.email,
+        email: null,
         avatarStyle: r.friend.avatarStyle,
         avatarBadgeId: r.friend.avatarBadgeId,
         remark: r.remark,
@@ -424,7 +424,6 @@ export async function searchUserByUsername(username: string, excludeUserId: numb
         select: {
             id: true,
             username: true,
-            email: true,
             avatarStyle: true,
             avatarBadgeId: true
         }
@@ -489,7 +488,7 @@ export async function getRequestHistory(
             id: r.id,
             userId: otherUser.id,
             username: otherUser.username,
-            email: otherUser.email,
+            email: r.status === 'accepted' ? otherUser.email : null,
             avatarStyle: otherUser.avatarStyle,
             avatarBadgeId: otherUser.avatarBadgeId,
             remark: r.remark,

@@ -199,7 +199,7 @@ export async function withLock<T>(
   options: LockOptions = {}
 ): Promise<{ success: boolean; result?: T; error?: string }> {
   const lockResult = await acquireLock(lockKey, options)
-  
+
   if (!lockResult.success || !lockResult.ownerId) {
     return { success: false, error: lockResult.error || 'Failed to acquire lock' }
   }

@@ -144,16 +144,21 @@ async function loadVersion() {
   version.value = response.version
 }
 
-async function loadTasks() {
+async function loadTasks(preservePage = false) {
   const response = await api.systemUpdate.listTasks()
   tasks.value = response.tasks
+  const hadSelection = Boolean(selectedTaskId.value)
   if (selectedTaskId.value && !response.tasks.some(task => task.id === selectedTaskId.value)) {
     selectedTaskId.value = null
   }
   if (!selectedTaskId.value && response.tasks.length > 0) {
     selectedTaskId.value = response.tasks[0].id
   }
-  ensureSelectedTaskVisible()
+  if (preservePage && hadSelection && selectedTaskId.value) {
+    setTaskPage(taskPage.value)
+  } else {
+    ensureSelectedTaskVisible()
+  }
 }
 
 async function loadSelectedTaskLogs() {
@@ -293,7 +298,7 @@ function startPolling() {
   if (pollTimer !== null) return
   pollTimer = window.setInterval(async () => {
     if (!hasRunningTask.value && !selectedTask.value) return
-    await loadTasks()
+    await loadTasks(true)
     await loadSelectedTaskLogs()
   }, 5000)
 }

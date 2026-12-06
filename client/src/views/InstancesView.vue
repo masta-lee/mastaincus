@@ -260,8 +260,6 @@ const batchRenewCanSubmit = computed(() => (
 
 const batchDestroyEligibleItems = computed(() => batchDestroyPreview.value.filter(item => item.canDestroy))
 const batchDestroyIneligibleItems = computed(() => batchDestroyPreview.value.filter(item => !item.canDestroy))
-const batchDestroyTotalRefund = computed(() => batchDestroyEligibleItems.value.reduce((sum, item) => sum + item.refund.refundAmount, 0))
-const batchDestroyTotalFee = computed(() => batchDestroyEligibleItems.value.reduce((sum, item) => sum + item.refund.feeAmount, 0))
 const batchDestroyCanSubmit = computed(() => captureBillingContext('destroy')() && destroyPreviewReady.value && !batchDestroyLoading.value &&
   batchDestroyEligibleItems.value.length > 0 && /^\d{6}$/.test(batchDestroyEmailCode.value) && !batchDestroySubmitting.value &&
   !batchRenewSubmitting.value && !batchActionLoading.value)
@@ -2840,7 +2838,7 @@ function previewMatchesTargets(items: Array<{ id: number }>, targetIds: number[]
                 </div>
               </div>
 
-              <div class="grid gap-3 md:grid-cols-4">
+              <div class="grid gap-3 md:grid-cols-2">
                 <div class="rounded-xl border p-4" :class="'border-themed bg-themed-secondary'">
                   <div class="text-xs uppercase tracking-wide text-themed-muted">{{ $t('instance.batch.selectedCount', { count: destroyTargetIds.length }) }}</div>
                   <div class="mt-2 text-2xl font-semibold font-mono tabular-nums" :class="'text-themed'">{{ destroyTargetIds.length }}</div>
@@ -2848,14 +2846,6 @@ function previewMatchesTargets(items: Array<{ id: number }>, targetIds: number[]
                 <div class="rounded-xl border p-4" :class="'border-themed bg-themed-secondary'">
                   <div class="text-xs uppercase tracking-wide text-themed-muted">{{ $t('instance.batch.eligibleCount') }}</div>
                   <div class="mt-2 text-2xl font-semibold font-mono tabular-nums text-emerald-500">{{ batchDestroyEligibleItems.length }}</div>
-                </div>
-                <div class="rounded-xl border p-4" :class="'border-themed bg-themed-secondary'">
-                  <div class="text-xs uppercase tracking-wide text-themed-muted">{{ $t('instance.batch.refundTotal') }}</div>
-                  <div class="mt-2 text-2xl font-semibold font-mono tabular-nums text-emerald-500">{{ formatCurrency(batchDestroyTotalRefund) }}</div>
-                </div>
-                <div class="rounded-xl border p-4" :class="'border-themed bg-themed-secondary'">
-                  <div class="text-xs uppercase tracking-wide text-themed-muted">{{ $t('instance.batch.feeTotal') }}</div>
-                  <div class="mt-2 text-2xl font-semibold font-mono tabular-nums" :class="'text-themed'">{{ formatCurrency(batchDestroyTotalFee) }}</div>
                 </div>
               </div>
 
@@ -2988,7 +2978,7 @@ function previewMatchesTargets(items: Array<{ id: number }>, targetIds: number[]
     box-shadow: 0 14px 32px rgb(15 23 42 / 0.12);
   }
 
-  :global(.dark) .nimbus-card-lift:hover {
+  :is(:global(.dark)) .nimbus-card-lift:hover {
     box-shadow: 0 16px 34px rgb(0 0 0 / 0.5);
   }
 }

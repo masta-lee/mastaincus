@@ -58,6 +58,7 @@ import { stopExpiredCurrentGuest, expiryDeleteDue, expiryTransport } from './exp
 import { registerExpiryDeadlineWake } from '../lib/instance-expiry.js'
 import { emptyExpiredDedicatedHost } from './expiry-host-empty.js'
 import { settleExpiredGuestOperations } from './expiry-operation-recovery.js'
+import { KeyedTaskLane } from '../lib/keyed-task-lane.js'
 
 // 并发限制
 const limit = pLimit(5)
@@ -83,11 +84,9 @@ let expiryHistoryError: string | null = null
 let deadlineTimer: ReturnType<typeof setTimeout> | undefined
 let deadlineRefreshing=false, deadlineDirty=false
 let deadlineEnabled=false
-const expiryTargets=new Map<number,Promise<unknown>>()
+const expiryWorkLane = new KeyedTaskLane<number>(5, () => billingStopping || recoveryHeld())
 function runExpiryTarget<T>(id:number,action:()=>Promise<T>):Promise<T|undefined>{
-  if(expiryTargets.has(id))return Promise.resolve(undefined)
-  const promise=action();expiryTargets.set(id,promise)
-  return promise.finally(()=>{if(expiryTargets.get(id)===promise)expiryTargets.delete(id)})
+  return expiryWorkLane.run(id, action)
 }
 /** Deadline wakes use their own target lane, independent of a long patrol's
  * notification/repair work. Physical work stays deduplicated per current ID. */
@@ -1341,7 +1340,7 @@ export async function stopExpiryEnforcement():Promise<void>{
   if(deadlineTimer)clearTimeout(deadlineTimer)
   registerExpiryDeadlineWake(()=>{})
   if(expiryEnforcementTask)await expiryEnforcementTask.stop()
-  await Promise.allSettled([...expiryTargets.values()])
+  await expiryWorkLane.drain()
 }
 export async function stopBillingScheduler(): Promise<void> {
   billingStopping = true

@@ -210,7 +210,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
 
     if (!user) {
       request.log.debug({ username }, '[login] 用户不存在')
-      recordLoginFailure(clientIp, username)
+      recordLoginFailure(clientIp, username.toLowerCase().trim())
       await logSecurityEvent(SecurityEventType.LOGIN_FAILED, null, {
         ip: clientIp,
         username,

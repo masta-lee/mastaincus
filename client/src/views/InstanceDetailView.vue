@@ -2483,12 +2483,6 @@ function hasAffDiscount(inst: InstanceWithDetails | null): boolean {
   return instAny.affDiscountRate && instAny.affDiscountRate > 0
 }
 
-function hasAffBinding(inst: InstanceWithDetails | null): boolean {
-  if (!inst) return false
-  const instAny = inst as any
-  return instAny.hasAffBinding === true || hasAffDiscount(inst)
-}
-
 // 获取 AFF 折扣百分比文本
 function getAffDiscountText(inst: InstanceWithDetails | null): string {
   if (!inst) return ''
@@ -2499,19 +2493,9 @@ function getAffDiscountText(inst: InstanceWithDetails | null): string {
   return ''
 }
 
-function isHostedInstanceForAff(inst: InstanceWithDetails | null): boolean {
-  if (!inst) return false
-  const instAny = inst as any
-  const hostName = instAny.host?.name || ''
-  return instAny.isHostedInstance === true || hostName.toLowerCase().startsWith('peer')
-}
-
-function canApplyAffCode(inst: InstanceWithDetails | null): boolean {
-  if (!inst || isHostOwnerOnly.value) return false
-  const instAny = inst as any
-  return Boolean(instAny.packagePlanId && instAny.expires_at)
-    && !hasAffBinding(inst)
-    && !isHostedInstanceForAff(inst)
+function canApplyAffCode(_inst: InstanceWithDetails | null): boolean {
+  // 续费后绑定 AFF 优惠码接口已下线，同步收起入口避免死链报错
+  return false
 }
 
 // 获取计费周期文本

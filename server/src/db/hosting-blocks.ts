@@ -61,7 +61,6 @@ export async function listHostingUserBlocks(blockerId: number): Promise<HostingU
         select: {
           id: true,
           username: true,
-          email: true,
           avatarStyle: true,
           avatarBadgeId: true
         }
@@ -74,7 +73,7 @@ export async function listHostingUserBlocks(blockerId: number): Promise<HostingU
     id: block.id,
     blockedUserId: block.blockedUserId,
     username: block.blockedUser.username,
-    email: block.blockedUser.email,
+    email: null,
     avatarStyle: block.blockedUser.avatarStyle,
     avatarBadgeId: block.blockedUser.avatarBadgeId ?? null,
     remark: block.remark,
@@ -103,7 +102,6 @@ export async function createHostingUserBlock(blockerId: number, blockedUserId: n
         select: {
           id: true,
           username: true,
-          email: true,
           avatarStyle: true,
           avatarBadgeId: true
         }
@@ -115,7 +113,7 @@ export async function createHostingUserBlock(blockerId: number, blockedUserId: n
     id: block.id,
     blockedUserId: block.blockedUserId,
     username: block.blockedUser.username,
-    email: block.blockedUser.email,
+    email: null,
     avatarStyle: block.blockedUser.avatarStyle,
     avatarBadgeId: block.blockedUser.avatarBadgeId ?? null,
     remark: block.remark,

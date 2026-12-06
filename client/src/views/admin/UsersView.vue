@@ -3436,7 +3436,7 @@ function _getQuotaPercent(used, limit) {
 .user-email-edit { display: inline-flex; align-items: center; justify-content: flex-start; flex-shrink: 0; width: 24px; height: 24px; padding: 4px; margin-left: 2px; border: 0; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
 .user-email-edit:hover { color: var(--text-primary, #171717); }
 .user-email-edit:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
-:global(.dark) .user-email-edit:hover { color: #fafafa; }
+:is(:global(.dark)) .user-email-edit:hover { color: #fafafa; }
 @media (pointer: coarse), (max-width: 639px) { .user-email-edit { width: 44px; height: 44px; } }
 @media (prefers-reduced-motion: reduce) {
   *,

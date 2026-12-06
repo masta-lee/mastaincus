@@ -4,6 +4,10 @@ import { getSystemConfig } from '../db/system-config.js'
 import { withLock } from '../lib/distributed-lock.js'
 import { getIncusClientFromPool } from '../lib/incus/incus-pool.js'
 import { restoreBandwidth } from '../lib/incus/incus-traffic.js'
+import { randomUUID } from 'node:crypto'
+import { createOperationBudget } from '../lib/operation-budget.js'
+import { budgetIncusClient } from '../lib/incus/budget-client.js'
+import { assertNoActiveInstanceOperations } from '../lib/incus/incus-instances.js'
 
 const MB_IN_BYTES = 1024n * 1024n
 export const TRAFFIC_OVERAGE_THROTTLE_CONFIG_KEY = 'traffic_overage_throttle_speed'
@@ -118,52 +122,54 @@ export function computeEffectiveBandwidth(
 
 /** 按数据库中仍生效的约束重算并落地实际带宽。 */
 export async function reconcileEffectiveBandwidth(instanceId: number, existingClient?: IncusClient): Promise<EffectiveBandwidth> {
+  const lockKey = `bandwidth:instance:${instanceId}`, ownerId = randomUUID()
+  const include = { host: { select: { id: true, url: true, certPath: true, keyPath: true, status: true } },
+    package: { select: { limitsIngress: true, limitsEgress: true } }, packagePlan: { select: { trafficLimitSpeed: true } } } as const
   const locked = await withLock(`bandwidth:instance:${instanceId}`, async () => {
-    const instance = await prisma.instance.findUnique({
-      where: { id: instanceId },
-      include: {
-        host: {
-          select: { id: true, url: true, certPath: true, keyPath: true, status: true }
-        },
-        package: {
-          select: { limitsIngress: true, limitsEgress: true }
-        },
-        packagePlan: {
-          select: { trafficLimitSpeed: true }
+    // Keep all connection/action/polling inside the original 30s lease. There
+    // is no unobserved renewal and no extension of the production lock budget.
+    const budget = createOperationBudget(20000)
+    try {
+      const instance = await prisma.instance.findUnique({ where: { id: instanceId }, include })
+      if (!instance || instance.status === 'deleted') throw new Error(`Instance ${instanceId} is unavailable for bandwidth arbitration`)
+      budget.remaining()
+      const overageConfig = await getSystemConfig(TRAFFIC_OVERAGE_THROTTLE_CONFIG_KEY)
+      const configuredOverageThrottleSpeed = normalizePlanTrafficLimitSpeed(overageConfig) ?? DEFAULT_TRAFFIC_OVERAGE_THROTTLE_SPEED
+      const effective = computeEffectiveBandwidth(instance, configuredOverageThrottleSpeed)
+      budget.remaining()
+      if (instance.host.status === 'online' && instance.host.certPath && instance.host.keyPath) {
+        const transport = existingClient ?? await budget.wait(getIncusClientFromPool({
+          id: instance.host.id, url: instance.host.url, certPath: instance.host.certPath, keyPath: instance.host.keyPath
+        }, undefined, Math.min(10000, budget.remaining())))
+        const client = budgetIncusClient(transport, budget)
+        // A prior timed-out operation must finish before a new policy writer.
+        await assertNoActiveInstanceOperations(client, instance.incusId)
+        await restoreBandwidth(client, instance.incusId, effective.ingress, effective.egress)
+      }
+      budget.remaining()
+      if (await getSystemConfig(TRAFFIC_OVERAGE_THROTTLE_CONFIG_KEY) !== overageConfig) throw Error('BANDWIDTH_SOURCE_CHANGED')
+      budget.remaining()
+      await prisma.$transaction(async tx => {
+        const lease = await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM distributed_locks WHERE lock_key=${lockKey} AND owner_id=${ownerId} AND expires_at>clock_timestamp() FOR UPDATE`
+        if (lease.length !== 1) throw Error('BANDWIDTH_LEASE_LOST')
+        budget.remaining()
+        const current = await tx.instance.findUnique({ where: { id: instanceId }, include })
+        if (!current || current.status === 'deleted' || current.hostId !== instance.hostId || current.incusId !== instance.incusId ||
+          current.trafficStatus !== instance.trafficStatus || current.packageId !== instance.packageId || current.packagePlanId !== instance.packagePlanId ||
+          current.host.url !== instance.host.url || current.host.certPath !== instance.host.certPath || current.host.keyPath !== instance.host.keyPath || current.host.status !== instance.host.status ||
+          current.limitsIngress !== instance.limitsIngress || current.limitsEgress !== instance.limitsEgress) throw Error('BANDWIDTH_SOURCE_CHANGED')
+        const latest = computeEffectiveBandwidth(current, configuredOverageThrottleSpeed)
+        if (latest.ingress !== effective.ingress || latest.egress !== effective.egress) throw Error('BANDWIDTH_SOURCE_CHANGED')
+        if (current.limitsIngress !== effective.ingress || current.limitsEgress !== effective.egress) {
+          await tx.instance.update({ where: { id: instanceId }, data: { limitsIngress: effective.ingress, limitsEgress: effective.egress } })
         }
-      }
-    })
-    if (!instance || instance.status === 'deleted') {
-      throw new Error(`Instance ${instanceId} is unavailable for bandwidth arbitration`)
-    }
+      }, { maxWait: 1000, timeout: Math.min(5000, budget.remaining()) })
+      budget.remaining()
+      return effective
+    } finally { budget.close() }
+  }, { ownerId, expireMs: 30_000, waitTimeoutMs: 10_000, retryIntervalMs: 50 })
 
-    const configuredOverageThrottleSpeed = normalizePlanTrafficLimitSpeed(
-      await getSystemConfig(TRAFFIC_OVERAGE_THROTTLE_CONFIG_KEY)
-    ) ?? DEFAULT_TRAFFIC_OVERAGE_THROTTLE_SPEED
-    const effective = computeEffectiveBandwidth(instance, configuredOverageThrottleSpeed)
-    if (instance.host.status === 'online' && instance.host.certPath && instance.host.keyPath) {
-      const client = existingClient ?? await getIncusClientFromPool({
-        id: instance.host.id,
-        url: instance.host.url,
-        certPath: instance.host.certPath,
-        keyPath: instance.host.keyPath
-      })
-      await restoreBandwidth(client, instance.incusId, effective.ingress, effective.egress)
-    }
-
-    await prisma.instance.update({
-      where: { id: instanceId },
-      data: {
-        limitsIngress: effective.ingress,
-        limitsEgress: effective.egress
-      }
-    })
-    return effective
-  }, { expireMs: 30_000, waitTimeoutMs: 10_000, retryIntervalMs: 50 })
-
-  if (!locked.success || !locked.result) {
-    throw new Error(locked.error || `Failed to arbitrate bandwidth for instance ${instanceId}`)
-  }
+  if (!locked.success || !locked.result) throw new Error(locked.error || `Failed to arbitrate bandwidth for instance ${instanceId}`)
   return locked.result
 }
 
