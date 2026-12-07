@@ -354,4 +354,11 @@ Owner 指示「提交后要推送。推送完毕后继续修完剩下所有问�
 
 ### 云端与生产边界
 
-以上为本批源码与本地实证，新提交／同提交 CI 尚待推送后核验，不把原失败或本地结果改记成新 CI 全绿。Linux 原生 Incus、systemd／OpenRC、旧 v1.0.17 首次引导升级的现场结果以及原云 OSS／公网灾备范围继续独立记录；未打 tag／正式发版、OTA、连接生产、变更客户、消费旧恢复 ENTRY 或改原 ARM／B1／hold／72h 证据。
+本批 [2474d415](https://github.com/masta-lee/mastaincus/commit/2474d41533349ec30ef3ea483d4bca28e94f3727) 已原子推送工作分支与 main，并核两远端完整 SHA 一致。[CI47742204353](https://github.com/masta-lee/mastaincus/actions/runs/47742204353) 已终态 29/30 成功、1 项失败；[SSH47742204345](https://github.com/masta-lee/mastaincus/actions/runs/47742204345) 为 9/9 成功，原三类 CI 根因已在相关 Linux 步骤通过，唯一后续失败及补充处理见 §11。Agent workflow 本批不匹配其 paths，未触发，不把前一提交成绩冒充本提交 Agent 工作流通过。旧 v1.0.17 首次引导升级的现场结果及原云 OSS／公网灾备范围继续独立记录；未打 tag／正式发版、OTA、连接生产、变更客户、消费旧恢复 ENTRY 或改原 ARM／B1／hold／72h 证据。
+
+## 11. 2026-12-07 云端回归与恢复保护夹具收口
+
+- **云端真实终态**：`2474d41533349ec30ef3ea483d4bca28e94f3727` 的 CI 已 29/30 成功；唯一失败是 `Pool delivery and deletion integration (0)`／job `146375736788`，停在 [test-review-restore-authorization.ts](server/scripts/test-review-restore-authorization.ts) 原第 212 行，actual=`PROCESSING`、expected=`PENDING`。此前管理员删除、到期计费、存储、并发 Agent、批量浏览器与真实 Linux Incus 相关原失败步骤已通过。完整失败日志 219046 B／SHA-256 `db70f7c5f82ac4368eb9560c69bec19ff7dae98b2af50857dbf1633dd93de76c` 私有保全，旧失败保持。
+- **根因与最小修复**：现行 [restoreTaskWorker.ts](server/src/workers/restoreTaskWorker.ts:236) 在恢复保护或停止时直接拒绝新执行，不把已领取的原 `PROCESSING` 尝试伪装成可取消的 `PENDING`。旧集成测试混用了领取前与领取后的状态合同。仅修测试：领取前仍待执行，领取后保留处理门禁；比较整个原任务行不变、保护内零连接探测／零客机写、已领取取消返回 null；解除保护后由同一 `attemptId`／`startedAt` 到达受控 mTLS 准备拒绝，依旧零客机写。未修改产品 worker、恢复保护、取消权限或续接预算。
+- **先复现再验证**：独立空 PostgreSQL16.14 上，原测试自然 exit 1 且同一行／同一 actual 与 expected 复现；修正后完整恢复授权专项 **20.11s／exit 0**，包括所有原归属／会话／工作流／队列／CAS 断言。其后被该 CI 步骤遮挡的完整恢复替换 **16 个 PG/mTLS 场景**也通过（**16.37s／exit 0**），包括特权与错身份拒绝、备份／快照清单变化、导入／删除／改名／开机故障、丢失回执和最终 DB 回滚。两项合计 2/2，自有 PG 正常停止，源码冻结前后一致；原本地失败回执保留。
+- **本批范围**：只改一个集成夹具与证据台账。Server type-check、LF 与 `git diff --check` 通过；业务／前端源码未变，已有类型、双构建和其他守卫沿同来源证据保留，不重复整套测试。下一提交仍须实际推送并核同完整 SHA 的 CI，当前不把 29/30 或本地 2/2 记成最终 CI 全绿，生产／客户／ARM／B1／hold／72h 与两 OCIWorker 目录保持。

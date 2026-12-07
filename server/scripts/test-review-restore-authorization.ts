@@ -204,14 +204,32 @@ try {
   }
   for (const stage of ['admission', 'claim', 'dispatch']) {
     const task = stage === 'admission' ? null : await makeTask(stage)
+    const before = requests, beforeWrites = writes
     await writeFile(join(root, 'recovery-hold.json'), '{}')
     try {
       if (stage === 'admission') await assert.rejects(createRestoreTask(data()), /恢复保护/)
       else if (stage === 'claim') assert.equal(await claimNextTask(host.id), null)
       else await executeRestoreTask(task!.id)
-      if (task) assert.equal((await prisma.restoreTask.findUniqueOrThrow({ where: { id: task.id } })).status, 'PENDING')
+      if (task) {
+        const held = await prisma.restoreTask.findUniqueOrThrow({ where: { id: task.id } })
+        assert.equal(held.status, stage === 'dispatch' ? 'PROCESSING' : 'PENDING')
+        assert.deepEqual(held, task, 'recovery hold preserves the exact original attempt and operation fence')
+      }
+      assert.equal(requests, before, 'recovery hold refuses even connection probes')
+      assert.equal(writes, beforeWrites)
     } finally { await unlink(join(root, 'recovery-hold.json')) }
-    if (task) assert.ok(await cancelRestoreTask(task.id, instance.id, actor))
+    if (task && stage === 'dispatch') {
+      assert.equal(await cancelRestoreTask(task.id, instance.id, actor), null, 'a claimed attempt cannot be cancelled as a queued request')
+      await executeRestoreTask(task.id)
+      const resumed = await prisma.restoreTask.findUniqueOrThrow({ where: { id: task.id } })
+      assert.equal(resumed.status, 'FAILED', 'after releasing hold, the same attempt reaches the controlled preparation refusal')
+      assert.equal(resumed.progress, 'preparation_failed')
+      assert.equal(resumed.attemptId, task.attemptId)
+      assert.equal(resumed.startedAt?.getTime(), task.startedAt?.getTime())
+      assert.equal(resumed.recoveryState, null)
+      assert.equal(requests, before + 1)
+      assert.equal(writes, beforeWrites, 'no guest mutation occurred while held or during refused preparation')
+    } else if (task) assert.ok(await cancelRestoreTask(task.id, instance.id, actor))
   }
   const queued = await makeTask()
   assert.equal(await createRestoreTask(data()), null)
