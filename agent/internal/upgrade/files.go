@@ -282,7 +282,7 @@ func writeJSON(path string, value any) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(file.Name(), path); err != nil {
+	if err := renameStateFile(file.Name(), path); err != nil {
 		return err
 	}
 	return syncDirectory(filepath.Dir(path))

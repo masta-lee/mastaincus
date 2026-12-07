@@ -398,3 +398,28 @@ Owner 指示「提交后要推送。推送完毕后继续修完剩下所有问�
 本节只保存最终CI文档；文档提交不改变任何业务／测试源码、依赖、版本或工作流，业务树与上述已通过99582af0完全一致，使用文档专用skip-ci标记避免重复同套源码CI。源码CI终态、文档提交及生产证据分别记录。
 
 **保留边界**：Windows全量Go的两项原子改名共享拒绝未改记为通过；LinuxCI通过不等于Windows全绿。旧已部署Agent首次引导升级、真实OSS／公网A完全失联及原完整灾备／72h范围仍按原实机证据管理，不因本轮源码CI闭环而宣称完成。未打tag、正式发版、OTA、连接生产或操作客户，原ARM／B1／hold／身份及两OCIWorker保护保持。
+
+## 14. 2026-12-07 Windows本地测试兼容性闭环
+
+Owner在确认重要性／优先级后明确「修Windows测试」。本节记录新的本地源码验证，前文Windows未通过是旧源码时点事实；本轮未提交推送或派发远端CI，不把99582af0的LinuxCI算作这批源码的CI。
+
+### 原因与最小修复
+
+- 在相同私有短TMP目录，真实打开状态读FD后同步调用原writeJSON，旧实现自然exit1，明确为Windows标准原子替换在目标仍被读时Access denied；仅加入DELETE共享仍同位置失败，未靠重复盲跑或延长期限赌通过。
+- [file_identity_windows.go](agent/internal/upgrade/file_identity_windows.go) 用Windows原生只读句柄，允许READ／WRITE／DELETE共享，打开重解析点本身并拒绝非磁盘、目录及重解析对象；真实单链接仍强制1，只有已退休的0链接FD沿既有严格状态读取流程识别，硬链接及泛化错误不重试。
+- [state_file_rename_windows.go](agent/internal/upgrade/state_file_rename_windows.go) 只允许同目录状态发布，使用锚定的Go `os.Root.Rename` 原生POSIX替换语义。此API在Go1.25已加入，与原go.mod1.26.11兼容；本次实际工具Go1.27.3 windows/amd64。没有自写未验证的Win32结构体／复制覆盖回退，也不绕过只读目标或禁止共享句柄。
+- [files.go](agent/internal/upgrade/files.go:285) 仅将状态发布切换至平台helper；[state_file_rename_other.go](agent/internal/upgrade/state_file_rename_other.go) 继续原os.Rename操作。Linux UID／GID／权限／单链接验证、签名／认证健康、16KiB状态上限、三次重开和原期限均未放宽。其他非Linux／非Windows的原打开逻辑只原样移动至现有platform文件。
+
+### 已完成验证
+
+- [state_file_windows_test.go](agent/internal/upgrade/state_file_windows_test.go) 同步制造打开后发布，确认真实旧FD links=0、读到新ready状态、两次完整打开及所有句柄关闭；连续替换仍最多3次。旧／新硬链接、目录、空／超大／坏／尾随JSON拒绝，禁止DELETE共享及只读目标仍发布失败且原状态保持。
+- 原安装锁忙→释放→就绪、安装锁持有至发布、回滚启动／停止失败及禁止重放，以及新正反控和泛化错误／状态边界，focused **49.62s／exit0**。
+- 冻结七个Go文件与go.mod前后SHA一致，一次完整Windows **`go test ./... -count=1` 105.21s／exit0**，其中upgrade **63.955s**；report等其余包也通过，原两项共享冲突已在当前本地源码消除。
+- Agent签名、controller升级preflight、安装命令三守卫均exit0。Linux AMD64／ARM64升级测试交叉编译分别 **12.41s／9.92s，均exit0**；本轮未执行Linux原生测试或远端CI，未把交叉编译当成实际运行。
+- 一项Windows符号链接负控因缺少本机创建权限明确skip；没有启用开发者模式、改变安全权限或记成通过。Linux-only测试按既有平台条件跳过，Windows整套命令的exit0不代表所有平台用例均执行。
+
+所有旧失败与本轮before／仅共享／修后／全量日志及源码SHA回执在仓库外原私有目录保留。仅清理本任务新生成的两份交叉编译测试二进制并保留架构／完整SHA记录，不删旧证据、真实备份或恢复输入。已有清理文档改动、原ARM／B1／hold／72h与OCIWorker保护保持；未commit、push、tag、发版、OTA、生产或客户操作。
+
+## 15. Windows修复独立提交与CI跟踪
+
+Owner随后明确「提交推送Windows修复，并追踪CI状态」。本批将七个已冻结验证的Go源码／回归文件及对应Windows授权、验证记录独立提交推送，硬盘清理段仍保留本地，不上传生成缓存、私有日志或无关未跟踪文件。源码字节与已通过的Windows完整全量、定向回归、三守卫及双Linux编译记录一致，不重复已通过测试；新完整SHA的云端CI将实际核验，不以旧99582af0成绩代替本次CI。未tag、正式发版、OTA、生产／客户操作；未放宽文件、签名或健康验证。
