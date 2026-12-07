@@ -50,6 +50,18 @@ RAM流式独审已准备固定来源／run／版本／API metadata重绑定工�
 
 原39852f77剩六v15案例仍拒绝，第一阶段名不足以指认具体命令。新增准确backend／archive-normalizer／DB准备stage及脱敏旧安装日志，不能把菜单差异或新classifier直接当成全部根因。夹具另外确实把原v15当前helper误按v14历史15127字节比较；已补20681/c2a63020...的精确当前原字节、四显式当前正反场景，所有历史15fd...场景保留，生产normalizer不改。实际五classifier本地数据控制、语法／完整来源守卫0；Linux原生整套与新候选须实际核验，不用本地适配器冒充。
 
+## 最新精确阶段候选在途
+
+390b6c2383cdc0aa6e729e47366e5b8c3bb4712a仅推工作分支，main原e9af不改。[候选47901118671](https://github.com/masta-lee/mastaincus/actions/runs/47901118671) 已手动启动v1.8.16-test.390b6c2（无tag），headSha已核且自动跟踪。本次只改测试／守卫，未重复本地全量和无变化的独立Agent流水线；候选自身仍重新完整构建、执行全套必须门槛。旧39852的324文件双包独审／六正式Agent首升回执只记旧来源；新归档和v15实际精确阶段结果仍待，不冒充新CI已通过。
+
+## 精确日志确认的独立签名遗漏
+
+390b6c23两架构旧v15日志明确在legacy-install安装产物包时拒绝「缺少独立发布签名」。这是当前六项拒绝的直接根因；此前菜单输入与helper15127/20681分类是另确认兼容缺口，不是这次签名拒绝。旧安装器未被修改或放宽，未进入实际worker升级。
+
+原v15两份89B .tar.gz.sig已实际下载，文件SHA分别ddb8c8efc53705bc788c28606770f8181d29fbeead2083a04d7fa44e231b9984／be8b5efb3b9f70e428702a10f8b73c030da76e2e802094c4a3042f432a4f1e6a，与官方API摘要一致；用原发布公钥及保留原tar SHA独立验签通过。v14无此签名资产，原精准历史校验保持，不新增或伪造签名。
+
+修正仅让workflow下载／保留v15原sig、传递到旧安装缓存；真实旧installer继续执行原独立验签。两版本／两架构的下载子进程控制增加v15缺签名拒绝与完整三文件保留，来源守卫exit0；当前新真实旧安装／worker结果仍待新候选实际执行，390双包审计只记该旧来源，不宣称下一包已通过。
+
 ## 发布保护
 
 候选只保存工作分支，不将新Agent VERSION推main/dev触发自动发布；Agent workflow_dispatch明确publish_release=false。面板workflow_dispatch用预览版本，ref不是正式tag，因此不发布Release。正式发布另待门槛通过与明确指示，生产OTA／客户／DNS操作不包含在当前准备中。

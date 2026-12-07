@@ -562,13 +562,15 @@ jobs:
           baseline_version='${{ matrix.baseline_version }}'
           case "$baseline_version" in v1.8.14|v1.8.15) ;; *) exit 1 ;; esac
           legacy_archive="incudal-${baseline_version}-linux-${{ matrix.arch }}.tar.gz"
+          legacy_patterns=(--pattern "$legacy_archive" --pattern "$legacy_archive.sha256")
+          if [[ "$baseline_version" == v1.8.15 ]]; then legacy_patterns+=(--pattern "$legacy_archive.sig"); fi
           legacy_download_root="$(mktemp -d "$RUNNER_TEMP/incudal-legacy-download.XXXXXXXX")"
           trap 'rm -rf -- "$legacy_download_root"' EXIT
           legacy_download_succeeded=false
           for legacy_attempt in 1 2 3; do
             legacy_attempt_dir="$legacy_download_root/attempt-$legacy_attempt"
             mkdir -- "$legacy_attempt_dir"
-            if gh release download "$baseline_version" --repo "$GITHUB_REPOSITORY" --pattern "$legacy_archive" --pattern "$legacy_archive.sha256" --dir "$legacy_attempt_dir"; then
+            if gh release download "$baseline_version" --repo "$GITHUB_REPOSITORY" "${legacy_patterns[@]}" --dir "$legacy_attempt_dir"; then
               legacy_download_succeeded=true
               break
             fi
@@ -582,8 +584,10 @@ jobs:
             exit 1
           fi
           (cd "$legacy_attempt_dir" && sha256sum --check "$legacy_archive.sha256")
+          if [[ "$baseline_version" == v1.8.15 ]]; then test -s "$legacy_attempt_dir/$legacy_archive.sig"; fi
           mkdir -- old-artifact
           mv -- "$legacy_attempt_dir/$legacy_archive" "$legacy_attempt_dir/$legacy_archive.sha256" old-artifact/
+          if [[ "$baseline_version" == v1.8.15 ]]; then mv -- "$legacy_attempt_dir/$legacy_archive.sig" old-artifact/; fi
       - name: 原worker升级至新包并核身份和校时
         run: |
           package=$(find "$PWD/upgrade-artifact" -maxdepth 1 -name '*.tar.gz' -type f)

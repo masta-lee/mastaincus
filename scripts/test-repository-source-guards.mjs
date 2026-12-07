@@ -131,10 +131,16 @@ const legacyShellPath = value => value.replaceAll('\\', '/').replace(/^([A-Za-z]
 const mockGh = String.raw`#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$#" -eq 1 && "$1" == --legacy-fixture-probe ]]; then exit 0; fi
-[[ "$#" -eq 11 && "$1" == release && "$2" == download && "$3" == "$CI_LEGACY_FIXTURE_VERSION" ]]
+expected_args=11
+[[ "$CI_LEGACY_FIXTURE_VERSION" != v1.8.15 ]] || expected_args=13
+[[ "$#" -eq "$expected_args" && "$1" == release && "$2" == download && "$3" == "$CI_LEGACY_FIXTURE_VERSION" ]]
 [[ "$4" == --repo && "$5" == masta-lee/mastaincus && "$6" == --pattern && "$7" == "$CI_LEGACY_FIXTURE_ARCHIVE" ]]
 [[ "$8" == --pattern && "$9" == "$CI_LEGACY_FIXTURE_ARCHIVE.sha256" ]]
 shift 9
+if [[ "$CI_LEGACY_FIXTURE_VERSION" == v1.8.15 ]]; then
+  [[ "$1" == --pattern && "$2" == "$CI_LEGACY_FIXTURE_ARCHIVE.sig" ]]
+  shift 2
+fi
 [[ "$1" == --dir ]]
 download_dir="$2"
 [[ "$download_dir" == "$RUNNER_TEMP"/incudal-legacy-download.*/attempt-* ]]
@@ -150,6 +156,9 @@ if [[ "$CI_LEGACY_FIXTURE_MODE" == continuous || ( "$CI_LEGACY_FIXTURE_MODE" == 
 fi
 printf 'retained-original-%s-%s\n' "$CI_LEGACY_FIXTURE_VERSION" "$CI_LEGACY_FIXTURE_ARCH" > "$download_dir/$CI_LEGACY_FIXTURE_ARCHIVE"
 (cd "$download_dir" && sha256sum --binary "$CI_LEGACY_FIXTURE_ARCHIVE" > "$CI_LEGACY_FIXTURE_ARCHIVE.sha256")
+if [[ "$CI_LEGACY_FIXTURE_VERSION" == v1.8.15 && "$CI_LEGACY_FIXTURE_MODE" != missing-signature ]]; then
+  printf 'controlled-signature-input\n' > "$download_dir/$CI_LEGACY_FIXTURE_ARCHIVE.sig"
+fi
 if [[ "$CI_LEGACY_FIXTURE_MODE" == bad-checksum ]]; then
   printf 'corrupted bytes\n' >> "$download_dir/$CI_LEGACY_FIXTURE_ARCHIVE"
 fi
@@ -164,7 +173,7 @@ set -euo pipefail
 if [[ "$1" == --check ]]; then printf 'check\n' >> "$CI_LEGACY_FIXTURE_ROOT/checks"; fi
 exec /usr/bin/sha256sum "$@"
 `
-for (const baselineVersion of ['v1.8.14', 'v1.8.15']) for (const arch of ['amd64', 'arm64']) for (const mode of ['transient', 'continuous', 'bad-checksum']) {
+for (const baselineVersion of ['v1.8.14', 'v1.8.15']) for (const arch of ['amd64', 'arm64']) for (const mode of ['transient', 'continuous', 'bad-checksum', ...(baselineVersion === 'v1.8.15' ? ['missing-signature'] : [])]) {
   const fixtureParent = realpathSync(tmpdir())
   const fixtureRoot = mkdtempSync(resolve(fixtureParent, 'mastaincus-legacy-download-control-'))
   const fixtureIdentity = realpathSync(fixtureRoot)
@@ -203,7 +212,8 @@ for (const baselineVersion of ['v1.8.14', 'v1.8.15']) for (const arch of ['amd64
       assert.equal(readFileSync(resolve(oldArtifact, archive), 'utf8'), expected, 'partial download bytes must not escape into the upgrade input')
       assert.equal(readFileSync(resolve(oldArtifact, archive + '.sha256'), 'utf8'),
         createHash('sha256').update(expected).digest('hex') + ' *' + archive + '\n')
-      assert.deepEqual(readdirSync(oldArtifact).sort(), [archive, archive + '.sha256'].sort(), 'only the original archive and checksum may be handed to the worker')
+      assert.deepEqual(readdirSync(oldArtifact).sort(), [archive, archive + '.sha256', ...(baselineVersion === 'v1.8.15' ? [archive + '.sig'] : [])].sort(), 'only complete original archive, checksum and required original signature may reach the worker')
+      if (baselineVersion === 'v1.8.15') assert.equal(readFileSync(resolve(oldArtifact, archive + '.sig'), 'utf8'), 'controlled-signature-input\n')
     } else {
       assert.notEqual(result.status, 0, 'exhaustion and bad checksums must fail the actual workflow')
       assert.equal(existsSync(oldArtifact), false, 'failed input must never be handed to the original worker')
@@ -285,6 +295,10 @@ for (const [name, digest] of [
   ['incudal-v1.8.15-linux-amd64.tar.gz', '1696199293c2281840fd1739d78ddf3aef73a71e48613b4f515ac967aa84f4e4'],
   ['incudal-v1.8.15-linux-arm64.tar.gz', '6e78bc023e5d40e862d125d4e6107e12573a7ac8cdad1201fd6f835739f34f41']
 ]) assert.ok(legacyDrill.includes(name + ':' + digest), 'retain independent original signed upgrade archive identity: ' + name)
+assert.ok(legacyDrill.includes('test -s "$old.sig"; cp "$old.sig" /tmp/incudal/') &&
+  legacyDownloadShell.includes('legacy_patterns+=(--pattern "$legacy_archive.sig")') &&
+  legacyDownloadShell.includes('test -s "$legacy_attempt_dir/$legacy_archive.sig"'),
+  'the original v1.8.15 installer must receive its unmodified independent signature, with missing signatures rejected before handoff')
 const originalNormalizerCases = read('scripts/test-repository-startup-normalizer.py')
 assert.ok(originalNormalizerCases.includes("identity == (20681, 'c2a63020a260a24eeae8a1cd583c422a4918e3cd2365e62df8dd339989ed9ea4')") &&
   originalNormalizerCases.includes("original == CURRENT") && originalNormalizerCases.includes("original-v15-current-older-launcher-refused") &&
