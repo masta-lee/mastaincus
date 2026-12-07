@@ -381,4 +381,20 @@ Owner 指示「提交后要推送。推送完毕后继续修完剩下所有问�
 - 已审窄diff与验证日志：Windows真实成功及六种故障回退／三种泛化错误拒绝／状态边界 focused **28.925s／exit 0**；成功helper实际exit0、失败helper实际exit3，旧／候选已退出，当前运行证据匹配自有活进程，原字节／配置／身份／保护子进程保持。退休FD受控诊断七正反控 **exit 0**（重开2次、连续替换最多3次、旧／新硬链接、坏大小／JSON／尾随数据及FD关闭）；三项签名／安装／controller升级preflight守卫均0。Linux AMD64／ARM64测试二进制ELF架构与完整SHA已核，交叉编译0但未执行。
 - **Windows全量仍未通过**：第一次私有TMP使AF_UNIX路径过长；核实同一私有目录的NTFS8.3短路径后，report相关项通过，但最终全Agent仍exit1，剩两项Windows rename-over-open共享拒绝／ready交接失败。它们是Nlink=1共享冲突，不是退休FD分类；不将其吞成重试、不再盲跑第三轮，完整两轮失败与共享冲突确定性控制均保留。Linux原生退休FD回归、完整Agent和最终同提交CI尚须实际验收，当前不记为已通过。
 
-本批候选将在现有授权下提交推送并跑同来源Linux CI；不因此发版、OTA、操作生产／客户或改原ARM／B1／hold／72h材料。
+本批 [99582af0](https://github.com/masta-lee/mastaincus/commit/99582af091763793a517ce8c639777088e6f9d7a) 已在现有授权下原子推工作分支与 main，完整远端 SHA 一致。[CI47761681285](https://github.com/masta-lee/mastaincus/actions/runs/47761681285)、[SSH47761681360](https://github.com/masta-lee/mastaincus/actions/runs/47761681360)、[Agent47761681409](https://github.com/masta-lee/mastaincus/actions/runs/47761681409) 已触发，当前仍在跟踪实际终态，未记为通过。不因此发版、OTA、操作生产／客户或改原ARM／B1／hold／72h材料。
+
+## 13. 2026-12-07 最终同提交 CI 终态与保存
+
+前文「待CI／进行中」是各轮候选时点记录，以本节及 HANDOFF 顶部最终结果为准。已核三个完整回执的 `headSha` 均为 **99582af091763793a517ce8c639777088e6f9d7a**，工作流均 `completed/success`，没有失败或取消：
+
+| 工作流 | 终态证据 |
+|---|---|
+| [CI47761681285](https://github.com/masta-lee/mastaincus/actions/runs/47761681285) | **30/30 成功**，无跳过job；Lint中的完整 Linux Test Agent、两架构 CentOS原生交付、六机器池分片及最终Build均success。 |
+| [Alpine SSH security47761681360](https://github.com/masta-lee/mastaincus/actions/runs/47761681360) | **9/9 成功**。 |
+| [Agent Build & Release47761681409](https://github.com/masta-lee/mastaincus/actions/runs/47761681409) | **8 项成功、1 项预期跳过**；唯一跳过为 Publish Agent Release，不是测试失败或正式发行完成。双架构旧官方仓库、客户网络保护、兼容构建与Build Agent均success。 |
+
+完整终态回执保存在原本机私有目录，SHA-256 **1542d00435abd2921f483bd570d0b15ccf206c66835076ed4a9ae1834148c6e2**。原47716433416、47742204353、47747622286的失败、Windows全量两轮失败与POSIX／共享冲突诊断全部保留，未靠重跑旧失败掩盖根因。
+
+本节只保存最终CI文档；文档提交不改变任何业务／测试源码、依赖、版本或工作流，业务树与上述已通过99582af0完全一致，使用文档专用skip-ci标记避免重复同套源码CI。源码CI终态、文档提交及生产证据分别记录。
+
+**保留边界**：Windows全量Go的两项原子改名共享拒绝未改记为通过；LinuxCI通过不等于Windows全绿。旧已部署Agent首次引导升级、真实OSS／公网A完全失联及原完整灾备／72h范围仍按原实机证据管理，不因本轮源码CI闭环而宣称完成。未打tag、正式发版、OTA、连接生产或操作客户，原ARM／B1／hold／身份及两OCIWorker保护保持。
