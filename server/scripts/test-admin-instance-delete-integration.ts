@@ -133,6 +133,7 @@ try {
     const send = (metadata: unknown, code = 200) => {
       response.writeHead(code, { 'Content-Type': 'application/json' })
       response.end(JSON.stringify({ type: code === 200 ? 'sync' : 'error', metadata,
+        ...(code === 200 ? {} : { error_code: code }),
         error: code === 200 ? '' : code === 404 ? 'Instance not found' : 'Isolated deletion failure' }))
     }
     if (url.pathname === '/1.0') return send({ api_version: '1.0' })

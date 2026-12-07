@@ -33,7 +33,7 @@ const writes: string[] = []
 let remoteRequests = 0
 const remote = createServer({ key: await readFile(keyPath), cert: certificate, ca: certificate, requestCert: true, rejectUnauthorized: true }, async (request, response) => {
   remoteRequests++
-  const send = (metadata: unknown, status = 200) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify({ type: status === 200 ? 'sync' : 'error', metadata })) }
+  const send = (metadata: unknown, status = 200) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify({ type: status === 200 ? 'sync' : 'error', metadata, ...(status === 200 ? {} : { error: 'fixture error', error_code: status }) })) }
   try {
     assert.ok((request.socket as any).authorized)
     if (request.method !== 'GET') { writes.push(`${request.method} ${request.url}`); return send({}, 500) }

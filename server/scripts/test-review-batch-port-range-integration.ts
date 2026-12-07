@@ -30,7 +30,7 @@ const server = createServer({ key: await readFile(keyPath), cert: certificate, c
   calls.push(`${request.method} ${request.url}`)
   const send = (metadata: unknown, code = 200) => {
     response.writeHead(code, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ type: code === 200 ? 'sync' : 'error', metadata, error: code === 200 ? '' : 'Unknown fixture path' }))
+    response.end(JSON.stringify({ type: code === 200 ? 'sync' : 'error', metadata, ...(code === 200 ? {} : { error_code: code }), error: code === 200 ? '' : 'Unknown fixture path' }))
   }
   if (request.url === '/1.0') return send({ api_version: '1.0' })
   if (request.url === `/1.0/instances/${tag}` && request.method === 'GET') return send({ name: tag, devices, config: {}, status: 'Running' })

@@ -14,13 +14,34 @@ const user = await prisma.user.create({ data: { username: `release-concurrency-$
 const host = await prisma.host.create({ data: { userId: user.id, name: tag, url: 'https://127.0.0.1:1' } })
 const actor = { id: user.id, sid: tag, iat: Math.floor(Date.now() / 1000) + 1 }
 const credentials = await rotateHostAgentCredentials(host.id, true, { actor })
-const body = { version: 'v1.0.1', runtime: { goos: 'linux', goarch: 'amd64' }, metrics: { heartbeatIntervalSeconds: 30 } }
 const platforms = ['amd64', 'arm64'] as const
 const bytes = (arch: string, releaseVersion = version) => Buffer.from(`verified release ${arch} ${releaseVersion}`)
 const hash = (arch: string, releaseVersion = version) => createHash('sha256').update(bytes(arch, releaseVersion)).digest('hex')
+const supervisorBytes = (arch: string, releaseVersion = version) => Buffer.from(`verified supervisor ${arch} ${releaseVersion}`)
+const supervisorHash = (arch: string, releaseVersion = version) => createHash('sha256').update(supervisorBytes(arch, releaseVersion)).digest('hex')
+const body = {
+  version: 'v1.0.1',
+  runtime: {
+    goos: 'linux',
+    goarch: 'amd64',
+    agentUpgradeSupervisor: {
+      protocol: 'payincus/agent-upgrade-supervisor/v1',
+      verified: true,
+      sha256: supervisorHash('amd64')
+    }
+  },
+  metrics: { heartbeatIntervalSeconds: 30 }
+}
 const publisher=generateKeyPairSync('ed25519'),publisherKey=publisher.publicKey.export({format:'der',type:'spki'}).subarray(12).toString('base64')
-const publisherManifest=()=>({version,sourceCommit:'a'.repeat(40),files:Object.fromEntries(platforms.map(arch=>['linux-'+arch,{binarySha256:hash(arch),signature:sign(null,Buffer.from('payincus/agent-package/v1\n'+version.slice(1)+'\nlinux-'+arch+'\n'+hash(arch)),publisher.privateKey).toString('base64')}]))})
-const release = () => [{ tag_name: `agent-${version}`, draft: false, assets: [...platforms.map((arch, index) => ({ name: `incudal-agent-${arch === 'amd64' ? 'x86_64' : 'aarch64'}-${version}`, size: bytes(arch).length, url: `https://api.github.com/repos/masta-lee/mastaincus/releases/assets/${index + 1}` })),{name:'publisher-manifest.json',browser_download_url:'https://github.com/masta-lee/mastaincus/releases/download/agent-'+version+'/publisher-manifest.json',...(publisherApi?{url:'https://api.github.com/repos/masta-lee/mastaincus/releases/assets/3'}:{})}] }]
+const publisherManifest=()=>({version,sourceCommit:'a'.repeat(40),files:{
+  ...Object.fromEntries(platforms.map(arch=>['linux-'+arch,{architecture:arch,binarySha256:hash(arch),signature:sign(null,Buffer.from('payincus/agent-package/v1\n'+version.slice(1)+'\nlinux-'+arch+'\n'+hash(arch)),publisher.privateKey).toString('base64')}])),
+  ...Object.fromEntries(platforms.map(arch=>['supervisor-linux-'+arch,{architecture:arch,binarySha256:supervisorHash(arch),signature:sign(null,Buffer.from('payincus/agent-upgrade-supervisor/v1\n'+version.slice(1)+'\nlinux-'+arch+'\n'+supervisorHash(arch)),publisher.privateKey).toString('base64')}]))
+}})
+const release = () => [{ tag_name: `agent-${version}`, draft: false, assets: [
+  ...platforms.map((arch, index) => ({ name: `incudal-agent-${arch === 'amd64' ? 'x86_64' : 'aarch64'}-${version}`, size: bytes(arch).length, url: `https://api.github.com/repos/masta-lee/mastaincus/releases/assets/${index + 1}` })),
+  ...platforms.map((arch, index) => ({ name: `incudal-agent-upgrade-supervisor-${arch === 'amd64' ? 'x86_64' : 'aarch64'}-${version}`, size: supervisorBytes(arch).length, url: `https://api.github.com/repos/masta-lee/mastaincus/releases/assets/${index + 4}` })),
+  {name:'publisher-manifest.json',browser_download_url:'https://github.com/masta-lee/mastaincus/releases/download/agent-'+version+'/publisher-manifest.json',...(publisherApi?{url:'https://api.github.com/repos/masta-lee/mastaincus/releases/assets/3'}:{})}
+] }]
 // Only substitute the publisher identity in this disposable copy. Real
 // Ed25519 verification and all production route/cache logic remain unchanged.
 const routeSource=await readFile(new URL('../src/routes/agent.ts',import.meta.url),'utf8')
@@ -62,14 +83,16 @@ async function fixtureFetch(url: string | URL | Request, options?: RequestInit):
     return Response.json(publisherManifest())
   }
   const metadata = parsed.pathname.endsWith('/releases')
-  const arch = parsed.pathname.endsWith('/2') || parsed.pathname.includes('aarch64') ? 'arm64' : 'amd64'
+  const supervisor = parsed.pathname.endsWith('/4') || parsed.pathname.endsWith('/5') || parsed.pathname.includes('upgrade-supervisor')
+  const arch = parsed.pathname.endsWith('/2') || parsed.pathname.endsWith('/5') || parsed.pathname.includes('aarch64') ? 'arm64' : 'amd64'
   const releaseVersion = parsed.pathname.includes(oldVersion) ? oldVersion : version
   const kind = metadata ? 'metadata' : binaryPhase ? 'binary' : 'checksum'
-  record(metadata ? kind : `${kind}:${releaseVersion}:${arch}`)
+  record(metadata ? kind : `${kind}:${supervisor ? 'supervisor:' : ''}${releaseVersion}:${arch}`)
   const failure = metadata ? metadataFailure : kind === 'checksum' ? checksumFailure : binaryFailure === 'http'
   const publishedReleases = incomplete ? [{ ...release()[0], assets: release()[0].assets.slice(0, 1) }] : release()
+  const payload = supervisor ? supervisorBytes(arch, releaseVersion) : bytes(arch, releaseVersion)
   const contents = metadata ? Buffer.from(JSON.stringify(includeDraft ? [{...release()[0],tag_name:'agent-v99.0.0',draft:true},...publishedReleases] : publishedReleases))
-    : binaryPhase && binaryFailure === 'hash' ? Buffer.from('corrupted binary') : bytes(arch, releaseVersion)
+    : binaryPhase && binaryFailure === 'hash' ? Buffer.from('corrupted binary') : payload
   const mustWait = kind === gateKind
   if (mustWait) markStarted()
   if (mustWait && gateMode === 'headers') await gate
@@ -130,7 +153,7 @@ try {
       assert.equal(response.statusCode, 200); assert.equal(response.json().files['linux-amd64'].sha256, hash('amd64')); assert.equal(response.json().files['linux-arm64'].sha256, hash('arm64'))
     }
     for (const response of await Promise.all(heartbeats)) { assert.equal(response.statusCode, 200); assert.equal(response.json().upgrade.sha256, hash('amd64')) }
-    assert.equal(total('metadata'), 1); assert.equal(total('checksum'), 2, 'both architectures are hashed once')
+    assert.equal(total('metadata'), 1); assert.equal(total('checksum'), 4, 'both Agent and supervisor architectures are hashed once')
     assert.equal((await prisma.hostAgent.findUniqueOrThrow({ where: { hostId: host.id } })).status, 'online')
     await manifest(); assert.equal(total('metadata'), 1, 'complete verified cache remains usable')
   }

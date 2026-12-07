@@ -263,8 +263,12 @@ export class IncusClient {
       // Incus API 返回格式: { type: "sync/async", status: "Success", metadata: {...} }
       if (data?.type === 'error' || response.statusCode >= 400) {
         const errorCode = (data as IncusApiResponse<T> & { error_code?: unknown } | null)?.error_code
+        const waitOperationError = response.statusCode === 200 &&
+          /^\/1\.0\/operations\/[^/]+\/wait(?:\?|$)/.test(path) &&
+          typeof errorCode === 'number' && Number.isSafeInteger(errorCode) && errorCode >= 400 && errorCode < 600
         const nativeError = data?.type === 'error' && typeof data.error === 'string' &&
-          typeof errorCode === 'number' && Number.isSafeInteger(errorCode) && errorCode === response.statusCode
+          typeof errorCode === 'number' && Number.isSafeInteger(errorCode) &&
+          (errorCode === response.statusCode || waitOperationError)
         const message = typeof data?.error === 'string' && data.error ? data.error : 'Incus API 错误'
         // 记录错误日志
         console.error('[Incus API Error]', { method, url, error: message })

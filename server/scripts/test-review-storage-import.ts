@@ -29,7 +29,7 @@ const remote = createServer({ key: await readFile(keyPath), cert: certificate, c
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined
     const send = (status: number, metadata: unknown, error?: string) => {
       response.writeHead(status, { 'content-type': 'application/json' })
-      response.end(JSON.stringify({ type: error ? 'error' : 'sync', metadata, error }))
+      response.end(JSON.stringify({ type: error ? 'error' : 'sync', metadata, error, ...(error ? { error_code: status } : {}) }))
     }
     if (request.url === '/1.0') { send(200, { api_version: '1.0' }); return }
     if (request.method === 'POST') {

@@ -330,3 +330,28 @@ Owner 指示「提交后要推送。推送完毕后继续修完剩下所有问�
 - **诚实保留的运行环境与运维边界**
   - 本机无独立测试 PostgreSQL 实例与 Linux root/systemd 环境：真实 PG 并发锁等待链／查询计划／120 秒容量阈值、Linux 原生 UID/GID/symlink/flock/systemd/OpenRC 服务切换、已部署旧 Agent `v1.0.17` ELF 的真机首次引导升级仍须由同提交 Linux CI 与隔离测试机验收，不以本地内存／子进程夹具冒充。
   - 来源 IP 口径（`TRUST_PROXY`）属部署拓扑配置项，须按实际生产边缘／反代地址配置而不在代码内盲信任意转发头；锁定宽表候选与整机公网灾备／OSS 首要目标继续按 `OWNER_REQUIREMENTS.md` 既有门槛管理。
+
+## 10. 2026-12-07 CI 失败精修与本地实证
+
+第二批提交 [a2d1f843](https://github.com/masta-lee/mastaincus/commit/a2d1f8435fc4a4f36761fc2488d0b79d0dd2c278) 已按 owner「推送 main 跑 CI」同步工作分支与 main。原 [CI 47716433416](https://github.com/masta-lee/mastaincus/actions/runs/47716433416) 终态 failure（23 项成功、7 项失败）；[Alpine SSH security 47716433415](https://github.com/masta-lee/mastaincus/actions/runs/47716433415) 与 [Agent Build & Release 47716433422](https://github.com/masta-lee/mastaincus/actions/runs/47716433422) 均终态 success。原失败不删除、不重跑掩盖，完整日志保存在原本机私有目录。Owner 先要求「仅本地修复」，后追加「做完请推送，并追踪CI状态」，本批依最新要求完成本地验证后提交推送并跟进新完整 SHA。
+
+### 三类根因与最小修复
+
+| 根因 | 修复与保护 |
+|---|---|
+| Incus 错误来源分类与旧 mTLS 夹具不一致 | [incus-client.ts](server/src/lib/incus/incus-client.ts) 只对 `/1.0/operations/<id>/wait` 接受真实 Incus 6 的 HTTP 200＋`type:error`＋字符串错误＋整数 `error_code` 400–599；保持 `statusCode=200`，不制造 404 缺失证明。非 wait 路径仍要求错误码严格等于 HTTP 状态。8 个删除／到期／续费／存储／端口／赠送／网络夹具补原生 numeric `error_code`，不放宽产品门禁。 |
+| Agent 正向升级夹具未提供新监督器合同 | [test-agent-release-concurrency.ts](server/scripts/test-agent-release-concurrency.ts) 与 [test-agent-heartbeat-upgrade-deadline.ts](server/scripts/test-agent-heartbeat-upgrade-deadline.ts) 补已认证心跳中的监督器回执和双架构 Agent／supervisor 的独立用途 Ed25519 签名；并发哈希断言从 2 个 Agent 资产更新为 4 个完整资产。只用运行时生成的测试发行密钥，不访问真实私钥，不修改生产验签或拒绝旧裸升级的逻辑。 |
+| 批量销毁浏览器仍读取已删除的退款汇总 computed | [test-instance-batch-billing.mjs](scripts/test-instance-batch-billing.mjs) 改验真实可销毁项的零退款／手续费，并要求销毁弹窗实际存在且不含误导 `¥0.00` 汇总。断言只检查目标弹窗，不把页面其他正常零金额当作错误；不恢复已删除 UI 或退款业务。 |
+
+### 本地验证已完成
+
+- **真实 PostgreSQL 集成：11/11 自然 exit 0。** 新建只监听 loopback 的独立 Windows PostgreSQL **16.14**，每个用例使用独立空 `_pool_test`／`_expiry_test` 数据库并执行真实 Prisma migrations；不使用旧库、生产数据或 SSH 转发端口。覆盖 Agent 并发发布下载、心跳升级期限、存储容量与导入、管理员删除、续费后自动开机、批量端口、完整赠送准备、单连接 IPv6 赠送、宿主网络同步与到期停删／回执丢失。真实 Fastify／HMAC／PG 与本机 mTLS Incus 模拟分别说明，不冒充 Linux 原生 Incus。源码 SHA 冻结前后相同，任务自有 PostgreSQL 正常停止，原测试服务保持。
+- **Incus mTLS 错误回归通过。** [test-review-restore-transport.ts](server/scripts/test-review-restore-transport.ts) 直接断言 HTTP 200 wait 错误是 `IncusApiError/nativeResponse=true` 而非 transport，且真实恢复流程只读取一次精确操作回执并产生 `IncusOperationFailedError`；HTML／任意 JSON／缺码／字符串码／错码／非字符串错误及非 wait HTTP 200＋404 仍不能成为原生缺失证明，原超时／取消／换 pin 拒绝保持。
+- **相关守卫 9/9 通过。** Agent upgrade preflight、Agent install command、frontend route、frontend i18n（原本地 `test-run-20261207-101754` 4/4）；restore continuation（122 行为场景）、Incus pool、user destroy order、instance delete order、Incus certificate paths（本批私有 `test-run-20261207-110654` 5/5）。测试清单仍为 250 项，本批不新增脚本、不重新运行无变化全量。
+- **真实 Chrome 浏览器回归自然 exit 0。** 批量续费／销毁的当前目标、预览 ABA、重复提交、余额／验证码、迟到写入、失败重试、会话／路由切换、卸载及三语手机触摸／桌面流程全部通过；API 为隔离夹具，不是生产付款／销毁。
+- **双端 type-check、build:server、build:client 与最终 dist 边界守卫通过。** 用户／管理员两端均完成最终构建，`test:frontend-dist-boundary-guards` 直接检查最终产物并自然 exit 0；前端产品文件本批未改，双端原剪枝与路由守卫保持。16 个待提交文件的 LF／敏感模式扫描及 `git diff --check` 零告警。
+- **环境／工具失败如实保留。** 初次单跑传输测试遗漏 `DATABASE_URL`，错误地用 suite `--only` 选择已登记为独立集成的脚本，以及把整页正常零金额纳入弹窗断言的失败均已纠正并保留输出。临时 PG 身份校验最初因 inet 文本格式比较拒绝；改用 `host(inet_server_addr())` 且继续检查完整数据目录／PID，原失败回执和正常停止保留。没有为跑绿修改产品鉴权、金额、期限或未知身份保护。
+
+### 云端与生产边界
+
+以上为本批源码与本地实证，新提交／同提交 CI 尚待推送后核验，不把原失败或本地结果改记成新 CI 全绿。Linux 原生 Incus、systemd／OpenRC、旧 v1.0.17 首次引导升级的现场结果以及原云 OSS／公网灾备范围继续独立记录；未打 tag／正式发版、OTA、连接生产、变更客户、消费旧恢复 ENTRY 或改原 ARM／B1／hold／72h 证据。

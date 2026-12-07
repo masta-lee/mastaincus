@@ -26,7 +26,7 @@ const remotes = new Map<string, { name: string; type: string; created_at: string
 const remoteServer = createServer({ key: await readFile(keyPath), cert: certificate, ca: certificate, requestCert: true, rejectUnauthorized: true }, async (request, response) => {
   const send = (metadata: unknown, status = 200) => {
     response.writeHead(status, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ type: status === 200 ? 'sync' : 'error', metadata, error: status === 200 ? '' : 'not found' }))
+    response.end(JSON.stringify({ type: status === 200 ? 'sync' : 'error', metadata, ...(status === 200 ? {} : { error_code: status }), error: status === 200 ? '' : 'not found' }))
   }
   try {
     assert.ok((request.socket as any).authorized)

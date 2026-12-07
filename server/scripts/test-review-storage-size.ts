@@ -31,7 +31,7 @@ const remote = createServer({ key: await readFile(keyPath), cert: certificate, c
     requests.push({ method: request.method!, url: request.url!, body })
     const send = (status: number, metadata: unknown, error?: string) => {
       response.writeHead(status, { 'content-type': 'application/json', ...(remoteMode === 'no-etag' ? {} : { etag: '"fixture-version"' }) })
-      response.end(JSON.stringify({ type: error ? 'error' : 'sync', metadata, error }))
+      response.end(JSON.stringify({ type: error ? 'error' : 'sync', metadata, error, ...(error ? { error_code: status } : {}) }))
     }
     if (request.url === '/1.0') { send(200, { api_version: '1.0' }); return }
     if (request.method === 'POST') {

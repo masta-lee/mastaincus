@@ -9,6 +9,7 @@ import { Readable } from 'node:stream'
 import { IncusApiError, IncusTransportError, IncusClient } from '../src/lib/incus/incus-client.js'
 import { probeRestoreInstance, requireRestoreTargetAbsent } from '../src/lib/incus/restore-identity.js'
 import { restoreFromStream, instanceExists, stopInstanceForRestore } from '../src/lib/incus/incus-restore.js'
+import { IncusOperationFailedError } from '../src/lib/incus/incus-utils.js'
 
 const root = await mkdtemp(join(tmpdir(), 'restore-transport-'))
 async function certificate(name: string) {
@@ -21,7 +22,7 @@ async function certificate(name: string) {
 const original = await certificate('original'), replacement = await certificate('replacement')
 const operation = '/1.0/operations/' + randomUUID()
 let mode = 'sync', uploads = 0, polls = 0, bytes = 0
-let stopReads = 0, stops = 0
+let stopReads = 0, stops = 0, operationReads = 0
 const server = createServer({ key: original.key, cert: original.cert, ca: original.cert, requestCert: true, rejectUnauthorized: true }, (request, response) => {
   assert.ok((request.socket as any).authorized)
   const json = (status: number, data: unknown) => {
@@ -50,9 +51,19 @@ const server = createServer({ key: original.key, cert: original.cert, ca: origin
     }
     return
   }
+  if (request.url === operation && mode === 'wait-error-envelope') {
+    operationReads++
+    json(200, { type: 'sync', metadata: { status: 'Failure', status_code: 400, err: 'Image not provided for instance rebuild' } })
+    return
+  }
   if (request.url?.startsWith(operation + '/wait?')) {
     polls++
     if (mode === 'wait-hang') return
+    if (mode === 'wait-error-envelope') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ type: 'error', status: 'Failure', status_code: 400, error_code: 400, error: 'Image not provided for instance rebuild' }))
+      return
+    }
     json(200, { type: 'sync', metadata: mode === 'failure' ? { status: 'Failure', err: 'disk full' }
       : mode === 'cancelled' ? { status: 'Cancelled' } : { status: 'Success', metadata: {} } })
     return
@@ -121,13 +132,32 @@ try {
   assert.equal(bytes, 24)
   mode = 'unsafe-import'
   await assert.rejects(restore(), /禁止特权/, 'Historical backup privilege must fail before callers replace/start a guest')
-  for (const [state, pattern] of [['failure', /disk full/], ['cancelled', /cancelled/], ['error', /forbidden/],
+  mode = 'wait-error-envelope'
+  const waitPath = operation + '/wait?timeout=2'
+  await assert.rejects(client.request('GET', waitPath), error => {
+    assert.ok(error instanceof IncusApiError, 'Incus 6 HTTP 200 wait errors are native operation responses')
+    assert.equal(error instanceof IncusTransportError, false)
+    assert.equal(error.nativeResponse, true)
+    assert.equal(error.statusCode, 200, 'keep the actual HTTP status; never manufacture native 404 absence')
+    assert.equal(error.path, waitPath)
+    return true
+  })
+  for (const [state, pattern] of [['failure', /disk full/], ['wait-error-envelope', /Image not provided for instance rebuild/], ['cancelled', /cancelled/], ['error', /forbidden/],
     ['bad-path', /operation path/], ['bad-type', /response type/], ['large', /64 KiB/]] as const) {
     mode = state
-    const before = polls, stream = Readable.from([Buffer.from('bytes')])
-    await assert.rejects(restore(stream), pattern)
+    const before = polls, receiptsBefore = operationReads, stream = Readable.from([Buffer.from('bytes')])
+    await assert.rejects(restore(stream), error => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, pattern)
+      if (state === 'wait-error-envelope') {
+        assert.ok(error instanceof IncusOperationFailedError, 'the native wait error requires the exact failed operation receipt')
+        assert.equal(error.operationPath, operation)
+      }
+      return true
+    })
     assert.ok(stream.destroyed)
-    assert.equal(polls - before, ['failure', 'cancelled'].includes(state) ? 1 : 0, 'terminal error must not be retried')
+    assert.equal(polls - before, ['failure', 'wait-error-envelope', 'cancelled'].includes(state) ? 1 : 0, 'terminal error must not be retried')
+    assert.equal(operationReads - receiptsBefore, state === 'wait-error-envelope' ? 1 : 0, 'failed wait settles from one exact operation receipt')
   }
   for (const state of ['upload-hang', 'wait-hang']) {
     mode = state

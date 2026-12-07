@@ -161,7 +161,13 @@ try {
       request = await open(); await ready(request)
       assert.equal(await view(canSubmit), false)
       await run(() => { window.batchHarness.view().batchDestroyEmailCode = '12345' }); assert.equal(await view(canSubmit), false)
-      await phrase(); assert.equal(await view(canSubmit), true); assert.equal(await view('batchDestroyTotalRefund'), 0); assert.equal(await view('batchDestroyTotalFee'), 0); await close()
+      await phrase(); assert.equal(await view(canSubmit), true)
+      assert.deepEqual(await page.eval(() => window.batchHarness.view().batchDestroyEligibleItems.map(row => [row.refund.refundAmount, row.refund.feeAmount])), [[0, 0]])
+      assert.deepEqual(await page.eval(() => {
+        const dialog = document.querySelector('[aria-labelledby="batch-destroy-title"]')
+        return { present: !!dialog, showsZeroRefund: dialog?.textContent.includes('¥0.00') }
+      }), { present: true, showsZeroRefund: false }, 'the visible destroy dialog never shows misleading zero-refund summary cards')
+      await close()
     }
     console.log(`PASS ${kind}: target/eligibility binding, current success, repeated submit, preview ABA, invalid IDs and billing gates`)
 

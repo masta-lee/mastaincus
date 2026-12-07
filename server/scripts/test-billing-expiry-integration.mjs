@@ -45,7 +45,7 @@ let remoteOperations = {}
 const server = createServer({ key: await readFile(root + '/tls.key'), cert: await readFile(root + '/tls.crt') }, async (request, response) => {
   const url = new URL(request.url, 'https://fixture')
   let body = ''; for await (const chunk of request) body += chunk
-  const send = (metadata, code = 200) => { response.writeHead(code, { 'Content-Type': 'application/json' }); response.end(JSON.stringify({ type: code === 200 ? 'sync' : 'error', metadata, error: code === 200 ? '' : code === 404 ? 'Instance not found' : 'offline fixture' })) }
+  const send = (metadata, code = 200) => { response.writeHead(code, { 'Content-Type': 'application/json' }); response.end(JSON.stringify({ type: code === 200 ? 'sync' : 'error', metadata, ...(code === 200 ? {} : { error_code: code }), error: code === 200 ? '' : code === 404 ? 'Instance not found' : 'offline fixture' })) }
   if (url.pathname === '/1.0') return send({ api_version: '1.0' })
   if (url.pathname === '/1.0/operations') return send(remoteOperations)
   if (url.pathname === '/1.0/storage-pools' || url.pathname === '/1.0/networks') return send([])
@@ -222,7 +222,7 @@ try {
       }
       return respond(404, {})
     }
-    const send = (metadata, code = 200) => { response.writeHead(code, { 'Content-Type': 'application/json' }); response.end(JSON.stringify({ type: code === 200 ? 'sync' : 'error', metadata, error: code === 404 ? 'Instance not found' : '' })) }
+    const send = (metadata, code = 200) => { response.writeHead(code, { 'Content-Type': 'application/json' }); response.end(JSON.stringify({ type: code === 200 ? 'sync' : 'error', metadata, ...(code === 200 ? {} : { error_code: code }), error: code === 404 ? 'Instance not found' : 'offline fixture' })) }
     if (url.pathname === '/1.0') return send({ api_version: '1.0' })
     if (url.pathname === '/1.0/projects') return send([{ name: 'default' }])
     if (url.pathname === '/1.0/operations') return send({})

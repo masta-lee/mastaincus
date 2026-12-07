@@ -42,7 +42,7 @@ let fault = ''
 let remoteBusy: string | undefined
 const server = createServer({ cert: await readFile(join(root, 'cert.pem')), key: await readFile(join(root, 'key.pem')) }, async (req, res) => {
   const url = new URL(req.url!, 'https://fixture')
-  const send = (metadata: unknown, code = 200) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify({ type: code === 200 ? 'sync' : 'error', metadata, error: code === 200 ? '' : 'isolated unavailable' })) }
+  const send = (metadata: unknown, code = 200) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify({ type: code === 200 ? 'sync' : 'error', metadata, ...(code === 200 ? {} : { error_code: code }), error: code === 200 ? '' : 'isolated unavailable' })) }
   if (url.pathname === '/1.0') return send({ api_version: '1.0' })
   if (url.pathname === '/1.0/operations') return send({ running: remoteBusy ? [
     { id: 'prior-operation', status: 'Running', resources: { instances: [`/1.0/instances/${remoteBusy}`] } }

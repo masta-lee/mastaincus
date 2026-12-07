@@ -13,10 +13,29 @@ const user = await prisma.user.create({ data: { username: `heartbeat-upgrade-${t
 const host = await prisma.host.create({ data: { userId: user.id, name: tag, url: 'https://127.0.0.1:1' } })
 const actor = { id: user.id, sid: tag, iat: Math.floor(Date.now() / 1000) + 1 }
 const bytes = Buffer.from('upgrade deadline test binary'), hash = createHash('sha256').update(bytes).digest('hex')
-const version = 'v1.0.999', body = { version: 'v1.0.1', runtime: { goos: 'linux', goarch: 'amd64' }, metrics: { heartbeatIntervalSeconds: 30 } }
+const version = 'v1.0.999', body = {
+  version: 'v1.0.1',
+  runtime: {
+    goos: 'linux',
+    goarch: 'amd64',
+    agentUpgradeSupervisor: {
+      protocol: 'payincus/agent-upgrade-supervisor/v1',
+      verified: true,
+      sha256: hash
+    }
+  },
+  metrics: { heartbeatIntervalSeconds: 30 }
+}
 const publisher=generateKeyPairSync('ed25519'),publicKey=publisher.publicKey.export({format:'der',type:'spki'}).subarray(12).toString('base64')
-const publisherManifest={version,sourceCommit:'a'.repeat(40),files:Object.fromEntries(['amd64','arm64'].map(arch=>['linux-'+arch,{binarySha256:hash,signature:signPackage(null,Buffer.from('payincus/agent-package/v1\n'+version.slice(1)+'\nlinux-'+arch+'\n'+hash),publisher.privateKey).toString('base64')}]))}
-const release = [{ tag_name: 'agent-' + version, assets: [...['x86_64', 'aarch64'].map((arch, index) => ({ name: `incudal-agent-${arch}-${version}`, size: bytes.length, url: `https://api.github.com/repos/masta-lee/mastaincus/releases/assets/${index + 1}` })),{name:'publisher-manifest.json',browser_download_url:'https://github.com/masta-lee/mastaincus/releases/download/agent-'+version+'/publisher-manifest.json'}] }]
+const publisherManifest={version,sourceCommit:'a'.repeat(40),files:{
+  ...Object.fromEntries(['amd64','arm64'].map(arch=>['linux-'+arch,{architecture:arch,binarySha256:hash,signature:signPackage(null,Buffer.from('payincus/agent-package/v1\n'+version.slice(1)+'\nlinux-'+arch+'\n'+hash),publisher.privateKey).toString('base64')}])),
+  ...Object.fromEntries(['amd64','arm64'].map(arch=>['supervisor-linux-'+arch,{architecture:arch,binarySha256:hash,signature:signPackage(null,Buffer.from('payincus/agent-upgrade-supervisor/v1\n'+version.slice(1)+'\nlinux-'+arch+'\n'+hash),publisher.privateKey).toString('base64')}]))
+}}
+const release = [{ tag_name: 'agent-' + version, assets: [
+  ...['x86_64', 'aarch64'].map((arch, index) => ({ name: `incudal-agent-${arch}-${version}`, size: bytes.length, url: `https://api.github.com/repos/masta-lee/mastaincus/releases/assets/${index + 1}` })),
+  ...['x86_64', 'aarch64'].map((arch, index) => ({ name: `incudal-agent-upgrade-supervisor-${arch}-${version}`, size: bytes.length, url: `https://api.github.com/repos/masta-lee/mastaincus/releases/assets/${index + 3}` })),
+  {name:'publisher-manifest.json',browser_download_url:'https://github.com/masta-lee/mastaincus/releases/download/agent-'+version+'/publisher-manifest.json'}
+] }]
 const originalRoute=await readFile(new URL('../src/routes/agent.ts',import.meta.url),'utf8')
 const fixtureRoute=new URL('../src/routes/.agent-upgrade-deadline-'+tag+'.ts',import.meta.url)
 assert.equal(originalRoute.split('y6C9aLon6OtgHPp5KPVDpxoNha95YptW03o4Dp2djQA=').length,2)
