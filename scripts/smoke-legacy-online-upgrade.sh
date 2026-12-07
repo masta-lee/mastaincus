@@ -111,7 +111,9 @@ for p in paths:
     text=p.read_text(errors='replace')
     for secret in sorted(secrets,key=len,reverse=True):text=text.replace(secret,'[redacted]')
     for line in text.splitlines()[-60:]:
-        if re.search(r'ERROR|FATAL|Error|error|失败|PROVISIONING_REJECTED|DATABASE_|AUTHENTICATION_|FINANCIAL_|INCUDAL_RETIRED_HELPER|INCUDAL_REPOSITORY_STARTUP|Database security|Auto rollback|System update completed|Production readiness verification passed|Backend health is ready',line):
+        if re.search(r'password|passwd|secret|token|cookie|authorization|密码|密钥|令牌',line,re.I):
+            continue
+        if re.search(r'ERROR|FATAL|Error|error|错误|失败|无效|未完成|拒绝|PROVISIONING_REJECTED|DATABASE_|AUTHENTICATION_|FINANCIAL_|INCUDAL_RETIRED_HELPER|INCUDAL_REPOSITORY_STARTUP|Database security|Auto rollback|System update completed|Production readiness verification passed|Backend health is ready',line):
             print(p.name+': '+line[:500])
 PY
 }
@@ -158,7 +160,9 @@ SIGNED_INSTALLER
 else
   tar -xOf "$old" ./scripts/install-panel.sh > "$work/old-install.sh"
 fi
-printf 'installer@example.invalid\n3\n' | ONBOARDING_PUBLIC_HOST=gateway.example.com \
+# Use the normal supported defer option, not the old nginx-menu answer, for
+# the v1.8.15 image-download choice. Older installers safely ignore this input.
+printf 'installer@example.invalid\n3\n' | ONBOARDING_PUBLIC_HOST=gateway.example.com INCUDAL_DOWNLOAD_SYSTEM_IMAGES=later \
   bash "$work/old-install.sh" > "$work/old-install.log" 2>&1
 systemctl is-active --quiet incudal-backend
 # The genuine installer has now supplied the fixed system Node used by root

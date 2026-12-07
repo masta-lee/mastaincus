@@ -92,6 +92,12 @@ const nativeInputs = read('scripts/verify-legacy-agent-upgrade-input.mjs')
 assert.ok(nativeInputs.includes("oldPublisher.sourceCommit, 'f2e0f1837e774164d6ec031ab9709d109d87a127'") &&
   nativeInputs.includes('verifyAgentPackage(oldBinary') && nativeInputs.includes('verifyAgentUpgradeSupervisor') &&
   nativeInputs.includes('preview.sourceCommit, sourceCommit'), 'old and candidate ELF must use retained publisher/source identity')
+assert.ok(nativeAgent.includes("phase = 'disposable-parent-preparation'") &&
+  nativeAgent.includes('stat.S_ISDIR(before.st_mode) and before.st_uid == 0 and before.st_gid == 0') &&
+  nativeAgent.includes('protected_mode = mode & ~0o022') && nativeAgent.includes('after.st_ino == before.st_ino'),
+  'native fixture must prepare only root-owned real parents in the proven empty hosted VM, preserving their inode and strict installer checks')
+assert.ok(read('scripts/smoke-legacy-online-upgrade.sh').includes('INCUDAL_DOWNLOAD_SYSTEM_IMAGES=later'),
+  'the v1.8.15 original installer must use its normal supported image defer choice before the old nginx answer')
 assert.ok(nativeAgent.includes("os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'") &&
   nativeAgent.includes("assert process_identity() == old_identity") && nativeAgent.includes("result['authenticatedHealth']") &&
   nativeAgent.includes("args.case == 'bad-response-mac'") && nativeAgent.includes('os.geteuid() == 0') &&

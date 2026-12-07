@@ -139,6 +139,25 @@ receiver = ThreadingHTTPServer(('127.0.0.1', 0), Receiver)
 started = False
 serving = False
 try:
+    phase = 'disposable-parent-preparation'
+    # Hosted runner images may make /usr/local group-writable. Normalize only
+    # root-owned real directories in this already-proven empty disposable VM;
+    # never weaken the installer's parent checks or replace an existing identity.
+    for name in ['/usr', '/usr/local', '/usr/local/bin', '/usr/local/libexec',
+                 '/etc', '/etc/systemd', '/etc/systemd/system', '/var', '/var/lib', '/run']:
+        parent = Path(name)
+        if not parent.exists():
+            parent.mkdir(mode=0o755)
+        before = parent.lstat()
+        assert stat.S_ISDIR(before.st_mode) and before.st_uid == 0 and before.st_gid == 0
+        mode = stat.S_IMODE(before.st_mode)
+        protected_mode = mode & ~0o022
+        if mode != protected_mode:
+            parent.chmod(protected_mode)
+        after = parent.lstat()
+        assert after.st_dev == before.st_dev and after.st_ino == before.st_ino
+        assert stat.S_IMODE(after.st_mode) == protected_mode
+        print(json.dumps({'phase': phase, 'parent': name, 'beforeMode': oct(mode), 'afterMode': oct(protected_mode)}), flush=True)
     phase = 'old-agent-start'
     config.parent.mkdir(mode=0o700)
     ca = config.parent / 'ci-panel-ca.pem'
