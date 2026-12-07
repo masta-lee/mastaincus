@@ -86,6 +86,7 @@ type fixtureController struct {
 	file            string
 	cfg             processFixtureConfig
 	agent, helper   *ownedFixtureProcess
+	agents          []*ownedFixtureProcess
 	restarts, stops int
 	oldPID          int
 }
@@ -106,6 +107,7 @@ func (control *fixtureController) observe() (ProcessIdentity, error) {
 
 func (control *fixtureController) startAgent() {
 	control.agent = spawnFixture(control.t, control.file, "agent", control.cfg.State)
+	control.agents = append(control.agents, control.agent)
 }
 
 func (control *fixtureController) serve(w http.ResponseWriter, request *http.Request) {
@@ -441,6 +443,14 @@ func (fixture *supervisedFixture) awaitResult(t *testing.T) upgradeTransaction {
 			case <-ctx.Done():
 				t.Fatal("helper did not exit after its result")
 			}
+			expectedExit := 3 // The fixture reports a failed/aborted activation.
+			if tx.Phase == "succeeded" {
+				expectedExit = 0
+			}
+			if child.command.ProcessState == nil || child.command.ProcessState.ExitCode() != expectedExit {
+				t.Fatalf("helper exit does not match terminal phase %s: %v", tx.Phase, child.command.ProcessState)
+			}
+			t.Logf("helper exit=%d phase=%s candidate restarts=%d rollback restarts=%d", expectedExit, tx.Phase, tx.CandidateRestarts, tx.RollbackRestarts)
 			return tx
 		}
 		if err := waitPoll(ctx, 15*time.Millisecond); err != nil {
@@ -448,6 +458,31 @@ func (fixture *supervisedFixture) awaitResult(t *testing.T) upgradeTransaction {
 			_ = readJSON(fixture.runner.activePath(), &active)
 			t.Fatalf("supervisor did not reach a terminal result: phase=%s reason=%s", active.Phase, active.Failure)
 		}
+	}
+}
+
+func (fixture *supervisedFixture) assertAgentProcesses(t *testing.T, tx upgradeTransaction) {
+	t.Helper()
+	fixture.controller.mu.Lock()
+	current := fixture.controller.agent
+	children := append([]*ownedFixtureProcess(nil), fixture.controller.agents...)
+	fixture.controller.mu.Unlock()
+	if current == nil || !current.alive() || tx.Evidence == nil || tx.Evidence.PID != current.identity.PID || tx.Evidence.StartID != current.identity.StartID {
+		t.Fatal("terminal running evidence is not the current owned live agent")
+	}
+	for index, child := range children {
+		if child == current {
+			continue
+		}
+		select {
+		case <-child.done:
+		default:
+			t.Fatal("superseded original/candidate child is still running")
+		}
+		if child.command.ProcessState == nil {
+			t.Fatal("superseded child has no actual wait/exit evidence")
+		}
+		t.Logf("superseded agent child %d exit=%d", index, child.command.ProcessState.ExitCode())
 	}
 }
 
@@ -521,6 +556,7 @@ func TestSupervisedUpgradeActualChildrenSuccess(t *testing.T) {
 	if _, err := os.Stat(fixture.runner.activePath()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("successful transaction was not cleaned up")
 	}
+	fixture.assertAgentProcesses(t, tx)
 	fixture.assertPreserved(t)
 }
 
@@ -541,6 +577,7 @@ func TestSupervisedUpgradeActualChildrenFailuresRestoreOriginal(t *testing.T) {
 			if !bytes.Equal(body, fixture.original) {
 				t.Fatal("precise original binary was not atomically restored")
 			}
+			fixture.assertAgentProcesses(t, tx)
 			fixture.assertPreserved(t)
 			fixture.controller.mu.Lock()
 			before := fixture.controller.restarts
@@ -920,6 +957,41 @@ func TestSupervisorCapabilityIsInstalledIdentityNotServiceHealth(t *testing.T) {
 	missing := fixture.runner.SupervisorCapability()
 	if missing.Verified || missing.Protocol != SupervisorProtocol || missing.SHA256 != strings.Repeat("0", 64) {
 		t.Fatal("missing helper claimed an installed/running identity")
+	}
+}
+
+func TestSupervisorStateReadGenericErrorsNeverRetry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "active.json")
+	if err := writeJSON(path, map[string]string{"phase": "prepared"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"permission", "generic-link-error", "closed-fd"} {
+		t.Run(kind, func(t *testing.T) {
+			calls := 0
+			var state map[string]string
+			err := readJSONWithOpener(path, &state, func(name string) (*os.File, error) {
+				calls++
+				switch kind {
+				case "permission":
+					return nil, os.ErrPermission
+				case "generic-link-error":
+					// Identical text is not the narrow internal retired-FD type.
+					return nil, errors.New(errUnlinkedUpgradeFile.Error())
+				default:
+					file, err := openRegularNoFollow(name)
+					if err != nil {
+						return nil, err
+					}
+					if err := file.Close(); err != nil {
+						t.Fatal(err)
+					}
+					return file, nil
+				}
+			})
+			if err == nil || calls != 1 || state != nil {
+				t.Fatalf("generic state error was retried/decoded: kind=%s calls=%d err=%v", kind, calls, err)
+			}
+		})
 	}
 }
 

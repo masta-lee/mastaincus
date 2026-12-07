@@ -36,6 +36,34 @@ for (const image of ['almalinux/9/cloud','rockylinux/9/cloud','centos/9-Stream/c
     assert.ok(config.configPayload['user.user-data'].includes('clean all'),'container and VM initialize through the same metadata recovery')
   }
 }
+for (const [image, manager] of [['centos/9-Stream/cloud', 'dnf'], ['centos/8-Stream/cloud', 'yum']] as const) {
+  const cloudConfig = generateIncusConfig({ instanceName: 'bounded-warmup', imageAlias: 'images:' + image, rootPassword: 'fixture-only' }).configPayload['user.user-data']
+  const warmup = cloudConfig.split('\n').map(line => line.replace(/^  - /, '')).find(line => line.startsWith(`cloud-init-per once ${manager}_makecache `))
+  assert.ok(warmup, image + ': actual generated metadata warm-up exists')
+  assert.equal(warmup, `cloud-init-per once ${manager}_makecache timeout -k 5 120 ${manager} --setopt=timeout=15 --setopt=retries=2 makecache || true`,
+    image + ': optional warm-up cannot block cloud-init write_files and mandatory initialization indefinitely')
+  assert.doesNotMatch(warmup, /nogpgcheck|sslverify|skip_if_unavailable|disablerepo|baseurl/)
+  assert.ok(/^package_update: false$/m.test(cloudConfig), image + ': cloud-init does not start an unchecked duplicate RHEL update')
+  assert.ok(/^packages: \[\]$/m.test(cloudConfig), image + ': an explicit empty cloud-init list leaves required RHEL packages to the checked installer')
+  assert.ok(cloudConfig.includes(rhelPackageInstallCommand(manager, ['curl', 'wget', 'sudo', 'ca-certificates', 'openssh-server', 'openssh-clients', 'sed', 'grep', 'iproute'])),
+    image + ': moving package ownership preserves the complete container package set and signed retry/repair path')
+  const vmCloudConfig = generateVmConfig({ instanceName: 'checked-vm-install', imageAlias: 'images:' + image, rootPassword: 'unused-vm-guard-only' }).configPayload['user.user-data']
+  assert.ok(/^package_update: false$/m.test(vmCloudConfig))
+  assert.ok(/^packages: \[\]$/m.test(vmCloudConfig))
+  assert.ok(vmCloudConfig.includes(rhelPackageInstallCommand(manager, ['qemu-guest-agent', 'openssh-server', 'openssh-clients', 'curl', 'ca-certificates'])),
+    image + ': VM keeps its guest agent and complete original package set in the checked installer')
+  for (const mode of ['healthy', 'timeout']) {
+    // Keep the real generated shell; only the timeout/package processes are
+    // controlled adapters. Actual Linux process cancellation is CI evidence.
+    const controlled = `cloud-init-per() { shift 2; "$@"; }; timeout() { [ "$1" = -k ] && [ "$2" = 5 ] && [ "$3" = 120 ] || return 99; shift 3; printf '%s\\n' "BOUNDED_WARMUP:$*"; [ "$mode" = timeout ] && return 124; "$@"; }; ${manager}() { printf '%s\\n' "PACKAGE_WARMUP:$*"; };`
+    const result = spawnSync(process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash',
+      ['-c', `set -e; mode=${mode}; ${controlled} ${warmup}; printf '%s\\n' NEXT_CLOUD_INIT_STAGE`], { encoding: 'utf8', timeout: 10000 })
+    assert.equal(result.status, 0, `${image}/${mode}: optional cache failure does not terminate or hang the next cloud-init stage`)
+    assert.ok(result.stdout.includes('BOUNDED_WARMUP:'))
+    assert.ok(result.stdout.includes('NEXT_CLOUD_INIT_STAGE'))
+    assert.equal(result.stdout.includes('PACKAGE_WARMUP:'), mode === 'healthy')
+  }
+}
 const client = { request: async (method: string, path: string, body?: any) => {
   calls.push(`${method} ${path}`)
   if (method === 'GET') return forwards

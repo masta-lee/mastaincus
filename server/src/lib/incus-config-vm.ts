@@ -179,7 +179,9 @@ function getCloudInitPackages(osInfo: VmOsInfo): string[] {
       return ['qemu-guest-agent', 'openssh-server', 'curl', 'ca-certificates']
     case 'dnf':
     case 'yum':
-      return ['qemu-guest-agent', 'openssh-server', 'openssh-clients', 'curl', 'ca-certificates']
+      // The setup script installs this same complete package set through the
+      // checked RHEL retry/metadata repair path, not cloud-init's duplicate pass.
+      return []
     default:
       return []
   }
@@ -536,7 +538,7 @@ function generateUserData(params: IncusConfigParams, osInfo: VmOsInfo): string {
   const packages = getCloudInitPackages(osInfo)
   const packagesSection = packages.length > 0
     ? `packages:\n${packages.map(pkg => `  - ${pkg}`).join('\n')}\n\n`
-    : ''
+    : osInfo.packageManager === 'dnf' || osInfo.packageManager === 'yum' ? 'packages: []\n\n' : ''
   const sshKeySection = params.sshKey?.trim()
     ? `    ssh_authorized_keys:\n      - ${params.sshKey}\n`
     : ''

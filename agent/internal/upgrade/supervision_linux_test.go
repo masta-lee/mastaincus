@@ -5,10 +5,13 @@ package upgrade
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -155,5 +158,172 @@ func TestNativeProcessEvidenceNeverSignalsUnrelatedPID(t *testing.T) {
 		if _, err := processIdentity(pid, os.Args[0]); err == nil {
 			t.Fatal("non-service PID accepted")
 		}
+	}
+}
+
+func TestNativeSupervisionStateReadReopensOnlyRetiredInode(t *testing.T) {
+	for _, kind := range []string{"valid", "hard-link", "symlink", "readable", "writable", "setuid", "foreign-owner", "empty", "oversized", "invalid-json", "trailing-json"} {
+		t.Run(kind, func(t *testing.T) {
+			if kind == "foreign-owner" && os.Geteuid() != 0 {
+				t.Skip("foreign-owner test requires isolated root")
+			}
+			path := filepath.Join(t.TempDir(), "active.json")
+			if err := writeJSON(path, map[string]string{"phase": "prepared"}); err != nil {
+				t.Fatal(err)
+			}
+			var opened []*os.File
+			var state map[string]string
+			err := readJSONWithOpener(path, &state, func(name string) (*os.File, error) {
+				file, err := openRegularNoFollow(name)
+				if err != nil {
+					return nil, err
+				}
+				opened = append(opened, file)
+				if len(opened) != 1 {
+					return file, nil
+				}
+				// Replace synchronously AFTER open and BEFORE the reader's fstat.
+				// No sleeps, polling, or probabilistic repeated executions.
+				if err := writeJSON(name, map[string]string{"phase": "ready"}); err != nil {
+					t.Fatal(err)
+				}
+				info, err := file.Stat()
+				if err != nil || info.Sys().(*syscall.Stat_t).Nlink != 0 {
+					t.Fatalf("original state FD was not retired: %v", err)
+				}
+				switch kind {
+				case "hard-link":
+					err = os.Link(name, name+".alias")
+				case "symlink":
+					if err = os.Rename(name, name+".target"); err == nil {
+						err = os.Symlink(name+".target", name)
+					}
+				case "readable":
+					err = os.Chmod(name, 0644)
+				case "writable":
+					err = os.Chmod(name, 0666)
+				case "setuid":
+					err = os.Chmod(name, 0600|os.ModeSetuid)
+				case "foreign-owner":
+					err = os.Chown(name, 1234, 1234)
+				case "empty":
+					err = os.WriteFile(name, nil, 0600)
+				case "oversized":
+					err = os.WriteFile(name, []byte(strings.Repeat(" ", maxStateBytes+1)), 0600)
+				case "invalid-json":
+					err = os.WriteFile(name, []byte("not-json"), 0600)
+				case "trailing-json":
+					err = os.WriteFile(name, []byte(`{"phase":"ready"} {}`), 0600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				return file, nil
+			})
+			if (err == nil) != (kind == "valid") {
+				t.Fatalf("replacement %s accepted=%t: %v", kind, err == nil, err)
+			}
+			if kind == "valid" && (state["phase"] != "ready" || len(opened) != 2) {
+				t.Fatalf("retired state was read: state=%v opens=%d", state, len(opened))
+			}
+			if kind != "valid" && (len(opened) > 2 || state["phase"] == "prepared") {
+				t.Fatal("unsafe replacement was retried or retired state was decoded")
+			}
+			for _, file := range opened {
+				if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+					t.Fatal("state reader retained an opened FD")
+				}
+			}
+		})
+	}
+}
+
+func TestNativeSupervisionStateReadReplacementLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "active.json")
+	if err := writeJSON(path, map[string]string{"phase": "prepared"}); err != nil {
+		t.Fatal(err)
+	}
+	var opened []*os.File
+	var state map[string]string
+	err := readJSONWithOpener(path, &state, func(name string) (*os.File, error) {
+		file, err := openRegularNoFollow(name)
+		if err != nil {
+			return nil, err
+		}
+		opened = append(opened, file)
+		if err := writeJSON(name, map[string]string{"phase": "ready"}); err != nil {
+			t.Fatal(err)
+		}
+		return file, nil
+	})
+	if !errors.Is(err, errReplacedStateFile) || len(opened) != 3 || state != nil {
+		t.Fatalf("replacement limit/state: opens=%d state=%v err=%v", len(opened), state, err)
+	}
+	for _, file := range opened {
+		if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+			t.Fatal("replacement limit leaked an FD")
+		}
+	}
+}
+
+func TestNativeSupervisionStateReadUnsafeRetiredFDNeverRetries(t *testing.T) {
+	for _, kind := range []string{"readable", "writable", "setuid", "hard-link", "foreign-owner", "missing-replacement"} {
+		t.Run(kind, func(t *testing.T) {
+			if kind == "foreign-owner" && os.Geteuid() != 0 {
+				t.Skip("foreign-owner test requires isolated root")
+			}
+			path := filepath.Join(t.TempDir(), "active.json")
+			if err := writeJSON(path, map[string]string{"phase": "prepared"}); err != nil {
+				t.Fatal(err)
+			}
+			var file *os.File
+			calls := 0
+			var state map[string]string
+			err := readJSONWithOpener(path, &state, func(name string) (*os.File, error) {
+				calls++
+				var err error
+				file, err = openRegularNoFollow(name)
+				if err != nil {
+					return nil, err
+				}
+				switch kind {
+				case "readable":
+					err = file.Chmod(0644)
+				case "writable":
+					err = file.Chmod(0666)
+				case "setuid":
+					err = file.Chmod(0600 | os.ModeSetuid)
+				case "foreign-owner":
+					err = file.Chown(1234, 1234)
+				case "hard-link":
+					if err = os.Link(name, name+".alias1"); err == nil {
+						err = os.Link(name, name+".alias2")
+					}
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Use a separate valid inode, without writeJSON's prior-file check,
+				// so the read itself must reject the unsafe FD rather than the writer.
+				if err := os.WriteFile(name+".next", []byte(`{"phase":"ready"}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if kind == "missing-replacement" {
+					err = os.Remove(name)
+				} else {
+					err = os.Rename(name+".next", name)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				return file, nil
+			})
+			if err == nil || calls != 1 || state != nil {
+				t.Fatalf("unsafe FD was retried/decoded: kind=%s calls=%d err=%v", kind, calls, err)
+			}
+			if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+				t.Fatal("unsafe state FD was not closed")
+			}
+		})
 	}
 }

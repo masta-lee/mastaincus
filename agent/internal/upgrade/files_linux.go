@@ -24,7 +24,13 @@ func openRegularNoFollow(path string) (*os.File, error) {
 
 func checkedFileIdentity(_ *os.File, info os.FileInfo) (fileIdentity, error) {
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || stat.Nlink != 1 || stat.Uid != uint32(os.Geteuid()) || stat.Mode&0022 != 0 || stat.Mode&07000 != 0 {
+	if !ok || !info.Mode().IsRegular() || stat.Uid != uint32(os.Geteuid()) || stat.Mode&0022 != 0 || stat.Mode&07000 != 0 {
+		return fileIdentity{}, errors.New("upgrade file must be singly linked, owned by the updater and not writable by group/others")
+	}
+	if stat.Nlink != 1 {
+		if stat.Nlink == 0 {
+			return fileIdentity{}, errUnlinkedUpgradeFile
+		}
 		return fileIdentity{}, errors.New("upgrade file must be singly linked, owned by the updater and not writable by group/others")
 	}
 	return fileIdentity{Mode: uint32(info.Mode().Perm()), UID: stat.Uid, GID: stat.Gid, Device: uint64(stat.Dev), Inode: stat.Ino}, nil

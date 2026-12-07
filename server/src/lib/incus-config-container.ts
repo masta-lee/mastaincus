@@ -283,10 +283,10 @@ function getSetupCommands(osInfo: OsInfo): string[] {
         cmds.push('fi')
         break
       case 'dnf':
-        cmds.push(wrapWithNetworkRetry(rhelPackageInstallCommand('dnf', ['openssh-server', 'openssh-clients', 'sed', 'grep', 'iproute'])))
+        cmds.push(wrapWithNetworkRetry(rhelPackageInstallCommand('dnf', getPackagesForOs(osInfo))))
         break
       case 'yum':
-        cmds.push(wrapWithNetworkRetry(rhelPackageInstallCommand('yum', ['openssh-server', 'openssh-clients', 'sed', 'grep', 'iproute'])))
+        cmds.push(wrapWithNetworkRetry(rhelPackageInstallCommand('yum', getPackagesForOs(osInfo))))
         break
       case 'zypper':
         cmds.push(wrapWithNetworkRetry('zypper --non-interactive refresh'))
@@ -444,10 +444,12 @@ function getBootcmd(osInfo: OsInfo): string[] {
         cmds.push('cloud-init-per once apt_update_early timeout 120 apt-get update || true')
         break
       case 'dnf':
-        cmds.push('cloud-init-per once dnf_makecache dnf makecache || true')
+        // Optional warm-up runs before write_files. Never let a stalled mirror
+        // prevent mandatory initialization from reaching its own checked steps.
+        cmds.push('cloud-init-per once dnf_makecache timeout -k 5 120 dnf --setopt=timeout=15 --setopt=retries=2 makecache || true')
         break
       case 'yum':
-        cmds.push('cloud-init-per once yum_makecache yum makecache || true')
+        cmds.push('cloud-init-per once yum_makecache timeout -k 5 120 yum --setopt=timeout=15 --setopt=retries=2 makecache || true')
         break
       case 'zypper':
         cmds.push('cloud-init-per once zypper_refresh zypper --non-interactive refresh || true')
@@ -533,6 +535,7 @@ export function generateContainerConfig(params: IncusConfigParams): IncusConfigR
 
   const osInfo = detectOsInfo(imageAlias)
   const isAlpine = osInfo.family === 'alpine'
+  const usesCheckedRhelPackages = osInfo.packageManager === 'dnf' || osInfo.packageManager === 'yum'
   const sshPort = CONFIG.SSH_PORT
   const commonUsers = osInfo.defaultUsers
 
@@ -605,8 +608,10 @@ export function generateContainerConfig(params: IncusConfigParams): IncusConfigR
     ...userCustomCmds
   ]
 
+  // RHEL's complete package set is installed in the checked required script;
+  // cloud-init must not perform an additional unbounded update/install first.
   // 5. Write Files
-  const packages = getPackagesForOs(osInfo)
+  const packages = usesCheckedRhelPackages ? [] : getPackagesForOs(osInfo)
   const packagesYaml = packages.map(p => `  - ${p}`).join('\n')
 
   const writeFilesYaml = [
@@ -648,9 +653,9 @@ export function generateContainerConfig(params: IncusConfigParams): IncusConfigR
   const bootcmdList = getBootcmd(osInfo)
   const bootcmdSection = bootcmdList.length > 0 ? `bootcmd:\n${bootcmdList.map(cmd => `  - ${cmd}`).join('\n')}\n` : ''
   const yamlSafePassword = rootPassword.replace(/'/g, "''").replace(/\\/g, '\\\\')
-  const packagesSection = packages.length > 0
-    ? `packages:\n${packagesYaml}\n\n`
-    : ''
+  const packagesSection = usesCheckedRhelPackages
+    ? 'packages: []\n\n'
+    : packages.length > 0 ? `packages:\n${packagesYaml}\n\n` : ''
   const chpasswdSection = isAlpine
     ? ''
     : `chpasswd:
@@ -665,7 +670,7 @@ export function generateContainerConfig(params: IncusConfigParams): IncusConfigR
 
   // 7. Output
   const cloudConfigYaml = `#cloud-config
-package_update: ${isAlpine ? 'false' : 'true'}
+package_update: ${isAlpine || usesCheckedRhelPackages ? 'false' : 'true'}
 package_upgrade: false
 timezone: Asia/Shanghai
 

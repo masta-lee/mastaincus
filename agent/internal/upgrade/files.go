@@ -14,6 +14,11 @@ import (
 
 const maxStateBytes = 16 * 1024
 
+// A retired FD is never accepted as a singly linked upgrade input. Only state
+// reads may reopen it after proving that its name now refers to another inode.
+var errUnlinkedUpgradeFile = errors.New("upgrade file must be singly linked, owned by the updater and not writable by group/others")
+var errReplacedStateFile = errors.New("upgrade state inode was replaced while being read")
+
 // Inode identity prevents an accepted path from being exchanged between prepare,
 // restart, receipt validation and rollback. Content AND original permissions are
 // retained; a rollback never reconstructs a binary from an update response.
@@ -159,10 +164,47 @@ func copyOriginal(source, target string, original fileIdentity) (fileIdentity, e
 }
 
 func readJSON(path string, output any) error {
+	return readJSONWithOpener(path, output, openRegularNoFollow)
+}
+
+func readJSONWithOpener(path string, output any, open func(string) (*os.File, error)) error {
+	// An atomic journal publication can retire the inode between open and fstat.
+	// Close before reopening, with no sleep or extension of the caller's budget.
+	for attempt := 0; attempt < 3; attempt++ {
+		err := readJSONOnce(path, output, open)
+		if !errors.Is(err, errReplacedStateFile) {
+			return err
+		}
+	}
+	return errReplacedStateFile
+}
+
+func checkedStateFileIdentity(path string, file *os.File, info os.FileInfo) (fileIdentity, error) {
+	id, err := checkedFileIdentity(file, info)
+	if err == nil {
+		return id, checkPrivateMode(info)
+	}
+	if !errors.Is(err, errUnlinkedUpgradeFile) {
+		return fileIdentity{}, err
+	}
+	if err := checkPrivateMode(info); err != nil {
+		return fileIdentity{}, err
+	}
+	named, statErr := os.Lstat(path)
+	if statErr != nil {
+		return fileIdentity{}, statErr
+	}
+	if !named.Mode().IsRegular() || os.SameFile(info, named) {
+		return fileIdentity{}, err
+	}
+	return fileIdentity{}, errReplacedStateFile
+}
+
+func readJSONOnce(path string, output any, open func(string) (*os.File, error)) error {
 	if err := safeParents(path); err != nil {
 		return err
 	}
-	file, err := openRegularNoFollow(path)
+	file, err := open(path)
 	if err != nil {
 		return err
 	}
@@ -171,15 +213,27 @@ func readJSON(path string, output any) error {
 	if err != nil {
 		return err
 	}
-	if _, err := checkedFileIdentity(file, info); err != nil {
+	before, err := checkedStateFileIdentity(path, file, info)
+	if err != nil {
 		return err
 	}
-	if err := checkPrivateMode(info); err != nil {
-		return err
+	if info.Size() <= 0 || info.Size() > maxStateBytes {
+		return errors.New("upgrade state file size is invalid")
 	}
 	bytes, err := readBoundedUpgradePayload(file, maxStateBytes, "state")
 	if err != nil {
 		return err
+	}
+	finalInfo, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	after, err := checkedStateFileIdentity(path, file, finalInfo)
+	if err != nil {
+		return err
+	}
+	if before != after || info.Size() != finalInfo.Size() || int64(len(bytes)) != info.Size() || !info.ModTime().Equal(finalInfo.ModTime()) {
+		return errors.New("upgrade state changed while being read")
 	}
 	decoder := json.NewDecoder(stdbytes.NewReader(bytes))
 	decoder.DisallowUnknownFields()

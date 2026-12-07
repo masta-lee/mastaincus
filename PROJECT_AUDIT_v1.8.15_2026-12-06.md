@@ -362,3 +362,23 @@ Owner 指示「提交后要推送。推送完毕后继续修完剩下所有问�
 - **根因与最小修复**：现行 [restoreTaskWorker.ts](server/src/workers/restoreTaskWorker.ts:236) 在恢复保护或停止时直接拒绝新执行，不把已领取的原 `PROCESSING` 尝试伪装成可取消的 `PENDING`。旧集成测试混用了领取前与领取后的状态合同。仅修测试：领取前仍待执行，领取后保留处理门禁；比较整个原任务行不变、保护内零连接探测／零客机写、已领取取消返回 null；解除保护后由同一 `attemptId`／`startedAt` 到达受控 mTLS 准备拒绝，依旧零客机写。未修改产品 worker、恢复保护、取消权限或续接预算。
 - **先复现再验证**：独立空 PostgreSQL16.14 上，原测试自然 exit 1 且同一行／同一 actual 与 expected 复现；修正后完整恢复授权专项 **20.11s／exit 0**，包括所有原归属／会话／工作流／队列／CAS 断言。其后被该 CI 步骤遮挡的完整恢复替换 **16 个 PG/mTLS 场景**也通过（**16.37s／exit 0**），包括特权与错身份拒绝、备份／快照清单变化、导入／删除／改名／开机故障、丢失回执和最终 DB 回滚。两项合计 2/2，自有 PG 正常停止，源码冻结前后一致；原本地失败回执保留。
 - **本批范围**：只改一个集成夹具与证据台账。Server type-check、LF 与 `git diff --check` 通过；业务／前端源码未变，已有类型、双构建和其他守卫沿同来源证据保留，不重复整套测试。下一提交仍须实际推送并核同完整 SHA 的 CI，当前不把 29/30 或本地 2/2 记成最终 CI 全绿，生产／客户／ARM／B1／hold／72h 与两 OCIWorker 目录保持。
+
+## 12. 2026-12-07 后续原生 CI 回归候选（待同提交 Linux CI）
+
+补充 [e67f4765](https://github.com/masta-lee/mastaincus/commit/e67f4765b03d16e6e2f785f7f32a3683efeab36f) 已原子推工作分支与 main，远端 SHA 一致。[CI47747622286](https://github.com/masta-lee/mastaincus/actions/runs/47747622286) 终态为 **27 成功／2 失败／1 跳过**：原恢复授权失败已经通过，剩余是 Lint 任务中执行的 Go 监督器回归（job146392941197）与 AMD64 CentOS Stream 9 原生首次初始化（job146392941455）；Build 因前置失败跳过。两份完整日志分别 158284 B／SHA `b6e8bc1fe399c040ed140a30c45d997309743c4c218d257c6eb9832b0577e049`、234387 B／SHA `8f9958c7ae2b73ac3ec1824f052f8962a0bf5cc7f28a485082db58d5c442598f` 私有保留，未盲重跑原失败。
+
+### CentOS / RHEL 初始化
+
+- 原日志确认 `cloud-init-per` 和 DNF 从 04:14 到 04:23 仍处于缓存预热，`write_files`／必需初始化脚本尚未执行；网络路由、系统 CA 与独立 HTTPS 对照正常，但没有足够原 DNF 日志认定具体失败镜像站。代码中 `dnf makecache`／`yum makecache` 没有总时限，而且 cloud-init 随后还有独立默认包更新／安装，未经过现有受检安装器的重试与元数据修复。
+- 先新增对应守卫并复现缺失总期限及重复默认更新，再修 [incus-config-container.ts](server/src/lib/incus-config-container.ts)、[incus-config-vm.ts](server/src/lib/incus-config-vm.ts)：可选缓存预热 `timeout -k 5 120`，保留现有安装器使用的 DNF/YUM 15 秒／retries=2 选项；RHEL 容器／VM 显式 `package_update:false`、`packages:[]`，完整原必需包统一走已有受检安装器（容器仍含 curl/wget/sudo/CA/SSH/文本与网络工具，VM仍含 qemu-guest-agent/SSH客户端/curl/CA）。仓库 URL、GPG、TLS、重试次数与真实初始化成功标记不放宽；旧客户磁盘不执行这些新盘初始化动作。
+- [DNF 官方配置](https://dnf.readthedocs.io/en/latest/conf_ref.html) 已核：timeout/minrate 是连接／传输限制，retries 主要描述包下载，不是整个 makecache 的总时限。没有用增加开通期限、禁用验签或更换仓库来跑绿。[smoke-provisioning-six-incus.ts](server/scripts/smoke-provisioning-six-incus.ts) 只在原生 CI 诊断增加 DNF/YUM 等待状态与限量 DNF 日志，沿原脱敏处理。
+- [test-dedicated-delivery.ts](server/scripts/test-dedicated-delivery.ts) 新增健康／受控超时后的下阶段继续、完整包清单及容器／VM重复默认包处理禁止；原19镜像别名×容器/VM×密码/公钥、真实 SSH 登录／错误密码／pin／旧算法与身份保护守卫保持。最终四个服务器文件 SHA 冻结前后相同，server type-check、build:server、dedicated-delivery、Alpine SSH 守卫均自然 exit 0；Linux 原生 CentOS 同提交结果仍待 CI，不把本机受控 shell 适配器说成真实 DNF 下载或 Linux process cancellation 通过。
+
+### Go 监督器
+
+- 原 CI 的 `TestSupervisedUpgradeActualChildrenFailuresRestoreOriginal/unauthenticated-heartbeat` 在认证健康判断前的 ready 交接读取报单链接校验错误。已确定性构造对应文件生命周期：监督器原子替换状态时，已打开的旧 inode 可退休为 Nlink=0；原读取器拒绝。Windows真实POSIX删除／同步原子替换证明相同机制（旧读取自然 exit 1），不是对原Linux CI具体FD的轨迹回放。
+- 最小修复仅 [files.go](agent/internal/upgrade/files.go:166)、[files_linux.go](agent/internal/upgrade/files_linux.go:25) 与现有两份监督器测试：Nlink仍必须1，只有其他安全元数据／私有模式均通过的Nlink=0旧FD，且当前命名路径为不同普通inode时，关闭旧FD并最多3次完整重新打开。每次继续检查安全父目录、NOFOLLOW普通文件、属主／权限／单链接、16KiB大小、读前后身份／尺寸／mtime与严格JSON；不休眠、不延长期限，不接受退休inode为二进制身份，不吞硬链接、坏权限或泛化错误。认证心跳、签名与健康稳定窗口未改。
+- 已审窄diff与验证日志：Windows真实成功及六种故障回退／三种泛化错误拒绝／状态边界 focused **28.925s／exit 0**；成功helper实际exit0、失败helper实际exit3，旧／候选已退出，当前运行证据匹配自有活进程，原字节／配置／身份／保护子进程保持。退休FD受控诊断七正反控 **exit 0**（重开2次、连续替换最多3次、旧／新硬链接、坏大小／JSON／尾随数据及FD关闭）；三项签名／安装／controller升级preflight守卫均0。Linux AMD64／ARM64测试二进制ELF架构与完整SHA已核，交叉编译0但未执行。
+- **Windows全量仍未通过**：第一次私有TMP使AF_UNIX路径过长；核实同一私有目录的NTFS8.3短路径后，report相关项通过，但最终全Agent仍exit1，剩两项Windows rename-over-open共享拒绝／ready交接失败。它们是Nlink=1共享冲突，不是退休FD分类；不将其吞成重试、不再盲跑第三轮，完整两轮失败与共享冲突确定性控制均保留。Linux原生退休FD回归、完整Agent和最终同提交CI尚须实际验收，当前不记为已通过。
+
+本批候选将在现有授权下提交推送并跑同来源Linux CI；不因此发版、OTA、操作生产／客户或改原ARM／B1／hold／72h材料。
