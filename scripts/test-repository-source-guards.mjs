@@ -285,6 +285,12 @@ for (const [name, digest] of [
   ['incudal-v1.8.15-linux-amd64.tar.gz', '1696199293c2281840fd1739d78ddf3aef73a71e48613b4f515ac967aa84f4e4'],
   ['incudal-v1.8.15-linux-arm64.tar.gz', '6e78bc023e5d40e862d125d4e6107e12573a7ac8cdad1201fd6f835739f34f41']
 ]) assert.ok(legacyDrill.includes(name + ':' + digest), 'retain independent original signed upgrade archive identity: ' + name)
+const originalNormalizerCases = read('scripts/test-repository-startup-normalizer.py')
+assert.ok(originalNormalizerCases.includes("identity == (20681, 'c2a63020a260a24eeae8a1cd583c422a4918e3cd2365e62df8dd339989ed9ea4')") &&
+  originalNormalizerCases.includes("original == CURRENT") && originalNormalizerCases.includes("original-v15-current-older-launcher-refused") &&
+  originalNormalizerCases.includes("(15127, HISTORICAL_HELPER)"), 'original archive tests must retain historical identities and add exact v15 current cases without relaxing the production normalizer')
+assert.ok(legacyDrill.includes('stage=original-installed-backend') && legacyDrill.includes('stage=original-archive-normalizer-controls') &&
+  legacyDrill.includes('stage=original-database-ownership-controls'), 'pre-upgrade failures must identify the exact original preparation check')
 const legacyWorkerDrill = read('scripts/smoke-legacy-online-upgrade.mjs')
 assert.ok(installer.includes('ExecStartPost=+/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C /usr/bin/bash /usr/local/libexec/incudal/incudal-repository-source-startup') &&
   backupInstaller.includes('/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/var/cache/incudal-ota /usr/bin/bash "$repository_installer" --install-repository-startup-guard'),

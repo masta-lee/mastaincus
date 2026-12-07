@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the actual metadata normalizer in new private Linux roots, never /opt.
 
-The optional original archive adds the exact v1.8.13/v1.8.14 helper bytes.
+The optional original archive adds exact historical or v1.8.15 current helper cases.
 Only four fixed path constants are mapped; identity, Git and file checks run.
 """
 import contextlib
@@ -363,12 +363,19 @@ def main():
     args = parser.parse_args()
     assert not (args.legacy_archive and args.legacy_helper)
     historical = None
+    baseline_current = None
     if args.legacy_archive is not None:
         with tarfile.open(args.legacy_archive, 'r:gz') as archive:
             member = archive.getmember('./deploy/incudal-online-task.sh.example')
-            assert member.isfile() and member.size == 15127
-            historical = archive.extractfile(member).read()
-            assert hashlib.sha256(historical).hexdigest() == HISTORICAL_HELPER
+            assert member.isfile() and 0 < member.size <= 65536
+            original = archive.extractfile(member).read()
+            identity = (len(original), hashlib.sha256(original).hexdigest())
+            if identity == (15127, HISTORICAL_HELPER):
+                historical = original
+            else:
+                assert identity == (20681, 'c2a63020a260a24eeae8a1cd583c422a4918e3cd2365e62df8dd339989ed9ea4')
+                assert original == CURRENT, 'original v1.8.15 helper must match its exact retained current bytes'
+                baseline_current = original
     elif args.legacy_helper:
         historical = Path(args.legacy_helper).read_bytes()
         assert len(historical) == 15127 and hashlib.sha256(historical).hexdigest() == HISTORICAL_HELPER
@@ -423,6 +430,13 @@ def main():
             ('previous-retained-pre-batch-secure', {'source': PREVIOUS_BYTES, 'installed_override': PRE_BATCH_BYTES, 'secure': 'matching'}),
             ('current-source-older-launcher-refused', {'source': CURRENT, 'installed_override': PRE_BATCH_BYTES, 'secure': 'matching', 'accepted': False}),
         ]
+        if baseline_current is not None:
+            scenarios.extend([
+                ('original-v15-current-flat-sealed', {'source': baseline_current}),
+                ('original-v15-current-atomic-sealed', {'source': baseline_current, 'atomic': True}),
+                ('original-v15-current-source-tamper-refused', {'source': baseline_current, 'mutation': 'source-bytes', 'accepted': False}),
+                ('original-v15-current-older-launcher-refused', {'source': baseline_current, 'installed_override': PRE_BATCH_BYTES, 'secure': 'matching', 'accepted': False}),
+            ])
         if historical is not None:
             scenarios.extend([
                 ('original-retained-previous-secure', {'source': historical, 'seal': 'missing', 'installed_override': PREVIOUS_BYTES, 'secure': 'matching'}),

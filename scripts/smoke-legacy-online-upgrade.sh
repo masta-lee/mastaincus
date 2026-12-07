@@ -113,7 +113,8 @@ for p in paths:
     for line in text.splitlines()[-60:]:
         if re.search(r'password|passwd|secret|token|cookie|authorization|密码|密钥|令牌',line,re.I):
             continue
-        if re.search(r'ERROR|FATAL|Error|error|错误|失败|无效|未完成|拒绝|PROVISIONING_REJECTED|DATABASE_|AUTHENTICATION_|FINANCIAL_|INCUDAL_RETIRED_HELPER|INCUDAL_REPOSITORY_STARTUP|Database security|Auto rollback|System update completed|Production readiness verification passed|Backend health is ready',line):
+        if p.name == 'old-install.log' or re.search(r'ERROR|FATAL|Error|error|错误|失败|无效|未完成|拒绝|PROVISIONING_REJECTED|DATABASE_|AUTHENTICATION_|FINANCIAL_|INCUDAL_RETIRED_HELPER|INCUDAL_REPOSITORY_STARTUP|Database security|Auto rollback|System update completed|Production readiness verification passed|Backend health is ready',line):
+            line=re.sub(r'(https?://[^?\s]+)\?[^\s]*',r'\1?[redacted]',line)
             print(p.name+': '+line[:500])
 PY
 }
@@ -164,9 +165,12 @@ fi
 # the v1.8.15 image-download choice. Older installers safely ignore this input.
 printf 'installer@example.invalid\n3\n' | ONBOARDING_PUBLIC_HOST=gateway.example.com INCUDAL_DOWNLOAD_SYSTEM_IMAGES=later \
   bash "$work/old-install.sh" > "$work/old-install.log" 2>&1
+stage=original-installed-backend
+systemctl show incudal-backend --property=ActiveState,SubState,Result,MainPID,ExecMainStatus
 systemctl is-active --quiet incudal-backend
 # The genuine installer has now supplied the fixed system Node used by root
 # tasks. Pre-install build fixtures instead select setup-node explicitly.
+stage=original-archive-normalizer-controls
 /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C /usr/bin/python3 -I -B "$repo/scripts/test-repository-startup-normalizer.py" "$old"
 if [[ "$installer_source" == current ]]; then
   # The first real startup has already rerun the old backup hook. Repeat a
@@ -175,6 +179,7 @@ if [[ "$installer_source" == current ]]; then
   systemctl restart incudal-backend
   systemctl is-active --quiet incudal-backend
 fi
+stage=original-database-ownership-controls
 python3 "$repo/scripts/test-database-ownership-scope.py"
 # Retained test/restore databases are legitimate old-install inputs. The new
 # role migration must preserve them instead of requiring deletion or globally

@@ -32,6 +32,24 @@
 
 修正仅三个测试／守卫源码：空hostedVM内只准备root/root真实目录、去group／other写位并核原inode，不放宽产品parent guard；旧安装明确正常INCUDAL_DOWNLOAD_SYSTEM_IMAGES=later，不改旧发行包／worker／DB或健康检查。实际未改v15函数的本地控制证明ask＋3返回2、later返回0且保留旧nginx回答，v14行为不变。新语法、完整来源守卫／双旧版本下载控制本地exit0；正常旧17首升／空锁／失败回退及新完整候选仍待新源码实际CI，当前不记通过。
 
+## 修正候选在途
+
+修正源码39852f77ee3bd9ae1a667b48e209ab636cb040c7仅推工作分支；[CI47894130768](https://github.com/masta-lee/mastaincus/actions/runs/47894130768)、[Agent47894145217](https://github.com/masta-lee/mastaincus/actions/runs/47894145217)（publish_release=false）与[候选47894156611](https://github.com/masta-lee/mastaincus/actions/runs/47894156611)（v1.8.16-test.39852f7，无git tag）均手动触发且完整headSha一致，尚未终态，不记通过。原59101b34候选终态17成功／12失败／发布跳过，完整原失败保持；原CI及Agent成功不代替发行门槛。
+
+RAM流式独审已准备固定来源／run／版本／API metadata重绑定工具，原已验证reader与crypto控制SHA保持，不重写旧审计／恢复资料、不落重复大包；须新双构建成功后核实际ZIP／tar、签名、权限／链接／尾块和固定源码，尚未执行或声明成功。
+
+## 39852f77已取得的独立证据与后续缺口
+
+- 独立流式审计两实际候选artifact：AMD64 tar221491474B／SHA9114d429378c9064f2c9f811e86186ac4c0efcb8b780197cb2115dddc6040959，ARM64 tar220531018B／SHA698e0e73c4c5a08cce9e104d30e82e5a724262257533cd3532407ae69f3412c6；324固定Git运行文件、8ELF、原保留公钥签名／负控、API ZIP摘要大小、权限／链接／完整CRC与双零尾块均通过，两个进程自然exit0。每架构一次RAM下载，归档落盘0，原审计器保护仅重绑literal来源／run／版本。
+- 已下载并独立读取同run原正式Agent17首升六小回执，核source/架构/版本/原f2e来源、原与当前进程SHA/startId、config/unit保持、空锁inode及自然helper退出，6/6：两架构正常／空锁succeeded（helper0），两架构坏响应MACrestored-running（helper1）。不冒充真实生产panel，HTTPS/HMAC接收器为明确隔离transport。
+- 该源CI47894130768已30/30成功，Agent候选成功／不发布；完整发行门槛仍有六v1.8.15旧安装／升级失败。旧安装日志只有legacy-install不足以认定具体命令，不能把前一菜单修复或本包验签直接当作升级已成功。
+- 另确认并精修原archive-normalizer夹具：v14历史helper15127／15fd...保留，v15原helper20681／c2a63020...必须全字节等于当前已保留helper，新增flat／atomic／篡改／退旧launcher四控制，其他大小／内容拒绝。实际classifier本地五控制通过、来源守卫0；本机没有执行此Linux/root归一化全套，不放宽生产normalizer。
+- 仅再补原安装后backend／archive-normalizer／DB检查的精确阶段和脱敏旧安装日志，后续新源码/候选须实际验证；当前六v15失败及签名包独审属于旧39852f77来源，不能移记新候选成绩。
+
+## v1.8.15旧准备再核
+
+原39852f77剩六v15案例仍拒绝，第一阶段名不足以指认具体命令。新增准确backend／archive-normalizer／DB准备stage及脱敏旧安装日志，不能把菜单差异或新classifier直接当成全部根因。夹具另外确实把原v15当前helper误按v14历史15127字节比较；已补20681/c2a63020...的精确当前原字节、四显式当前正反场景，所有历史15fd...场景保留，生产normalizer不改。实际五classifier本地数据控制、语法／完整来源守卫0；Linux原生整套与新候选须实际核验，不用本地适配器冒充。
+
 ## 发布保护
 
 候选只保存工作分支，不将新Agent VERSION推main/dev触发自动发布；Agent workflow_dispatch明确publish_release=false。面板workflow_dispatch用预览版本，ref不是正式tag，因此不发布Release。正式发布另待门槛通过与明确指示，生产OTA／客户／DNS操作不包含在当前准备中。
