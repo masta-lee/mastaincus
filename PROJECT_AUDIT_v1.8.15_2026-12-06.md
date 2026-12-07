@@ -422,4 +422,6 @@ Owner在确认重要性／优先级后明确「修Windows测试」。本节记�
 
 ## 15. Windows修复独立提交与CI跟踪
 
-Owner随后明确「提交推送Windows修复，并追踪CI状态」。本批将七个已冻结验证的Go源码／回归文件及对应Windows授权、验证记录独立提交推送，硬盘清理段仍保留本地，不上传生成缓存、私有日志或无关未跟踪文件。源码字节与已通过的Windows完整全量、定向回归、三守卫及双Linux编译记录一致，不重复已通过测试；新完整SHA的云端CI将实际核验，不以旧99582af0成绩代替本次CI。未tag、正式发版、OTA、生产／客户操作；未放宽文件、签名或健康验证。
+Owner随后明确「提交推送Windows修复，并追踪CI状态」。本批将七个已冻结验证的Go源码／回归文件及对应Windows授权、验证记录独立提交推送，硬盘清理段仍保留本地，不上传生成缓存、私有日志或无关未跟踪文件。源码字节与已通过的Windows完整全量、定向回归、三守卫及双Linux编译记录一致，不重复已通过测试；本批独立提交 [b0889017](https://github.com/masta-lee/mastaincus/commit/b0889017f2c8dced9e286d533d14217a1bd09bb7) 已原子推工作分支与main，完整远端SHA一致。源码与验证字节匹配，同文件内清理段仅留本地，暂存／提交中不存在该清理段。同完整源码SHA **b0889017f2c8dced9e286d533d14217a1bd09bb7** 的 [CI47854010600](https://github.com/masta-lee/mastaincus/actions/runs/47854010600) 已 **30/30成功**，无失败／取消／跳过job；其中Linux完整Test Agent步骤success。[Agent47854010530](https://github.com/masta-lee/mastaincus/actions/runs/47854010530) 已 **8项成功、1项预期跳过**（Publish Agent Release），工作流success，不代表正式发行。两份完整终态回执已逐项核headSha/status/conclusion，合并回执SHA-256 **07e375fb43e08a6184e1eaa51022791b36fdfba39408d28493eb4c602510bb72**，不以旧99582af0成绩代替本次CI。
+
+远端现有工作流运行Linux；Windows-only回归是本地实际全量105.21s／exit0，Windows符号链接负控权限skip未改记通过，不冒充远端Windows job。最终只保存本节及对应Windows交接文档，不修改已通过b0889017的业务／测试／依赖／工作流，文档提交使用skip-ci避免重复无变化源码CI。硬盘清理段仍仅留本地，原失败、当前源码与CI／实机／生产范围分别留证。未tag、正式发版、OTA、生产／客户操作；未放宽文件、签名或健康验证。
