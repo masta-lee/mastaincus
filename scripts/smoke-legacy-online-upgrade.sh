@@ -13,10 +13,11 @@ export UPGRADE_DRILL_SCENARIO="$scenario"
 export UPGRADE_DRILL_BASELINE_ARCHIVE="$old"
 test -s "$candidate"; test -s "$old"; test -s "$old.sha256"
 (cd "$(dirname "$old")"; sha256sum --check "$(basename "$old").sha256")
-# This migration uses the unchanged original v1.8.14 packages. Keep their
-# independent retained digests, not only a checksum fetched from the same URL.
+# Keep the unchanged original supported baselines and their independently
+# retained digests, not only a checksum fetched from the same URL.
 case "$(basename "$old"):$(sha256sum "$old" | awk '{print $1}')" in
   incudal-v1.8.14-linux-amd64.tar.gz:9cfd05408aa6ddd0ec0d7872099c2a0b550d96bce2beb2a063f220f55dd85ee4|incudal-v1.8.14-linux-arm64.tar.gz:03bfb27d636d628048761a44e3bdca8f5d55b1f33183e2466465dfdd98657eaf) ;;
+  incudal-v1.8.15-linux-amd64.tar.gz:1696199293c2281840fd1739d78ddf3aef73a71e48613b4f515ac967aa84f4e4|incudal-v1.8.15-linux-arm64.tar.gz:6e78bc023e5d40e862d125d4e6107e12573a7ac8cdad1201fd6f835739f34f41) ;;
   *) printf '%s\n' 'Original upgrade baseline identity mismatch.' >&2; exit 1 ;;
 esac
 UPGRADE_DRILL_BASELINE_VERSION=$(tar -xOf "$old" ./version.json | python3 -c 'import json,sys,re; version=json.load(sys.stdin)["version"]; assert re.fullmatch(r"v\d+\.\d+\.\d+", version); print(version)')

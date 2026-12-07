@@ -75,14 +75,45 @@ const workflow = read('.github/workflows/release.yml')
 for (const path of ['probe-management-gateway.py', 'probe-onboarding-resources.py', 'ensure-host-swap.py', 'configure-oci-node-network.sh', 'onboarding-gateway.py', 'gateway-domain-control.py', 'upgrade-onboarding-gateway.py', 'install-onboarding-gateway.sh', 'setup-onboarding-control.py', 'refresh-onboarding-gateway.sh', 'install-panel.sh']) {
   assert.ok(workflow.includes(`cp scripts/${path} release/scripts/`), `release must include ${path}`)
 }
+assert.ok(workflow.includes('cp scripts/prepare-legacy-agent-supervised-upgrade.mjs scripts/agent-package-signature.mjs release/scripts/') &&
+  read('scripts/check-release-runtime-files.py').includes("'scripts/prepare-legacy-agent-supervised-upgrade.mjs'"),
+  'signed panel archives must retain the legacy Agent bootstrap helper and publisher verifier')
 assert.ok(workflow.includes('fresh-install:'), 'publication must depend on fresh installation checks')
 assert.ok(workflow.includes('- fresh-install'), 'Release must wait for fresh installation checks')
-assert.ok(workflow.includes("if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.fresh-install.result == 'success' && needs.legacy-upgrade.result == 'success'"),
+assert.ok(workflow.includes("if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.fresh-install.result == 'success' && needs.legacy-upgrade.result == 'success' && needs.legacy-agent-upgrade.result == 'success'"),
   'formal publication must survive the intentionally skipped preview-agent dependency but reject any failed build/install/upgrade gate')
+assert.match(read('.github/workflows/ci.yml'), /^  workflow_dispatch:$/m,
+  'candidate branches require a manual CI entry without publishing their Agent VERSION on main')
+assert.ok(workflow.includes('  legacy-agent-upgrade:') && workflow.includes('      - legacy-agent-upgrade') &&
+  workflow.includes("--source-commit '${{ github.sha }}'") && workflow.includes('gh release download agent-v1.0.17'),
+  'formal publication requires the same-source real published Agent17 native upgrade proof')
+const nativeAgent = read('scripts/smoke-legacy-agent-supervised-upgrade.py')
+const nativeInputs = read('scripts/verify-legacy-agent-upgrade-input.mjs')
+assert.ok(nativeInputs.includes("oldPublisher.sourceCommit, 'f2e0f1837e774164d6ec031ab9709d109d87a127'") &&
+  nativeInputs.includes('verifyAgentPackage(oldBinary') && nativeInputs.includes('verifyAgentUpgradeSupervisor') &&
+  nativeInputs.includes('preview.sourceCommit, sourceCommit'), 'old and candidate ELF must use retained publisher/source identity')
+assert.ok(nativeAgent.includes("os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'") &&
+  nativeAgent.includes("assert process_identity() == old_identity") && nativeAgent.includes("result['authenticatedHealth']") &&
+  nativeAgent.includes("args.case == 'bad-response-mac'") && nativeAgent.includes('os.geteuid() == 0') &&
+  nativeAgent.includes("b'payincus/agent-response/v1\\n'"), 'native upgrade proof retains old process through supervisor-only, actual HMAC health and real systemd terminal gates')
+const legacyJob = workflow.slice(workflow.indexOf('  legacy-upgrade:'), workflow.indexOf('  # ===== 首装与旧版升级验证成功后才发布 Release'))
+const legacyMatrix = legacyJob.slice(0, legacyJob.indexOf('    permissions:'))
+const upgradeCases = legacyMatrix.split(/^          - arch: /m).slice(1).map(block => ({
+  arch: block.split('\n')[0].trim(),
+  baseline: block.match(/^            baseline_version: (v1\.8\.(?:14|15))$/m)?.[1],
+  scenario: block.match(/^            scenario: (clean|migrated-atomic|rollback)$/m)?.[1],
+  installer: block.includes('            installer_source: current') ? 'current' : 'legacy'
+}))
+assert.equal(upgradeCases.length, 16, 'retain ten original cases and add six current-release worker cases')
+for (const baseline of ['v1.8.14', 'v1.8.15']) for (const arch of ['amd64', 'arm64']) {
+  const actual = upgradeCases.filter(item => item.baseline === baseline && item.arch === arch).map(item => item.scenario + ':' + item.installer).sort()
+  const expected = ['clean:legacy', 'migrated-atomic:legacy', 'rollback:legacy', ...(baseline === 'v1.8.14' ? ['clean:current', 'rollback:current'] : [])].sort()
+  assert.deepEqual(actual, expected, baseline + '/' + arch + ': original worker, committed migration and late rollback remain mandatory')
+}
 
 // Execute the actual workflow shell with local subprocess controls. Neither gh
 // nor sleep reaches the network, while checksum verification uses real coreutils.
-const legacyDownloadStep = workflow.match(/      - name: 下载并校验原v1\.8\.14发行包[\s\S]*?        run: \|\r?\n([\s\S]*?)      - name: 原worker升级至新包/)?.[1]
+const legacyDownloadStep = workflow.match(/      - name: 下载并校验原发行基线包[\s\S]*?        run: \|\r?\n([\s\S]*?)      - name: 原worker升级至新包/)?.[1]
 assert.ok(legacyDownloadStep, 'the original release download step must remain independently executable')
 const legacyDownloadShell = legacyDownloadStep.split(/\r?\n/).map(line => line.replace(/^          /, '')).join('\n')
 const bashExecutable = process.platform === 'win32'
@@ -94,7 +125,7 @@ const legacyShellPath = value => value.replaceAll('\\', '/').replace(/^([A-Za-z]
 const mockGh = String.raw`#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$#" -eq 1 && "$1" == --legacy-fixture-probe ]]; then exit 0; fi
-[[ "$#" -eq 11 && "$1" == release && "$2" == download && "$3" == v1.8.14 ]]
+[[ "$#" -eq 11 && "$1" == release && "$2" == download && "$3" == "$CI_LEGACY_FIXTURE_VERSION" ]]
 [[ "$4" == --repo && "$5" == masta-lee/mastaincus && "$6" == --pattern && "$7" == "$CI_LEGACY_FIXTURE_ARCHIVE" ]]
 [[ "$8" == --pattern && "$9" == "$CI_LEGACY_FIXTURE_ARCHIVE.sha256" ]]
 shift 9
@@ -111,7 +142,7 @@ if [[ "$CI_LEGACY_FIXTURE_MODE" == continuous || ( "$CI_LEGACY_FIXTURE_MODE" == 
   printf 'release not found\n' >&2
   exit 1
 fi
-printf 'retained-original-v1.8.14-%s\n' "$CI_LEGACY_FIXTURE_ARCH" > "$download_dir/$CI_LEGACY_FIXTURE_ARCHIVE"
+printf 'retained-original-%s-%s\n' "$CI_LEGACY_FIXTURE_VERSION" "$CI_LEGACY_FIXTURE_ARCH" > "$download_dir/$CI_LEGACY_FIXTURE_ARCHIVE"
 (cd "$download_dir" && sha256sum --binary "$CI_LEGACY_FIXTURE_ARCHIVE" > "$CI_LEGACY_FIXTURE_ARCHIVE.sha256")
 if [[ "$CI_LEGACY_FIXTURE_MODE" == bad-checksum ]]; then
   printf 'corrupted bytes\n' >> "$download_dir/$CI_LEGACY_FIXTURE_ARCHIVE"
@@ -127,7 +158,7 @@ set -euo pipefail
 if [[ "$1" == --check ]]; then printf 'check\n' >> "$CI_LEGACY_FIXTURE_ROOT/checks"; fi
 exec /usr/bin/sha256sum "$@"
 `
-for (const arch of ['amd64', 'arm64']) for (const mode of ['transient', 'continuous', 'bad-checksum']) {
+for (const baselineVersion of ['v1.8.14', 'v1.8.15']) for (const arch of ['amd64', 'arm64']) for (const mode of ['transient', 'continuous', 'bad-checksum']) {
   const fixtureParent = realpathSync(tmpdir())
   const fixtureRoot = mkdtempSync(resolve(fixtureParent, 'mastaincus-legacy-download-control-'))
   const fixtureIdentity = realpathSync(fixtureRoot)
@@ -140,14 +171,14 @@ for (const arch of ['amd64', 'arm64']) for (const mode of ['transient', 'continu
     for (const [name, content] of [['gh', mockGh], ['sleep', mockSleep], ['sha256sum', checksumControl]]) {
       writeFileSync(resolve(bin, name), content, { mode: 0o755 })
     }
-    const archive = 'incudal-v1.8.14-linux-' + arch + '.tar.gz'
+    const archive = 'incudal-' + baselineVersion + '-linux-' + arch + '.tar.gz'
     const fixtureEnv = { ...process.env, GITHUB_REPOSITORY: repository,
       RUNNER_TEMP: legacyShellPath(runnerTemp), CI_LEGACY_FIXTURE_BIN: legacyShellPath(bin),
       CI_LEGACY_FIXTURE_ROOT: legacyShellPath(fixtureRoot), CI_LEGACY_FIXTURE_ARCHIVE: archive,
-      CI_LEGACY_FIXTURE_ARCH: arch, CI_LEGACY_FIXTURE_MODE: mode }
+      CI_LEGACY_FIXTURE_VERSION: baselineVersion, CI_LEGACY_FIXTURE_ARCH: arch, CI_LEGACY_FIXTURE_MODE: mode }
     for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']) delete fixtureEnv[key]
     const script = 'export PATH="$CI_LEGACY_FIXTURE_BIN:$PATH"\ngh --legacy-fixture-probe\n' +
-      legacyDownloadShell.replaceAll('${{ matrix.arch }}', arch)
+      legacyDownloadShell.replaceAll('${{ matrix.arch }}', arch).replaceAll('${{ matrix.baseline_version }}', baselineVersion)
     const result = spawnSync(bashExecutable, ['--noprofile', '--norc', '-e', '-c', script],
       { cwd: fixtureRoot, env: fixtureEnv, encoding: 'utf8', timeout: 30_000 })
     assert.equal(result.error, undefined, arch + '/' + mode + ' must complete its actual subprocess')
@@ -162,7 +193,7 @@ for (const arch of ['amd64', 'arm64']) for (const mode of ['transient', 'continu
     const oldArtifact = resolve(fixtureRoot, 'old-artifact')
     if (mode === 'transient') {
       assert.equal(result.status, 0, result.stderr)
-      const expected = 'retained-original-v1.8.14-' + arch + '\n'
+      const expected = 'retained-original-' + baselineVersion + '-' + arch + '\n'
       assert.equal(readFileSync(resolve(oldArtifact, archive), 'utf8'), expected, 'partial download bytes must not escape into the upgrade input')
       assert.equal(readFileSync(resolve(oldArtifact, archive + '.sha256'), 'utf8'),
         createHash('sha256').update(expected).digest('hex') + ' *' + archive + '\n')
@@ -242,6 +273,12 @@ assert.ok(installer.includes("git_query(['config', '--local', '--get-regexp', da
   'metadata-only normalization must tolerate protected global LFS filters while rejecting repository execution settings, global includes/core settings and URL rewriting; root task execution keeps its own gate')
 const backupInstaller = read('scripts/install-platform-backup.sh')
 const legacyDrill = read('scripts/smoke-legacy-online-upgrade.sh')
+for (const [name, digest] of [
+  ['incudal-v1.8.14-linux-amd64.tar.gz', '9cfd05408aa6ddd0ec0d7872099c2a0b550d96bce2beb2a063f220f55dd85ee4'],
+  ['incudal-v1.8.14-linux-arm64.tar.gz', '03bfb27d636d628048761a44e3bdca8f5d55b1f33183e2466465dfdd98657eaf'],
+  ['incudal-v1.8.15-linux-amd64.tar.gz', '1696199293c2281840fd1739d78ddf3aef73a71e48613b4f515ac967aa84f4e4'],
+  ['incudal-v1.8.15-linux-arm64.tar.gz', '6e78bc023e5d40e862d125d4e6107e12573a7ac8cdad1201fd6f835739f34f41']
+]) assert.ok(legacyDrill.includes(name + ':' + digest), 'retain independent original signed upgrade archive identity: ' + name)
 const legacyWorkerDrill = read('scripts/smoke-legacy-online-upgrade.mjs')
 assert.ok(installer.includes('ExecStartPost=+/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C /usr/bin/bash /usr/local/libexec/incudal/incudal-repository-source-startup') &&
   backupInstaller.includes('/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/var/cache/incudal-ota /usr/bin/bash "$repository_installer" --install-repository-startup-guard'),

@@ -197,6 +197,7 @@ jobs:
           cp scripts/system-security-inventory.py release/scripts/
           cp scripts/harden-nginx-logging.py release/scripts/
           cp scripts/legacy-database-startup.mjs release/scripts/
+          cp scripts/prepare-legacy-agent-supervised-upgrade.mjs scripts/agent-package-signature.mjs release/scripts/
           cp scripts/install-local-gateway-worker.sh release/scripts/
           cp scripts/platform-backup-recovery.py scripts/platform-backup-recovery-guide.md release/scripts/
 
@@ -357,6 +358,72 @@ jobs:
           path: preview-agent/
           retention-days: 30
 
+  legacy-agent-upgrade:
+    name: 原Agent首升 (${{ matrix.arch }}, ${{ matrix.scenario }})
+    needs: [build, preview-agent]
+    if: always() && needs.build.result == 'success' && (github.ref_type == 'tag' || needs.preview-agent.result == 'success')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            scenario: normal
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            scenario: normal
+          - arch: amd64
+            runner: ubuntu-24.04
+            scenario: empty-lock
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            scenario: empty-lock
+          - arch: amd64
+            runner: ubuntu-24.04
+            scenario: bad-response-mac
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            scenario: bad-response-mac
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: github.ref_type != 'tag'
+        with:
+          name: incudal-preview-agent
+          path: preview-agent
+      - name: Read immutable formal Agent17 baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -- old-agent
+          release_arch=x86_64; if [[ '${{ matrix.arch }}' == arm64 ]]; then release_arch=aarch64; fi
+          gh release download agent-v1.0.17 --repo "$GITHUB_REPOSITORY" --pattern "incudal-agent-${release_arch}-v1.0.17" --pattern publisher-manifest.json --dir old-agent
+      - name: Verify formal target when running the final tag
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -- formal-agent
+          gh release download agent-v1.0.18 --repo "$GITHUB_REPOSITORY" --pattern 'incudal-agent-*' --pattern publisher-manifest.json --dir formal-agent
+          node scripts/prepare-formal-agent-preview.mjs formal-agent preview-agent
+      - name: Run real old ELF, signed supervisor, systemd and authenticated health
+        run: |
+          node_bin=$(command -v node)
+          release_arch=x86_64; if [[ '${{ matrix.arch }}' == arm64 ]]; then release_arch=aarch64; fi
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted python3 -I scripts/smoke-legacy-agent-supervised-upgrade.py --old-elf "$PWD/old-agent/incudal-agent-${release_arch}-v1.0.17" --old-publisher "$PWD/old-agent/publisher-manifest.json" --preview "$PWD/preview-agent" --source-commit '${{ github.sha }}' --architecture '${{ matrix.arch }}' --case '${{ matrix.scenario }}' --node "$node_bin" --proof "$PWD/native-agent-proof.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: native-agent-upgrade-${{ matrix.arch }}-${{ matrix.scenario }}
+          path: native-agent-proof.json
+
   fresh-install:
     name: 全新安装验证 (${{ matrix.arch }})
     needs: [build, preview-agent]
@@ -397,7 +464,7 @@ jobs:
         run: sudo env INCUDAL_DRAIN_NATIVE_TEST=disposable INCUDAL_DRAIN_APP=/opt/incudal node scripts/test-backend-service-drain.mjs
 
   legacy-upgrade:
-    name: 旧版在线升级验证 (${{ matrix.arch }}, ${{ matrix.scenario }}, ${{ matrix.installer_source || 'legacy' }})
+    name: 旧版在线升级验证 (${{ matrix.baseline_version }}, ${{ matrix.arch }}, ${{ matrix.scenario }}, ${{ matrix.installer_source || 'legacy' }})
     needs: [build, preview-agent]
     if: always() && needs.build.result == 'success' && (github.ref_type == 'tag' || needs.preview-agent.result == 'success')
     runs-on: ${{ matrix.runner }}
@@ -408,38 +475,72 @@ jobs:
         include:
           - arch: amd64
             runner: ubuntu-latest
+            baseline_version: v1.8.14
             scenario: clean
           - arch: arm64
             runner: ubuntu-24.04-arm
+            baseline_version: v1.8.14
             scenario: clean
           - arch: amd64
             runner: ubuntu-latest
+            baseline_version: v1.8.14
             scenario: migrated-atomic
           - arch: arm64
             runner: ubuntu-24.04-arm
+            baseline_version: v1.8.14
             scenario: migrated-atomic
           - arch: amd64
             runner: ubuntu-latest
+            baseline_version: v1.8.14
             scenario: rollback
           - arch: arm64
             runner: ubuntu-24.04-arm
+            baseline_version: v1.8.14
             scenario: rollback
           - arch: amd64
             runner: ubuntu-latest
+            baseline_version: v1.8.14
             scenario: clean
             installer_source: current
           - arch: arm64
             runner: ubuntu-24.04-arm
+            baseline_version: v1.8.14
             scenario: clean
             installer_source: current
           - arch: amd64
             runner: ubuntu-latest
+            baseline_version: v1.8.14
             scenario: rollback
             installer_source: current
           - arch: arm64
             runner: ubuntu-24.04-arm
+            baseline_version: v1.8.14
             scenario: rollback
             installer_source: current
+          - arch: amd64
+            runner: ubuntu-latest
+            baseline_version: v1.8.15
+            scenario: clean
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.15
+            scenario: clean
+          - arch: amd64
+            runner: ubuntu-latest
+            baseline_version: v1.8.15
+            scenario: migrated-atomic
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.15
+            scenario: migrated-atomic
+          - arch: amd64
+            runner: ubuntu-latest
+            baseline_version: v1.8.15
+            scenario: rollback
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.15
+            scenario: rollback
     permissions:
       contents: read
     steps:
@@ -454,28 +555,30 @@ jobs:
         with:
           name: incudal-preview-agent
           path: preview-agent
-      - name: 下载并校验原v1.8.14发行包
+      - name: 下载并校验原发行基线包
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          legacy_archive='incudal-v1.8.14-linux-${{ matrix.arch }}.tar.gz'
+          baseline_version='${{ matrix.baseline_version }}'
+          case "$baseline_version" in v1.8.14|v1.8.15) ;; *) exit 1 ;; esac
+          legacy_archive="incudal-${baseline_version}-linux-${{ matrix.arch }}.tar.gz"
           legacy_download_root="$(mktemp -d "$RUNNER_TEMP/incudal-legacy-download.XXXXXXXX")"
           trap 'rm -rf -- "$legacy_download_root"' EXIT
           legacy_download_succeeded=false
           for legacy_attempt in 1 2 3; do
             legacy_attempt_dir="$legacy_download_root/attempt-$legacy_attempt"
             mkdir -- "$legacy_attempt_dir"
-            if gh release download v1.8.14 --repo "$GITHUB_REPOSITORY" --pattern "$legacy_archive" --pattern "$legacy_archive.sha256" --dir "$legacy_attempt_dir"; then
+            if gh release download "$baseline_version" --repo "$GITHUB_REPOSITORY" --pattern "$legacy_archive" --pattern "$legacy_archive.sha256" --dir "$legacy_attempt_dir"; then
               legacy_download_succeeded=true
               break
             fi
             if [[ "$legacy_attempt" -lt 3 ]]; then
-              printf '::warning::Original v1.8.14 download attempt %s failed; retrying.\n' "$legacy_attempt"
+              printf '::warning::Original %s download attempt %s failed; retrying.\n' "$baseline_version" "$legacy_attempt"
               sleep "$((legacy_attempt * 2))"
             fi
           done
           if [[ "$legacy_download_succeeded" != true ]]; then
-            printf '::error::Original v1.8.14 download failed after 3 attempts.\n'
+            printf '::error::Original %s download failed after 3 attempts.\n' "$baseline_version"
             exit 1
           fi
           (cd "$legacy_attempt_dir" && sha256sum --check "$legacy_archive.sha256")
@@ -488,7 +591,7 @@ jobs:
           preview_agent=''
           if [[ '${{ github.ref_type }}' != tag ]]; then preview_agent="$PWD/preview-agent"; fi
           sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted UPGRADE_DRILL_INSTALLER_SOURCE='${{ matrix.installer_source || 'legacy' }}' INCUDAL_AGENT_RELEASE_TOKEN=${{ github.token }} INCUDAL_PREVIEW_AGENT_DIR="$preview_agent" \
-            bash scripts/smoke-legacy-online-upgrade.sh "$package" "$PWD/old-artifact/incudal-v1.8.14-linux-${{ matrix.arch }}.tar.gz" '${{ matrix.scenario }}'
+            bash scripts/smoke-legacy-online-upgrade.sh "$package" "$PWD/old-artifact/incudal-${{ matrix.baseline_version }}-linux-${{ matrix.arch }}.tar.gz" '${{ matrix.scenario }}'
 
   # ===== 首装与旧版升级验证成功后才发布 Release =====
   release:
@@ -497,9 +600,10 @@ jobs:
       - build
       - fresh-install
       - legacy-upgrade
+      - legacy-agent-upgrade
     # The tag path intentionally skips preview-agent. Override GitHub's
     # transitive skipped dependency status, while requiring every real gate.
-    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.fresh-install.result == 'success' && needs.legacy-upgrade.result == 'success'
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.fresh-install.result == 'success' && needs.legacy-upgrade.result == 'success' && needs.legacy-agent-upgrade.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write

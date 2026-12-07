@@ -22,6 +22,7 @@ def check(archive_path, root):
                  'scripts/system-security-inventory.py',
                  'scripts/harden-nginx-logging.py',
                  'scripts/legacy-database-startup.mjs',
+                 'scripts/prepare-legacy-agent-supervised-upgrade.mjs', 'scripts/agent-package-signature.mjs',
                  'scripts/install-gateway-controller.sh', 'scripts/provision-gateway-controller.py',
                  'scripts/enroll-gateway-controller.py', 'scripts/verify-gateway-component-package.py']:
         expected[name] = root / name
