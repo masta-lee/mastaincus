@@ -193,3 +193,51 @@ for (const entry of ['user', 'admin']) for (const expires of [3600, -10]) {
   }
 }
 console.log(`PASS ${clientControls} real Axios/shared-client controls: OAuth ticket 401 preserves the existing session without refresh, including expired access; protected Web 401 plus invalid refresh still clears it`)
+
+// These native integration fixtures execute copied production hooks. Pin both
+// their constructor parameters and actual call arguments so a new catch-path
+// dependency cannot remain invisible until one particular CI failure scenario.
+let fixtureControls = 0
+for (const fixture of ['test-admin-instance-renewal-price-integration.ts', 'test-admin-instance-expiry-integration.ts',
+  'test-admin-user-email-integration.ts', 'test-account-registration-cleanup.ts']) {
+  const source = readFileSync(new URL(fixture, import.meta.url), 'utf8')
+  const file = ts.createSourceFile(fixture, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  const constructors: ts.NewExpression[] = [], invocations: ts.CallExpression[] = []
+  const visit = (node: ts.Node) => {
+    if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'Function' &&
+      node.arguments?.[0] && ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === 'fastify') constructors.push(node)
+    if (ts.isCallExpression(node)) invocations.push(node)
+    ts.forEachChild(node, visit)
+  }
+  visit(file); assert.equal(constructors.length, 1, fixture)
+  const constructor = constructors[0], names = constructor.arguments!.slice(0, -1).map(argument => {
+    assert.ok(ts.isStringLiteral(argument), fixture); return argument.text
+  })
+  const parent = constructor.parent
+  const registeredName = ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name) ? parent.name.text : undefined
+  const call = invocations.find(node => node.expression === constructor || registeredName && ts.isIdentifier(node.expression) && node.expression.text === registeredName)
+  assert.ok(call, fixture); assert.equal(call.arguments.length, names.length, fixture)
+  for (const dependency of ['FinancialIntegrityError', 'AuthenticationIntegrityError']) {
+    const position = names.indexOf(dependency); assert.ok(position >= 0, fixture)
+    assert.ok(ts.isIdentifier(call.arguments[position]) && call.arguments[position].getText(file) === dependency, fixture)
+  }
+  const fixtureApp = Fastify(); await fixtureApp.register(jwt, { secret })
+  const bindings: Record<string, unknown> = { fastify: fixtureApp, prisma,
+    isAccessTokenInvalidated: async () => { if (sessionError) throw sessionError; return false },
+    recoveryHeld: () => false, validateRecoverySession: async () => true, FinancialIntegrityError, AuthenticationIntegrityError }
+  new Function(...names, compile(section(appSource, 'async function ensureActiveAccessToken(', '// 注意: 安全响应头已由 @fastify/helmet 处理')))(...names.map(name => bindings[name]))
+  let fixtureHandlers = 0
+  fixtureApp.get('/fixture', { onRequest: [fixtureApp.authenticateAdmin] }, async () => { fixtureHandlers++; return {} })
+  try {
+    const valid = fixtureApp.jwt.sign({ id: 1, username: 'fixture', role: 'admin', sid: sid(raw) }, { expiresIn: '15m' })
+    for (const Failure of [Error, FinancialIntegrityError, AuthenticationIntegrityError]) {
+      reset(); sessionError = new Failure()
+      const response = await fixtureApp.inject({ method: 'GET', url: '/fixture', headers: { authorization: 'Bearer ' + valid } })
+      assert.equal(response.statusCode, Failure === Error ? 503 : 401, fixture)
+      assert.equal(response.json().code, Failure === Error ? 'AUTH_SERVICE_UNAVAILABLE' : 'AUTHENTICATION_INTEGRITY_FAILED', fixture)
+      assert.equal(fixtureHandlers, 0, 'failed validation never invokes a business handler')
+      fixtureControls++
+    }
+  } finally { await fixtureApp.close() }
+}
+console.log(`PASS ${fixtureControls} actual hook catch-path controls using all four integration fixtures' declared/invoked bindings; validation failure still refuses handlers`)

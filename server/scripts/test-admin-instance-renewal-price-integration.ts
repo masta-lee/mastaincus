@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, unlinkSync, rmdirSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -24,6 +24,8 @@ const { INSTANCE_OPERATION_LOCK_NAMESPACE, USER_AFF_BALANCE_LOCK_NAMESPACE, advi
 const { isAccessTokenInvalidated, generateRefreshToken, getRefreshTokenSessionId } = await import('../src/lib/security.js')
 const { recoveryHeld } = await import('../src/services/platform-backup-core.js')
 const { validateRecoverySession } = await import('../src/services/platform-recovery-operator.js')
+const { FinancialIntegrityError } = await import('../src/lib/financial-integrity.js')
+const { AuthenticationIntegrityError } = await import('../src/lib/authentication-integrity.js')
 const { default: adminRoutes } = await import('../src/routes/admin-billing.js')
 const { default: instanceBillingRoutes } = await import('../src/routes/instance-billing.js')
 const { default: hostRoutes } = await import('../src/routes/hosts.js')
@@ -59,9 +61,9 @@ await app.register(jwt, { secret: process.env.JWT_SECRET })
 const authSource = readFileSync(new URL('../src/app.ts', import.meta.url), 'utf8')
 const start = authSource.indexOf('async function ensureActiveAccessToken('), end = authSource.indexOf('// 注意: 安全响应头', start)
 assert.ok(start >= 0 && end > start)
-new Function('fastify', 'prisma', 'isAccessTokenInvalidated', 'recoveryHeld', 'validateRecoverySession',
+new Function('fastify', 'prisma', 'isAccessTokenInvalidated', 'recoveryHeld', 'validateRecoverySession', 'FinancialIntegrityError', 'AuthenticationIntegrityError',
   ts.transpileModule(authSource.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText
-)(app, prisma, isAccessTokenInvalidated, recoveryHeld, validateRecoverySession)
+)(app, prisma, isAccessTokenInvalidated, recoveryHeld, validateRecoverySession, FinancialIntegrityError, AuthenticationIntegrityError)
 await app.register(adminRoutes)
 await app.register(instanceBillingRoutes, { prefix: '/api/instances' })
 await app.register(hostRoutes, { prefix: '/api/hosts' })
@@ -320,17 +322,41 @@ try {
   await prisma.$executeRawUnsafe(`CREATE TRIGGER ${auditTrigger} BEFORE INSERT ON logs FOR EACH ROW EXECUTE FUNCTION ${auditTrigger}()`)
   try { assert.equal((await put((await get()).json().revision)).statusCode, 500); assert.equal((await read()).renewalPrice, null) }
   finally { await prisma.$executeRawUnsafe(`DROP TRIGGER ${auditTrigger} ON logs`); await prisma.$executeRawUnsafe(`DROP FUNCTION ${auditTrigger}()` ) }
-  const holdPath = join(stateRoot, 'recovery-hold.json'); writeFileSync(holdPath, '{}')
+  const holdPath = join(stateRoot, 'recovery-hold.json'), operatorPath = join(stateRoot, 'recovery-operator.json')
+  const beforeMissingOperator = await finances(), beforeMissingInstance = await read()
+  writeFileSync(holdPath, '{}', { mode: 0o600 })
   try {
+    // Missing recovery authority is an unconfirmed validation dependency, not
+    // a valid recovery-login scenario. Refusal must still perform zero writes.
+    const incomplete = await put(revision)
+    assert.equal(incomplete.statusCode, 503, incomplete.body)
+    assert.equal(incomplete.json().code, 'AUTH_SERVICE_UNAVAILABLE')
+    assert.deepEqual(await finances(), beforeMissingOperator)
+    assert.deepEqual(await read(), beforeMissingInstance)
+  } finally { unlinkSync(holdPath) }
+  const recoveryBatch = randomUUID()
+  try {
+    // A complete isolated operator/hold binding exercises the actual ordinary
+    // session refusal. No real recovery/login/restore or credential is used.
+    writeFileSync(operatorPath, JSON.stringify({ batchId: recoveryBatch, originalId: admin.id, actorId: admin.id,
+      username: admin.username, passwordHash: admin.passwordHash, mfa: null, synthetic: false }), { mode: 0o640 })
+    writeFileSync(holdPath, JSON.stringify({ batchId: recoveryBatch }), { mode: 0o600 })
+    const beforeHold = await finances(), heldInstance = await read()
     const heldResponse = await put(revision)
     assert.equal(heldResponse.statusCode, 401, heldResponse.body)
+    assert.equal(heldResponse.json().code, 'OSS_RECOVERY_LOGIN_REQUIRED')
+    assert.deepEqual(await finances(), beforeHold)
+    assert.deepEqual(await read(), heldInstance)
     const { adminInstanceRenewalPrice } = await import('../src/services/admin-instance-renewal-price.js')
     await assert.rejects(adminInstanceRenewalPrice(instance.id, { id: admin.id, ...session }), /RENEWAL_PRICE_RECOVERY_HELD/)
-    const beforeHold = await finances()
     await assert.rejects(billing.performRenewal(buyer.id, await read(), 1, undefined, session), /PLATFORM_RECOVERY_HELD/,
       'manual renewal must recheck recovery protection after initial API authentication')
     assert.deepEqual(await finances(),beforeHold)
-  } finally { unlinkSync(holdPath) }
+  } finally {
+    if (existsSync(holdPath)) unlinkSync(holdPath)
+    if (existsSync(operatorPath)) unlinkSync(operatorPath)
+  }
+  console.log('PASS incomplete recovery authority refuses without writes; complete recovery binding still rejects ordinary JWT with 401 and keeps money/instance unchanged')
   // Protection can become active after authentication while renewal waits for
   // an account row. Observe that real blocking edge, then activate the marker.
   await reset()

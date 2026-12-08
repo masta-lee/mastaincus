@@ -1,5 +1,13 @@
 # MastaIncus 当前交接
 
+2026-12-09 owner最新授权本地提交已验证的CI夹具修正：只保存四处鉴权函数依赖、恢复保护完整/不完整拒绝控制、12项防遗漏回归及对应验证文档。独立PG四项成功和产品源码未改已核；不把本地提交当作远端CI已绿，不自动推送/重跑/发行/生产。原本机清理段与配置/凭据/测试残留仍只留本地，下面未提交文字为验证阶段事实。
+
+2026-12-09 owner已授权「修复并验证」CI夹具失败，本地已补四处提取真实app鉴权函数的Financial/Auth错误类型依赖及防遗漏绑定回归；续费价格夹具现在分开缺操作者的503拒绝与匹配批次/操作者的真正401恢复保护拒绝，均保持价格/实例/账目零变更，未改产品鉴权或价格逻辑。原72后端/6客户端和新增12真实夹具错误捕获路径、续费价格纯守卫通过；四个独立空PG16.14库完整集成已4/4 exit0（price/expiry/email/registration），测试实例已正常停止；原CI失败的price分支实测不完整配置503/合法绑定401及零账务/实例写入，新增12夹具捕获路径和原守卫/type-check均通过，产品源码未改。见[CI夹具本地修复验证](docs/ci-auth-fixture-fix-2026-12-09.md)。无新提交/推送或远端重跑，原CI失败/日志及清理/恢复保护保留；下面“等待修复指示”为上一阶段事实。
+
+2026-12-09同源CI48138116361已终态failure：30项全部结束，29success/1failure，headSha仍af7981175bb7bb1035477609d07cec97707cdadd。唯一失败job147732030438为Pool delivery and deletion integration(2)，实际步骤test:admin-instance-renewal-price-integration:326在恢复保护控制报FinancialIntegrityError is not defined（500!=401）。该测试用new Function提取app.ts真实鉴权函数却未传新增Financial/Auth完整性错误类型；同时写空hold且未准备恢复操作者，需按真实保护契约审夹具，不能直接放宽401/金额/恢复保护来过。原日志已通过job日志API保全并脱敏摘取到logs/ci-af798117/job-147732030438/，completion.json及诊断保留；当前没有修源码、重新CI、创建Release/tag/OTA或动生产，等待后续明确修复指示。源码推送成功不等于CI通过或生产已应用。下面在途文字为前一阶段事实。
+
+2026-12-09 owner最新「推送。盯着CI。」已执行：两批提交af7981175bb7bb1035477609d07cec97707cdadd已推送origin工作分支codex/financial-integrity-audit，远端完整SHA一致。因CI自动push仅监听main/dev，手动运行[CI48138116361](https://github.com/masta-lee/mastaincus/actions/runs/48138116361)，实际headSha/分支/event=workflow_dispatch/工作流CI已核相符，正在持续观察任务和终态，不先记全绿。未合并main、未启动Release/Agent发行/tag/OTA/生产；本次要求/台账更新及原本机清理仍本地，不夹入源码推送。观察脚本只读并按同run继续，失败先保全对应日志，不重跑无失败任务。
+
 2026-12-09最新保存范围：owner明确要求本地提交此前鉴权/OAuth修复和本轮宿主TG降噪两批，非只保存TG。本次仅本地提交，推送/CI/tag/发行/Release/OTA/生产暂停仍保留；本机清理段与配置/凭据/测试残留不入提交，原失败/恢复/客户/OCIWorker保护不变。下面「未提交/提交暂停」为验证和准备阶段事实，不能当成新的推送或生产授权。
 
 2026-12-09宿主TG告警本地实现收口（任务始于12-08）：主改原设置中的host类别Bot后台链路，不改工单/财务/实例Bot配置。每轮聚合离线/恢复，同Bot/群/主题去重，未恢复15分钟提醒，状态板编辑与新提醒分开；新增持久故障周期/单调事件/目标确认游标，失败和429不假成功、尊重等待、恢复后不乱序补旧离线。3分钟离线判定、实际agent上线、库存和客户状态保持；恢复两次新心跳仅作用通知，实例统计失败未知不假0。机器池同页只读清单是辅助，不替代TG优化。策略/传输/生命周期/剪枝61项、真实Vue状态169项、独立PG16.14千台53项及原告警/host-pool/前端守卫、双端类型/最终构建/dist边界/server build均通过；PG已停止，首轮BigInt快照失败保留。实际页面查询/分页/搜索/503保记录保登录/自动恢复/375px深色/44px/Esc焦点返回通过。用户看到模拟登录的一次由新端口初始化及localhost与原host-alert.localhost存储隔离造成，原域token仍在且角色admin，已核同域普通操作不退出；不据此声称生产所有误退出已排除。详见[本地TG实现证据](docs/host-alert-digest-local-2026-12-09.md)，实际输出样例在logs/host-alert-digest-20261208/tg-message-preview.md。Owner已暂停提交/推送/CI/发行/Release，本批仅本地，无真实TG/置顶/生产/宿主/客户/支付操作；原鉴权未提交改动及B1/ARM/失败/hold/72h/OCIWorker保护保持。

@@ -202,11 +202,13 @@ try {
   const { isAccessTokenInvalidated, generateRefreshToken, getRefreshTokenSessionId } = await import('../src/lib/security.js')
   const { recoveryHeld } = await import('../src/services/platform-backup-core.js')
   const { validateRecoverySession } = await import('../src/services/platform-recovery-operator.js')
+  const { FinancialIntegrityError } = await import('../src/lib/financial-integrity.js')
+  const { AuthenticationIntegrityError } = await import('../src/lib/authentication-integrity.js')
   const authApp = Fastify()
   await authApp.register(fastifyJwt, { secret: 'expiry-signed-isolated-jwt-only' })
-  const register = new Function('fastify', 'prisma', 'isAccessTokenInvalidated', 'recoveryHeld', 'validateRecoverySession',
+  const register = new Function('fastify', 'prisma', 'isAccessTokenInvalidated', 'recoveryHeld', 'validateRecoverySession', 'FinancialIntegrityError', 'AuthenticationIntegrityError',
     ts.transpileModule(authSource.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText)
-  register(authApp, prisma, isAccessTokenInvalidated, recoveryHeld, validateRecoverySession)
+  register(authApp, prisma, isAccessTokenInvalidated, recoveryHeld, validateRecoverySession, FinancialIntegrityError, AuthenticationIntegrityError)
   await authApp.register(routes)
   const { default: instanceRoutes } = await import('../src/routes/instances.js')
   await authApp.register(instanceRoutes, { prefix: '/api/instances' })

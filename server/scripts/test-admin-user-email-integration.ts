@@ -24,6 +24,8 @@ const { containsDangerousChars } = await import('../src/lib/security.js')
 const { advisoryTransactionLockString, EMAIL_VERIFICATION_LOCK_NAMESPACE } = await import('../src/db/advisory-locks.js')
 const { recoveryHeld } = await import('../src/services/platform-backup-core.js')
 const { validateRecoverySession } = await import('../src/services/platform-recovery-operator.js')
+const { FinancialIntegrityError } = await import('../src/lib/financial-integrity.js')
+const { AuthenticationIntegrityError } = await import('../src/lib/authentication-integrity.js')
 const tag = `email-${randomUUID().slice(0, 12)}`
 const oldEmail = `${tag}@example.com`, nextEmail = `next-${oldEmail}`
 const admin = await prisma.user.create({ data: { username: `${tag}-admin`, role: 'admin', passwordHash: 'fixture-only' } })
@@ -39,9 +41,9 @@ const start = source.indexOf('async function ensureActiveAccessToken('), end = s
 assert.ok(start >= 0 && end > start)
 const app = Fastify()
 await app.register(fastifyJwt, { secret: 'email-real-signature-fixture-only' })
-new Function('fastify', 'prisma', 'isAccessTokenInvalidated', 'recoveryHeld', 'validateRecoverySession',
+new Function('fastify', 'prisma', 'isAccessTokenInvalidated', 'recoveryHeld', 'validateRecoverySession', 'FinancialIntegrityError', 'AuthenticationIntegrityError',
   ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText
-)(app, prisma, isAccessTokenInvalidated, recoveryHeld, validateRecoverySession)
+)(app, prisma, isAccessTokenInvalidated, recoveryHeld, validateRecoverySession, FinancialIntegrityError, AuthenticationIntegrityError)
 await app.register(routes, { prefix: '/api/users' })
 const token = (id = admin.id, extra: Record<string, unknown> = {}) => app.jwt.sign({ ...actor, id, sid:sessionIds.get(id), role: 'admin', username: tag, ...extra })
 const valid = token()
