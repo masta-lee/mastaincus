@@ -4,7 +4,7 @@
 
 ## 维护来源与正式资产
 
-唯一仓库：[masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，PUBLIC，默认main。最新正式[v1.8.15](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.15)固定7816e839，配套Agent v1.0.17保持原f2e0f183来源；原v1.8.14／Agent16资产、签名及tag保持。正式CI、双包、8公开资产及Debian13 ARM正式安装证据见HANDOFF与[发行验证](docs/release-v1.8.15-validation.md)。本批未OTA生产，真实云OSS／公网灾备及整机可信重建未验范围保持。
+唯一仓库：[masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，PUBLIC，默认main。最新正式[v1.8.16](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.16)及配套[Agent v1.0.18](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.18)均固定来源fbe4d68acccea5b2ab9494de313a47b2385345ea。源码CI30/30、正式Agent9/9、面板正式29必需成功／候选准备预期skip、双签名包及8面板／6Agent公开资产的实际下载、签名、API摘要大小与双OTA清单核验均已完成，见HANDOFF与[发行验证](docs/release-v1.8.16-validation.md)。原v1.8.15／v1.8.14及Agent17／16资产、签名与tag保持；原Debian13 ARM实际安装事实仍见[v1.8.15验证](docs/release-v1.8.15-validation.md)，不能按新发行推断该机已经升级。本批未OTA生产，真实云OSS／公网灾备及整机可信重建未验范围保持。
 
 匿名首装：
 
@@ -30,7 +30,7 @@ INCUDAL_AGENT_RELEASE_REPOSITORY=masta-lee/mastaincus
 - Node24 LTS / pnpm9.14.2 / PostgreSQL16；运行版本与已加载库须实证，不按安装版本推断全部生效。
 - 安装/OTA/签名组件或发行前必读[v1.8.7事故复盘](docs/postmortem-v1.8.7-upgrade-2026-11-12.md)，保留双架构原旧worker正常升级、已迁移状态、后半程故障回退再升级和实际tar完整核验。
 
-当前授权为源码精修、阶段提交推送、对应隔离/指定测试账户验收，验证后的完整可信主控热更新及条件式发版。主控现场源码/配置补丁、人工清故障标绿、放宽未知身份、生产还原/DNS/客户数据操作不在此次继续范围。RUN_DB_CHECKS=0只能在owner明确批准时使用。
+当前本轮已完成v1.8.16／Agent v1.0.18的源码、候选／正式发行及公开资产核验。本次正式发布不授权生产OTA、SSH／DNS／数据库／宿主或客户操作；主控现场源码/配置补丁、人工清故障标绿、放宽未知身份及生产还原不在此次范围。后续生产动作仍需owner明确指示并保留完整签名、DB／支付就绪、原身份与客户保护。RUN_DB_CHECKS=0只能在owner明确批准时使用。
 
 ## Private Backend Must Run As A Single Instance
 

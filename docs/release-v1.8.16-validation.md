@@ -1,6 +1,32 @@
-# v1.8.16 / Agent v1.0.18 候选发行验证
+# v1.8.16 / Agent v1.0.18 发行验证
 
-2026-12-08，Owner明确「开始发版准备」。此文是候选进度，不是正式发行或生产生效声明。
+2026-12-08最终：[面板v1.8.16](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.16)和[Agent v1.0.18](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.18)均已正式发布，完整流水线和公开资产独立核验完成。发行源码固定 **fbe4d68acccea5b2ab9494de313a47b2385345ea**；本次未执行生产OTA、SSH、DNS、数据库、宿主或客户操作，不等于生产已升级或完整OSS／公网灾备目标已验收。下文在途文字均为此前时点记录，原失败保留。
+
+## 最终发行结果
+
+| 证据层级 | 已核结果 |
+|---|---|
+| [正式源码CI47978484279](https://github.com/masta-lee/mastaincus/actions/runs/47978484279) | 30/30 job成功，同一完整fbe来源 |
+| [Agent18发布47978484350](https://github.com/masta-lee/mastaincus/actions/runs/47978484350) | 9/9 job成功，正式发布完成 |
+| [面板正式47982626866](https://github.com/masta-lee/mastaincus/actions/runs/47982626866) | completed/success；29 job成功，只有候选Agent准备预期skip，正式发布job成功 |
+| 正式双首装 | AMD64／ARM64 2/2成功 |
+| 原worker升级 | v1.8.14十场景、v1.8.15六场景，合计16/16成功，含迁移后状态、后半程故障回滚再升级 |
+| 原Agent17首升 | 同正式run六个实机proof已独立读取：两架构正常／历史空锁／坏MAC后恢复原17，6/6成功 |
+| 正式双包独审 | 324固定Git运行文件、8ELF、原保留公钥签名及架构／版本／hash／签名负控、API ZIP摘要大小、权限／链接／完整CRC和双零尾块全部通过 |
+| 面板公开资产 | 8项全部匿名实际下载，tar流式重算SHA与正式artifact独审一致，两份checksum与原签名正确 |
+| OTA清单 | 两个公开manifest逐字节相同，架构、完整包SHA／size／signature、来源／URL正确 |
+| Agent公开资产 | 6项全部匿名实际下载；四ELF用途域签名／架构／负控、API digest/size、publisher完整sourceCommit和原LICENSE正确 |
+
+公开发布时间：Agent v1.0.18为 **2026-12-08T03:30:34Z**，面板v1.8.16为 **2026-12-08T04:36:20Z**；均非draft／prerelease。面板annotated tag对象 **5b23465e6a2adb29dcef3e38ec41b7e5c31cdde9**，peeled来源及Agent tag均为上述完整fbe来源，旧tag和资产未覆盖。
+
+| 正式架构 | tar字节数 | SHA256 |
+|---|---:|---|
+| AMD64 | 221489448 | e1a007ded99d78d89bc6d9fa080a7a9b1bcd94b33513ab59cf163644f6a2ad84 |
+| ARM64 | 220515567 | 37d1680b0a01b3c1fb44d672d5daaa1200ddf73cc3c97fc4045a9e7336d2699f |
+
+终态和独立公开验证回执在原本机私有目录保留，不上传原始日志、凭据或备份：正式面板流水线终态SHA **f5b0feed1ee4ae7fd17e28a2ad3dca0602a1b853d34ee9134d7c88c37461a196**，面板8资产验证SHA **f04eab0b6dd533dcc08c8ae2467d607013835e9c6f0c8912b50e3058118f935a**，Agent6资产验证SHA **ec27382fa0d01e74d209c78e4443f6464e5a5477d7826ea13ac87303a246b492**。所有大tar／ZIP只在RAM流式读取，归档落盘0，未执行公开下载程序。
+
+最终只保存脱敏发行文档与版本状态，不改变已通过并发布的业务／测试／依赖／工作流，使用文档skip-ci避免重复同源码CI；本机清理段仍只留本地。Windows全量105.21s／exit0是先前本机实跑，符号链接负控缺创建权限明确skip，不改记成通过或冒充远端Windows验证。旧候选失败、原v15／Agent17发行身份、原B1／ARM恢复输入、hold／72h和两OCIWorker保护保持；本次未部署新版到原ARM、未启动旧恢复或操作客户。真实OSS／公网A整机失联、完整主备接管、失陷OS可信重建等未验范围继续按原台账管理，不以发行成功替代。
 
 ## 来源与范围
 
@@ -61,6 +87,81 @@ RAM流式独审已准备固定来源／run／版本／API metadata重绑定工�
 原v15两份89B .tar.gz.sig已实际下载，文件SHA分别ddb8c8efc53705bc788c28606770f8181d29fbeead2083a04d7fa44e231b9984／be8b5efb3b9f70e428702a10f8b73c030da76e2e802094c4a3042f432a4f1e6a，与官方API摘要一致；用原发布公钥及保留原tar SHA独立验签通过。v14无此签名资产，原精准历史校验保持，不新增或伪造签名。
 
 修正仅让workflow下载／保留v15原sig、传递到旧安装缓存；真实旧installer继续执行原独立验签。两版本／两架构的下载子进程控制增加v15缺签名拒绝与完整三文件保留，来源守卫exit0；当前新真实旧安装／worker结果仍待新候选实际执行，390双包审计只记该旧来源，不宣称下一包已通过。
+
+## 原签名传递修正候选在途
+
+fbe4d68acccea5b2ab9494de313a47b2385345ea只推工作分支，main仍原e9af。[候选47910140209](https://github.com/masta-lee/mastaincus/actions/runs/47910140209)已手动v1.8.16-test.fbe4d68（无git tag／不发布），headSha已核并自动跟踪；当前未终态，不记成功。产品业务／旧installer／原签名未改，缺签名guard仍严格拒绝，新原生升级和包独审将按新Source取得。
+
+原390b6c23候选已终态23成功／六v15缺签名拒绝／发布跳过。该来源两个实际包独审自然0（AMD221496649B/SHA d591ef4d31f655dfd8fa0259e7a8225913d3463ca0ffc95fbfe45ceb7c4bb29d，ARM220511743B/SHA cfeff13e6c951be0d3cef600cbffdcb855db37ace9dbb3052a0a380d2b929540），324Git文件、8ELF、原保留公钥签名／负控、API digest/size、完整权限／链接／尾块通过，归档落盘0。该旧审计与全部失败保持，不算新fbe资产已通过。
+
+## fbe4d68a当前新包与升级在途
+
+run47910140209的两构建已success，artifact16101996126／16100163877按完整source fbe4d68acccea5b2ab9494de313a47b2385345ea与版本v1.8.16-test.fbe4d68绑定独立RAM读审；新的reader仅literal绑定，原crypto控制／归档安全规则保持。本轮读审已后台执行，当前未终态，不记通过。v15带原完整独立.sig后的实际worker及首升仍执行／排队，未以旧成绩宣称新候选成功，未正式发布或OTA。
+
+## fbe4d68a已完成独立审计／首升回执
+
+同source fbe4d68acccea5b2ab9494de313a47b2385345ea及run47910140209的两实际包已独立读取完整ZIP／tar、原保留公钥签名／负控、324固定Git运行文件、8ELF、API digest/size、链接权限／双零尾块检查通过：AMD221490615B/SHA29cb1503080212ccd97830bc20f342d51ad94a9274fa3b1bb914bc5e319d2b83，ARM220529983B/SHA8a5e3c61cc6923e702d56252a9e53fe484e4c2351012c71558987c8341e74aae。进程自然exit0，每架构一次RAM下载，归档落盘0。
+
+该同源原Agent17→18六实机小回执已实际下载并独立核artifact摘要、source/架构/版本/原f2e来源、原及当前进程SHA/startId、config/unit保持、空锁inode和自然退出，6/6：两架构normal/empty-lock succeeded、helper0；两架构bad-response-mac restored-running、helper1。原17及目标仍真实签名ELF／systemd，HTTPS/HMAC panel为明确隔离transport，不冒充生产。
+
+流水线当前21项success、无失败，完整旧worker门槛仍未终态。当前不能只凭包独审或六首升成绩正式发布，最终需全门槛/预期发布skip分别确认；原失败及所有身份／恢复／清理保护保持。
+
+## 同一候选最后双首装观察
+
+已实际读取run47910140209的27个成功job：原v1.8.14十场景、原v1.8.15六场景、六原Agent首升及前置构建均success，无失败。两未终态job明确为全新安装验证AMD64／ARM64（in_progress），不是旧worker尚未通过；先前在途文字以此具体job事实为准。监控观察窗口到期仅结束客户端观察，已续接同一run，未重跑任何用例或增加产品期限。当前双首装及整体success／预期发布skip仍待核，不能正式发布。
+
+## 最终候选门槛已通过（待正式发布授权）
+
+冻结来源 **fbe4d68acccea5b2ab9494de313a47b2385345ea** 的[候选47910140209](https://github.com/masta-lee/mastaincus/actions/runs/47910140209)已completed/success，实际逐job核验 **29项必需成功、1项正式发布预期跳过**：AMD64／ARM64首装均success，原v1.8.14十场景／v1.8.15六场景全部success，六原正式Agent17首升／空锁／认证失败后回退全部success。原观察窗口到期不记CI失败，续接同一run后得到实际完整终态，未重跑或重置用例。完整终态回执SHA-256 **ca294a79409c14971cd6ddd3515a462e74aedcfa86d13e3a0d6fb8d4fabbeddd**。
+
+该同fbe来源的两个实际包独审与六原生Agent小回执已再次核source/run/版本/签名/摘要与内容，全部一致；以上原包数据及原失败保留。候选阶段不生成正式Release或OTA清单公开资产，正式包／资产与最终部署仍须分别核验。
+
+为保持正式Agent发布manifest与面板tag的完整sourceCommit一致，当前工作分支/HEAD继续冻结fbe，main原e9af不动；最终本地记录暂不另提交推进候选来源。后续若owner明确正式发布，须使用同完整冻结来源准备Agent18和面板v16，再核最终正式流水线／公开资产，不自动执行生产OTA。此结论仅完成当前候选发行验收，不宣称真实OSS／公网整机失联／完整主备接管及原未验范围全部完成。
+
+## 正式发布授权与固定来源执行
+
+Owner2026-12-08明确「正式发布」。按冻结fbe4d68acccea5b2ab9494de313a47b2385345ea同步main，工作分支与main同完整SHA，不改候选源码；[正式源码CI47978484279](https://github.com/masta-lee/mastaincus/actions/runs/47978484279)与[Agent18发布47978484350](https://github.com/masta-lee/mastaincus/actions/runs/47978484350)已触发并绑定同fbe。先核新Agent正式六资产及完整publisher来源／原签名，再创建同来源面板v16tag并跑正式发布门槛、独审双包／OTA／公开资产。main推进已触发正式源码CI47978484279和Agent18自动发布47978484350，两个headSha均为fbe；不是重复手动发布旧版本或覆盖历史资产。
+
+原v15／Agent17的tag、资产、字节和签名保持；不强移已存在tag，不覆盖不一致Release内容。当前正式执行尚未完成，不记已经发行成功；这份授权不含生产OTA、SSH／DNS／数据库／宿主或客户变更。最终发行台账与候选事实／生产证据分别保存，清理段继续隔离本地。
+
+## 正式Agent18已发布并核公开资产
+
+[Agent v1.0.18](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.18)已由run47978484350正式发布，9/9 job success；原tag直接解析fbe4d68acccea5b2ab9494de313a47b2385345ea，Release不是draft/prerelease。六实际公开资产已匿名完整下载并核API digest/size：双架构Agent及独立监督器四用途域Ed25519签名／ELF架构／负控通过，publisher-manifest完整sourceCommit与固定fbe匹配，LICENSE原字节一致。未执行下载程序、未落盘大归档。合并公开验证回执SHA ec27382fa0d01e74d209c78e4443f6464e5a5477d7826ea13ac87303a246b492。
+
+源码CI47978484279当前29/30 success、无失败，最后一项尚未终态；完成后继续同来源面板v16标签及正式流程，不需owner再次确认，当前不将Agent完成当成面板已发布。生产OTA／SSH／DNS／DB／宿主／客户操作仍为0，原v15/Agent17不覆盖，原保护保持。
+
+## 正式面板标签已推送
+
+正式源码CI47978484279已completed/success、30/30 job成功；Agent18正式发布47978484350已9/9 success，六公开资产验签回执已核。新面板v1.8.16 annotated tag对象 **5b23465e6a2adb29dcef3e38ec41b7e5c31cdde9** 已推送，peeled来源仍 **fbe4d68acccea5b2ab9494de313a47b2385345ea**，没有推进源提交或覆盖旧tag。Tag仅启动正式流水线，不等于面板Release完成；新正式双包／首装／16旧worker／六原Agent／公开OTA资产继续按实际run分别验收，不把候选包签名移记正式包。
+
+本批仍无生产OTA／SSH／DNS／DB／客户操作，保留所有旧失败和原身份／恢复／清理边界；正式完成后才更新发行终态及公开资产事实。
+
+## 正式面板流程已启动（进行中）
+
+v1.8.16 tag已实际触发[正式流水线47982626866](https://github.com/masta-lee/mastaincus/actions/runs/47982626866)，headSha=fbe4d68acccea5b2ab9494de313a47b2385345ea、event=push、headBranch=v1.8.16已核，正在自动跟踪。必须等正式双构建／双首装／原升级／六Agent及发布job终态，再分别核新实际签名包和公开八资产／双OTA，不能复用候选包hash或把tag生成记为发行成功。
+
+正式审计工具已限定push-tag来源、版本v1.8.16和同fbe源码，仍保留原流式archive安全规则及保留公钥验证；公开资产工具只匿名读取／流式hash，不执行下载程序或落盘大归档。当前工具准备不是正式包已经验证。
+
+## 正式v16双包独审在途
+
+正式run47982626866的AMD64／ARM64构建已success，两个artifact **16134550346／16133149202** 按event=push、tag=v1.8.16、完整fbe源码及API digest/size绑定RAM流式独审，readerSHA **2ed6254c69a9cc17115a8eb5104c0a467034bc9c827fa250119989122502e7fa**；原reader仅literal来源／run／版本／metadata重绑定，安全规则及保留公钥控制不变。已启动一次双架构读审，未终态不记通过，也不复用候选hash。
+
+本次原Agent实机proof按source＋run分目录，不覆盖同源码候选run的原始回执；正式旧worker／双首装及Release仍未全收尾，公开八资产／OTA尚待，不记面板已经发行完成。
+
+## 正式双包审计与同run六原Agent回执已通过
+
+正式push-tag run47982626866／完整源码fbe4d68acccea5b2ab9494de313a47b2385345ea的两实际v1.8.16包已独立流式读审，自然exit0：
+
+| 架构 | 正式tar字节数 | SHA256 |
+|---|---:|---|
+| AMD64 | 221489448 | e1a007ded99d78d89bc6d9fa080a7a9b1bcd94b33513ab59cf163644f6a2ad84 |
+| ARM64 | 220515567 | 37d1680b0a01b3c1fb44d672d5daaa1200ddf73cc3c97fc4045a9e7336d2699f |
+
+324固定Git运行文件、8ELF、原保留公钥Ed25519签名／架构版本hash负控、API artifact ZIP digest/size、权限／链接／完整CRC及双零尾块检查均通过，归档落盘0，不复用候选hash。
+
+正式run的六个原Agent17→18小回执已真实下载并独立核source/run/版本/原f2e来源、PID/startId/实际ELF SHA、config/unit/空锁inode保持及自然helper退出，6/6：两架构normal/empty-lock succeeded/helper0、bad-response-mac restored-running/helper1。新证明按source＋run分目录，不覆盖同fbe候选证明。
+
+当前正式流水线25项success／无失败，首装／旧worker及Release仍未全终态；公开八资产／OTA双清单尚需发布后匿名下载核验，当前不记面板正式发行已完成。Agent18正式六公开资产及main源码CI已通过，仍无生产OTA或客户动作，原保护及失败记录保持。
 
 ## 发布保护
 
