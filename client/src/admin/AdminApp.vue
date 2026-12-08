@@ -16,9 +16,9 @@ const configStore = useConfigStore()
 const { t, locale } = useI18n()
 
 const adminLoginPath = '/admin/login'
-const noLayoutRoutes: string[] = ['login']
+const noLayoutRoutes: string[] = ['login', 'admin-session-check']
 const showLayout = computed<boolean>(() => {
-  return authStore.isAuthenticated && !noLayoutRoutes.includes(route.name as string)
+  return authStore.isAuthenticated && authStore.isAdmin && !noLayoutRoutes.includes(route.name as string)
 })
 
 watchEffect(() => {

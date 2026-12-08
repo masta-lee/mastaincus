@@ -84,6 +84,13 @@ const routes: RouteRecordRaw[] = [
     meta: { guest: true }
   },
   {
+    path: '/admin/session-check',
+    name: 'admin-session-check',
+    component: () => import('@/views/admin/AdminSessionCheckView.vue'),
+    // This standalone waiting screen has no management data or operations.
+    meta: { requiresAuth: true, titleKey: 'auth.verifyingSession', title: '正在核验登录身份' }
+  },
+  {
     path: '/admin/users',
     name: 'admin-users',
     component: () => import('@/views/admin/UsersView.vue'),
@@ -401,12 +408,17 @@ router.beforeEach(async (to: RouteLocationNormalized, _from: RouteLocationNormal
     return
   }
 
-  // 如果有 token 但用户信息还没加载，先等待加载完成
-  if (authStore.isAuthenticated && !authStore.user) {
+  // A token is not verified administrator identity. Keep failures on a standalone
+  // waiting screen; never mount a management page or treat unknown as non-admin.
+  if (authStore.isAuthenticated && !authStore.user && to.name !== 'admin-session-check') {
     try {
       await authStore.fetchCurrentUser()
     } catch {
-      // 加载失败，token 可能无效，会被 logout 清除
+      // Genuine credential rejection clears the store; transport failure does not.
+    }
+    if (authStore.isAuthenticated && !authStore.user) {
+      next({ name: 'admin-session-check', query: { redirect: to.fullPath }, replace: true })
+      return
     }
   }
   

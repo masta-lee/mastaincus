@@ -816,12 +816,19 @@ assert.ok(
 )
 assert.ok(
   adminMainSource.includes("import App from './AdminApp.vue'") &&
-    adminAppSource.includes("const noLayoutRoutes: string[] = ['login']") &&
+    adminAppSource.includes("const noLayoutRoutes: string[] = ['login', 'admin-session-check']") &&
+    adminAppSource.includes('authStore.isAuthenticated && authStore.isAdmin && !noLayoutRoutes.includes') &&
     !adminAppSource.includes('PublicSiteLayout') &&
     !adminAppSource.includes('PopupAnnouncementModal') &&
     !adminAppSource.includes("window.location.pathname.startsWith('/register')"),
-  'admin app shell must be separate from the public/customer app shell'
+  'admin app shell must require verified admin identity and keep login/session-check separate from business and customer layouts'
 )
+const adminSessionCheckSource = readRepoFile('client/src/views/admin/AdminSessionCheckView.vue')
+assert.ok(adminRouterSource.includes("name: 'admin-session-check'") &&
+  adminSessionCheckSource.includes('const maxAttempts = 3') && adminSessionCheckSource.includes('attempts.value < maxAttempts') &&
+  adminSessionCheckSource.includes('getSafeRedirectUrl(requested') && adminSessionCheckSource.includes('authStore.captureAuthentication()') &&
+  adminSessionCheckSource.includes('authStore.user && authStore.isAdmin') && adminSessionCheckSource.includes('onUnmounted('),
+  'unconfirmed admin sessions must use a bounded, cancellable identity-only waiting screen with safe return and current verified identity')
 assert.ok(
   appLayoutSource.includes("const isAdminEntry = import.meta.env.VITE_APP_ENTRY === 'admin'") &&
     appLayoutSource.includes("import { instancesPath, loginPath, profilePath, terminalPath } from '@/utils/app-paths'") &&

@@ -6,6 +6,7 @@ import HostRecoveryBatchModal from './HostRecoveryBatchModal.vue'
 import HostPublicIpModal from './HostPublicIpModal.vue'
 import HostProtocolBatchModal from './HostProtocolBatchModal.vue'
 import HostHardeningDetails from './HostHardeningDetails.vue'
+import HostAlertPanel from './HostAlertPanel.vue'
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import api from '@/api/admin'
@@ -369,14 +370,18 @@ defineExpose({ refresh, findHost })
 
 <template>
   <section class="space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <p class="text-sm text-themed">{{ t('hostInventory.stockSummary', summary) }}</p>
-      <button type="button" class="btn-secondary sm:hidden" :aria-expanded="showGroupFilters" aria-controls="pool-group-filters" @click="showGroupFilters = !showGroupFilters">{{ t('common.filter') }}</button>
-      <div v-show="showGroupFilters" class="flex flex-wrap gap-2 sm:!flex">
-        <button class="btn-secondary whitespace-nowrap" @click="showGroupManager = true">{{ t('hostInventory.manageGroups') }}</button>
-        <button type="button" class="btn-secondary whitespace-nowrap" :disabled="loading || !hosts.some(host => host.poolFaulted)" @click="openBatchRecovery(hosts)">{{ t('hostPoolOps.recovery.batch.checkPage') }}</button>
-      </div>
-    </div>
+    <HostAlertPanel>
+      <template #summary>
+        <p class="text-sm text-themed">{{ t('hostInventory.stockSummary', summary) }}</p>
+      </template>
+      <template #actions>
+        <button type="button" class="btn-secondary sm:hidden" :aria-expanded="showGroupFilters" aria-controls="pool-group-filters" @click="showGroupFilters = !showGroupFilters">{{ t('common.filter') }}</button>
+        <div v-show="showGroupFilters" class="flex flex-wrap gap-2 sm:!flex">
+          <button class="btn-secondary whitespace-nowrap" @click="showGroupManager = true">{{ t('hostInventory.manageGroups') }}</button>
+          <button type="button" class="btn-secondary whitespace-nowrap" :disabled="loading || !hosts.some(host => host.poolFaulted)" @click="openBatchRecovery(hosts)">{{ t('hostPoolOps.recovery.batch.checkPage') }}</button>
+        </div>
+      </template>
+    </HostAlertPanel>
     <div v-show="showGroupFilters" id="pool-group-filters" class="space-y-4 sm:!block">
       <div class="flex flex-wrap items-start gap-2">
         <span class="pt-1.5 text-xs whitespace-nowrap text-themed-muted">{{ t('hostInventory.machineGroup') }}</span>

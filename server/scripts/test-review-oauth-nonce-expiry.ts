@@ -26,7 +26,7 @@ mock.method(Date, 'now', () => now)
 const initial = now
 const cases = [
   { name: 'state', ttl: 600000, cleanup: stateCleanup, issue: () => security.generateOAuthState('login', '/dashboard'), consume: security.verifyAndConsumeOAuthState },
-  { name: 'login-code', ttl: 60000, cleanup: codeCleanup, issue: () => security.generateOAuthLoginCode({ userId: 1, username: 'fixture', role: 'user' }), consume: security.verifyAndConsumeOAuthLoginCode }
+  { name: 'login-code', ttl: 60000, cleanup: codeCleanup, issue: () => security.generateOAuthLoginCode({ userId: 1, username: 'fixture', role: 'user', binding: { id: 1, provider: 'github', providerUserId: 'fixture-provider-id' } }), consume: security.verifyAndConsumeOAuthLoginCode }
 ]
 let failure: unknown
 try {

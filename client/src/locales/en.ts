@@ -16,7 +16,9 @@ import { en as apiCredentialFeedback } from './api-credential-feedback'
 import { en as updateUi } from './update-ui'
 import { en as paymentQuery } from './payment-query'
 import { en as reconciliationUi } from './reconciliation-ui'
+import { en as hostAlerts } from './host-alerts'
 export default {
+    ...hostAlerts,
     adminUserEmail,
     oauthFeedback,
     apiCredentials: { ...apiCredentials, ...apiCredentialFeedback },
@@ -1198,6 +1200,11 @@ pool: {
         registerSuccess: 'Registration successful',
         invalidCredentials: 'Invalid username or password',
         sessionExpired: 'Session expired, please login again',
+        verifyingSession: 'Verifying your session',
+        sessionChecking: 'Checking administrator access. Management data will not load until access is confirmed.',
+        sessionUnavailable: 'Administrator access cannot be confirmed right now. Your credentials are retained; no management data has loaded.',
+        sessionRetryScheduled: 'Retrying in 5 seconds, up to 3 automatic attempts. You can also retry now.',
+        sessionRetryStopped: 'Access is still unconfirmed after automatic retries. Check the backend service, then retry when it recovers.',
         continue: 'Continue',
         loggingIn: 'Logging in...',
         registering: 'Registering...',
@@ -5642,6 +5649,8 @@ pool: {
         NOT_FOUND: 'Resource not found',
         UNAUTHORIZED: 'Unauthorized',
         SESSION_REFRESH_UNAVAILABLE: 'Session refresh is temporarily unavailable. Please retry shortly; you are still signed in.',
+        AUTH_SERVICE_UNAVAILABLE: 'Session verification is temporarily unavailable. Retry shortly; your credentials are retained.',
+        AUTHENTICATION_INTEGRITY_FAILED: 'Session integrity verification failed. Access was refused; contact an administrator.',
         HOST_TLS_IDENTITY_REQUIRED: 'The host TLS identity must be registered through trusted onboarding before verification.',
         API_TOKEN_STEP_UP_REQUIRED: 'Write or operation tokens require your current password and, when enabled, a two-factor code.',
         API_TOKEN_STEP_UP_FAILED: 'Current password verification failed. Your web session was not revoked.',

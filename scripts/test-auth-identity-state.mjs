@@ -130,4 +130,24 @@ for(const recoveryOperator of [true,false]){
   const to={name:'admin-users',fullPath:'/admin/users',meta:{requiresAuth:true,requiresAdmin:true}}
   assert.deepEqual(await destination(f.auth,to),{name:'login',query:{redirect:'/admin/users'}},'a recovery marker cannot grant a customer admin access')
 }
-console.log('PASS actual admin guard: recovery destination, ordinary admin routes, no redirect loop and customer refusal')
+for (const status of [502,503]) {
+  const f=fixture()
+  const to={name:'admin-users',fullPath:'/admin/users?search=fixture',meta:{requiresAuth:true,requiresAdmin:true}}
+  const stored=f.storage.getItem('token'),navigation=destination(f.auth,to)
+  assert.equal(f.pending.length,1)
+  f.pending[0].reject({httpStatus:status,code:'AUTH_SERVICE_UNAVAILABLE'})
+  assert.deepEqual(await navigation,{name:'admin-session-check',query:{redirect:to.fullPath},replace:true})
+  assert.equal(f.storage.getItem('token'),stored)
+  assert.equal(f.auth.user,null,'unknown identity must not grant admin access')
+  assert.equal(await destination(f.auth,{name:'admin-session-check',fullPath:'/admin/session-check',meta:{requiresAuth:true}}),undefined)
+  assert.equal(f.pending.length,1,'waiting route cannot recursively fetch or redirect')
+  const retry=f.auth.fetchCurrentUser();f.pending[1].resolve({user:user()});await retry
+  assert.equal(await destination(f.auth,to),undefined,'verified admin can return to the original target')
+}
+{
+  const f=fixture(),to={name:'admin-users',fullPath:'/admin/users',meta:{requiresAuth:true,requiresAdmin:true}}
+  const navigation=destination(f.auth,to);f.pending[0].reject(unauthorized)
+  assert.deepEqual(await navigation,{name:'login',query:{redirect:to.fullPath}})
+  assert.equal(f.storage.getItem('token'),null,'real credential rejection still clears the session')
+}
+console.log('PASS actual admin guard: temporary 502/503 preserves credentials and original target without admin access; retry, true 401, recovery routes and customer refusal')

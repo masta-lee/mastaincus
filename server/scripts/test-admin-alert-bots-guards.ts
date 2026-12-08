@@ -145,15 +145,24 @@ assert.ok(
 )
 
 const workerSource = readServerFile('src/workers/hostOfflineAlertWorker.ts')
+const hostAlertPolicy = readServerFile('src/lib/host-alert-policy.ts')
+const hostAvailabilitySource = readServerFile('src/services/host-availability-alerts.ts')
+const hostDeliverySource = readServerFile('src/services/host-alert-delivery.ts')
 assert.ok(
-  workerSource.includes('const HOST_OFFLINE_ALERT_AFTER_MS = 3 * 60 * 1000') &&
-    workerSource.includes('adminOfflineAlertedAt: now') &&
-    workerSource.includes('adminOfflineAlertedAt: { not: null }') &&
-    (workerSource.match(/if \(claimed\.count !== 1\) continue/g)?.length ?? 0) === 2 &&
+  hostAlertPolicy.includes('HOST_OFFLINE_ALERT_AFTER_MS = 3 * 60 * 1000') &&
+    hostAvailabilitySource.includes("enabled: true, status: 'online', lastSeenAt: { lt: staleBefore }") &&
+    hostAvailabilitySource.includes('adminOfflineAlertedAt: agent.adminOfflineAlertedAt || now') &&
+    hostAvailabilitySource.includes('canConfirmHostRecovery(incident.recoveryHeartbeatAt, agent.lastSeenAt, now)') &&
+    hostAvailabilitySource.includes('lastSeenAt: agent.lastSeenAt }, data: { adminOfflineAlertedAt: null }') &&
+    workerSource.includes('scanHostAvailability(now') && workerSource.includes('deliverHostAlertDigests(now') &&
+    !workerSource.includes('notifyAdminHostOffline(') && !workerSource.includes('notifyAdminHostRecovered(') &&
     workerSource.includes('export function startHostOfflineAlertWorker()') &&
-    workerSource.includes('export async function stopHostOfflineAlertWorker()') && workerSource.includes('await activity.drain()'),
-  'host offline worker must alert once per offline transition, clear on recovery and be start/stoppable'
+    workerSource.includes('export async function stopHostOfflineAlertWorker()') && workerSource.includes('controller?.abort()') && workerSource.includes('await activity.drain()'),
+  'host alerts retain the 3-minute status CAS and exact fresh recovery CAS, aggregate notices with durable incident state and abort/drain at shutdown'
 )
+assert.ok(hostDeliverySource.includes('lastEventId: throughId') && hostDeliverySource.includes('result.ok && result.messageId') &&
+  hostDeliverySource.includes('await freshTarget(target)') && hostAlertPolicy.includes('HOST_ALERT_REMINDER_MS = 15 * 60 * 1000'),
+  'host delivery must retain acknowledged event cursors, recheck current destinations and remind unresolved nodes without per-host flooding')
 
 const appSource = readServerFile('src/app.ts')
 assert.ok(

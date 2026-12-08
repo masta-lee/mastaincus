@@ -12,6 +12,7 @@ import type { FastifyInstance } from 'fastify'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '../db/prisma.js'
 import { hostLiveStatus } from '../lib/host-live-status.js'
+import { getHostAvailabilityAlerts } from '../services/host-availability-alerts.js'
 import { createLog } from '../db/logs.js'
 import { OnboardingError, isOnboardingPublicIPv4, RESOURCE_PRESETS, type ResourcePreset } from '../lib/host-onboarding.js'
 import { presetQuota } from '../lib/onboarding-resources.js'
@@ -27,6 +28,17 @@ const count = () => ({ total: 0, available: 0, assigned: 0, unavailable: 0 })
 type Counts = ReturnType<typeof count>
 type StockState = 'available' | 'assigned' | 'unavailable'
 export default async function hostInventoryRoutes(fastify: FastifyInstance) {
+  fastify.get<{ Querystring: { page?: number; filter?: 'open' | 'history' | 'delivery'; search?: string } }>('/inventory/alerts', {
+    onRequest: [fastify.authenticateAdmin],
+    schema: { querystring: { type: 'object', additionalProperties: false, properties: {
+      page: { type: 'integer', minimum: 1, maximum: 100000 }, filter: { enum: ['open', 'history', 'delivery'] }, search: { type: 'string', maxLength: 100 }
+    } } }
+  }, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store')
+    try { return await getHostAvailabilityAlerts(request.query) }
+    catch { return reply.code(503).send({ code: 'HOST_ALERT_QUERY_UNAVAILABLE', error: '宿主告警记录暂时无法读取，请重试；未恢复状态没有被清空' }) }
+  })
+
   fastify.get<{ Querystring: { page?: number; search?: string; machineGroup?: string; regionGroup?: string; machineGroupId?: number; regionGroupId?: number; stock?: StockState } }>('/inventory', {
     onRequest: [fastify.authenticateAdmin],
     schema: { querystring: { type: 'object', properties: {

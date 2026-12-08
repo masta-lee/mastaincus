@@ -560,6 +560,8 @@ export { checkJwtConfig } from './security-config.js'
 
 import { prisma } from '../db/prisma.js'
 import { Prisma } from '@prisma/client'
+import { FinancialIntegrityError } from './financial-integrity.js'
+import { AuthenticationIntegrityError } from './authentication-integrity.js'
 
 interface RefreshTokenData {
     userId: number
@@ -796,11 +798,11 @@ export async function verifyRefreshToken(
         // 检查是否过期
         const now = Date.now()
         const expiresAt = record.expiresAt.getTime()
-        if (now > expiresAt) {
-            // 自动清理过期 token
+        if (now >= expiresAt) {
+            // Expiry is already confirmed; a cleanup failure cannot make it retryable.
             await prisma.refreshToken.delete({
                 where: { id: record.id }
-            })
+            }).catch(() => undefined)
             return null
         }
 
@@ -822,8 +824,10 @@ export async function verifyRefreshToken(
             userAgent: record.userAgent || undefined,
             lastActiveAt: record.lastActiveAt.getTime()
         }
-    } catch {
-        return null
+    } catch (error) {
+        // A forged database record is invalid; an unavailable database is not.
+        if (error instanceof FinancialIntegrityError || error instanceof AuthenticationIntegrityError) return null
+        throw error
     }
 }
 
@@ -1295,11 +1299,13 @@ export async function deleteExportTask(taskId: string): Promise<boolean> {
     return exportTaskStore.delete(taskId)
 }
 
-// ==================== OAuth State 验证（JWT 签名，无需存储） ====================
+// ==================== OAuth State 验证（独立用途 HMAC 签名） ====================
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000  // 10分钟（毫秒）
+const OAUTH_STATE_SIGNING_PREFIX = 'payincus/oauth-state/v1:'
 
 export interface OAuthStateData {
+    purpose: 'oauth-state'
     mode: 'login' | 'bind'
     redirect: string
     timestamp: number
@@ -1314,8 +1320,36 @@ function getOAuthStateSecret(): string {
     return getJwtSigningSecret('OAuth state and login-code signing')
 }
 
+function hasOAuthFields(value: unknown, fields: readonly string[]): value is Record<string, unknown> {
+    return !!value && typeof value === 'object' && !Array.isArray(value) &&
+        Object.keys(value).every(key => fields.includes(key))
+}
+
+function isPositiveOAuthInteger(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+function isCanonicalOAuthEnvelope(payload: string, signature: string): boolean {
+    return /^[A-Za-z0-9_-]{1,4096}$/.test(payload) && /^[A-Za-z0-9_-]{43}$/.test(signature) &&
+        Buffer.from(payload, 'base64url').toString('base64url') === payload &&
+        Buffer.from(signature, 'base64url').toString('base64url') === signature
+}
+
+function isOAuthStateData(value: unknown): value is OAuthStateData {
+    if (!hasOAuthFields(value, ['purpose', 'mode', 'redirect', 'timestamp', 'nonce', 'userId', 'userIssuedAt', 'userSessionId']) ||
+        value.purpose !== 'oauth-state' || (value.mode !== 'login' && value.mode !== 'bind') ||
+        typeof value.redirect !== 'string' || !isPositiveOAuthInteger(value.timestamp) ||
+        typeof value.nonce !== 'string' || !/^[a-f0-9]{32}$/.test(value.nonce)) return false
+    if (value.mode === 'login') {
+        return value.userId === undefined && value.userIssuedAt === undefined && value.userSessionId === undefined
+    }
+    return isPositiveOAuthInteger(value.userId) && isPositiveOAuthInteger(value.userIssuedAt) &&
+        value.userIssuedAt <= Math.floor(value.timestamp / 1000) &&
+        (value.userSessionId === undefined || typeof value.userSessionId === 'string' && value.userSessionId.trim().length > 0)
+}
+
 /**
- * 生成 OAuth State（使用 JWT 签名，无需存储）
+ * 生成 OAuth State，用途固定，不接受旧的无用途签名回退。
  */
 export async function generateOAuthState(
     mode: 'login' | 'bind',
@@ -1326,6 +1360,7 @@ export async function generateOAuthState(
     const timestamp = Date.now()
 
     const data: OAuthStateData = {
+        purpose: 'oauth-state',
         mode,
         redirect,
         timestamp,
@@ -1334,17 +1369,16 @@ export async function generateOAuthState(
         userIssuedAt: bindSession?.issuedAt,
         userSessionId: bindSession?.sessionId
     }
+    if (!isOAuthStateData(data)) throw new Error('Invalid OAuth state data')
 
-    // 将数据编码为 Base64
     const payload = Buffer.from(JSON.stringify(data)).toString('base64url')
-    
-    // 生成 HMAC 签名
+    if (payload.length > 4096) throw new Error('OAuth state data too large')
     const signature = crypto
         .createHmac('sha256', getOAuthStateSecret())
+        .update(OAUTH_STATE_SIGNING_PREFIX)
         .update(payload)
         .digest('base64url')
 
-    // 返回签名后的 state: payload.signature
     return `${payload}.${signature}`
 }
 
@@ -1381,38 +1415,25 @@ setInterval(() => {
 export async function verifyAndConsumeOAuthState(stateToken: string): Promise<OAuthStateData | null> {
     try {
         const parts = stateToken.split('.')
-        if (parts.length !== 2) {
-            return null
-        }
-
+        if (parts.length !== 2) return null
         const [payload, signature] = parts
+        if (!isCanonicalOAuthEnvelope(payload, signature)) return null
 
-        // 验证签名
         const expectedSignature = crypto
             .createHmac('sha256', getOAuthStateSecret())
+            .update(OAUTH_STATE_SIGNING_PREFIX)
             .update(payload)
             .digest('base64url')
+        if (!timingSafeStringEqual(signature, expectedSignature)) return null
 
-        if (!timingSafeStringEqual(signature, expectedSignature)) {
-            return null
-        }
+        const data: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString())
+        if (!isOAuthStateData(data)) return null
+        const now = Date.now()
+        if (data.timestamp > now || now - data.timestamp >= OAUTH_STATE_TTL_MS) return null
 
-        // 解码数据
-        const data = JSON.parse(Buffer.from(payload, 'base64url').toString()) as OAuthStateData
-
-        // 检查时戳是否过期
-        if (Date.now() - data.timestamp >= OAUTH_STATE_TTL_MS) {
-            return null
-        }
-
-        // 检查 nonce 是否已被使用（防止重放攻击）
-        if (usedNonces.has(data.nonce)) {
-            return null
-        }
-
-        // 标记 nonce 已使用（记住到该 state 自然过期为止）
+        // Validate purpose, structure and time before consuming the original nonce.
+        if (usedNonces.has(data.nonce)) return null
         usedNonces.set(data.nonce, data.timestamp + OAUTH_STATE_TTL_MS)
-
         return data
     } catch {
         return null
@@ -1600,6 +1621,7 @@ export async function detectNewLoginLocation(
  * 安全改进：不再包含 refreshToken，只传递用户标识
  */
 export interface OAuthLoginCodeData {
+    purpose: 'oauth-login-code'
     userId: number
     username: string
     role: string
@@ -1611,6 +1633,20 @@ export interface OAuthLoginCodeData {
 
 // OAuth 登录码有效期（60秒）
 const OAUTH_LOGIN_CODE_TTL_MS = 60 * 1000
+const OAUTH_LOGIN_CODE_SIGNING_PREFIX = 'payincus/oauth-login-code/v1:'
+
+function isOAuthLoginCodeData(value: unknown): value is OAuthLoginCodeData {
+    if (!hasOAuthFields(value, ['purpose', 'userId', 'username', 'role', 'binding', 'authenticatedAt', 'timestamp', 'nonce']) ||
+        value.purpose !== 'oauth-login-code' || !isPositiveOAuthInteger(value.userId) ||
+        typeof value.username !== 'string' || value.username.trim().length === 0 ||
+        (value.role !== 'admin' && value.role !== 'user') || !isPositiveOAuthInteger(value.timestamp) ||
+        !isPositiveOAuthInteger(value.authenticatedAt) || value.authenticatedAt > value.timestamp ||
+        typeof value.nonce !== 'string' || !/^[a-f0-9]{32}$/.test(value.nonce)) return false
+    const binding = value.binding
+    return hasOAuthFields(binding, ['id', 'provider', 'providerUserId']) && isPositiveOAuthInteger(binding.id) &&
+        (binding.provider === 'github' || binding.provider === 'google') &&
+        typeof binding.providerUserId === 'string' && binding.providerUserId.trim().length > 0
+}
 
 // 已使用的登录码 nonce（防止重放攻击；受文件顶部的单后端进程部署不变量约束）：按条目过期，避免整体 clear() 打开重放窗口
 const usedLoginCodeNonces = new Map<string, number>()
@@ -1629,26 +1665,28 @@ setInterval(() => {
  * 生成 OAuth 一次性登录码
  * 用于安全地传递登录信息，替代直接在 URL 中传递 Access Token
  */
-export function generateOAuthLoginCode(data: Omit<OAuthLoginCodeData, 'timestamp' | 'nonce'>): string {
+export function generateOAuthLoginCode(data: Omit<OAuthLoginCodeData, 'purpose' | 'timestamp' | 'nonce'>): string {
     const nonce = crypto.randomBytes(16).toString('hex')
     const timestamp = Date.now()
 
     const fullData: OAuthLoginCodeData = {
         ...data,
+        purpose: 'oauth-login-code',
+        // Preserve callback start time: revocations during a slow callback still apply.
+        authenticatedAt: data.authenticatedAt === undefined ? timestamp : data.authenticatedAt,
         timestamp,
         nonce
     }
+    if (!isOAuthLoginCodeData(fullData)) throw new Error('Invalid OAuth login-code data')
 
-    // 将数据编码为 Base64
     const payload = Buffer.from(JSON.stringify(fullData)).toString('base64url')
-    
-    // 生成 HMAC 签名
+    if (payload.length > 4096) throw new Error('OAuth login-code data too large')
     const signature = crypto
         .createHmac('sha256', getOAuthStateSecret())
+        .update(OAUTH_LOGIN_CODE_SIGNING_PREFIX)
         .update(payload)
         .digest('base64url')
 
-    // 返回签名后的 code: payload.signature
     return `${payload}.${signature}`
 }
 
@@ -1659,38 +1697,24 @@ export function generateOAuthLoginCode(data: Omit<OAuthLoginCodeData, 'timestamp
 export function verifyAndConsumeOAuthLoginCode(code: string): OAuthLoginCodeData | null {
     try {
         const parts = code.split('.')
-        if (parts.length !== 2) {
-            return null
-        }
-
+        if (parts.length !== 2) return null
         const [payload, signature] = parts
+        if (!isCanonicalOAuthEnvelope(payload, signature)) return null
 
-        // 验证签名
         const expectedSignature = crypto
             .createHmac('sha256', getOAuthStateSecret())
+            .update(OAUTH_LOGIN_CODE_SIGNING_PREFIX)
             .update(payload)
             .digest('base64url')
+        if (!timingSafeStringEqual(signature, expectedSignature)) return null
 
-        if (!timingSafeStringEqual(signature, expectedSignature)) {
-            return null
-        }
+        const data: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString())
+        if (!isOAuthLoginCodeData(data)) return null
+        const now = Date.now()
+        if (data.timestamp > now || now - data.timestamp >= OAUTH_LOGIN_CODE_TTL_MS) return null
 
-        // 解码数据
-        const data = JSON.parse(Buffer.from(payload, 'base64url').toString()) as OAuthLoginCodeData
-
-        // 检查时戳是否过期（60秒）
-        if (Date.now() - data.timestamp >= OAUTH_LOGIN_CODE_TTL_MS) {
-            return null
-        }
-
-        // 检查 nonce 是否已被使用（防止重放攻击）
-        if (usedLoginCodeNonces.has(data.nonce)) {
-            return null
-        }
-
-        // 标记 nonce 已使用（记住到该登录码自然过期为止）
+        if (usedLoginCodeNonces.has(data.nonce)) return null
         usedLoginCodeNonces.set(data.nonce, data.timestamp + OAUTH_LOGIN_CODE_TTL_MS)
-
         return data
     } catch {
         return null

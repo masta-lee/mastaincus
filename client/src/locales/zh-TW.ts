@@ -20,7 +20,9 @@ import { zhTW as apiCredentialFeedback } from './api-credential-feedback'
 import { zhTW as updateUi } from './update-ui'
 import { zhTW as paymentQuery } from './payment-query'
 import { zhTW as reconciliationUi } from './reconciliation-ui'
+import { zhTW as hostAlerts } from './host-alerts'
 const zhTW = {
+    ...hostAlerts,
     adminUserEmail,
     oauthFeedback,
     apiCredentials: { ...apiCredentials, ...apiCredentialFeedback },
@@ -1202,6 +1204,11 @@ pool: {
         registerSuccess: '註冊成功',
         invalidCredentials: '使用者名稱或密碼錯誤',
         sessionExpired: '會話已過期，請重新登入',
+        verifyingSession: '正在核驗登入身分',
+        sessionChecking: '正在確認管理員身分，確認前不會載入管理資料。',
+        sessionUnavailable: '暫時無法確認管理員身分。登入憑據已保留，尚未載入管理資料。',
+        sessionRetryScheduled: '系統將在 5 秒後重試，最多自動重試 3 次。也可以立即重試。',
+        sessionRetryStopped: '自動重試後仍無法確認身分。請檢查後台服務，恢復後點擊重試。',
         continue: '繼續',
         loggingIn: '登入中...',
         registering: '註冊中...',
@@ -6287,6 +6294,8 @@ pool: {
         NOT_FOUND: '資源不存在',
         UNAUTHORIZED: '未授權',
         SESSION_REFRESH_UNAVAILABLE: '登入續期暫時無法使用，請稍後重試；目前登入狀態仍保留。',
+        AUTH_SERVICE_UNAVAILABLE: '登入身分核驗暫時無法使用，請稍後重試；登入憑據仍保留。',
+        AUTHENTICATION_INTEGRITY_FAILED: '登入身分完整性核驗失敗，存取已拒絕。請聯絡管理員檢查。',
         HOST_TLS_IDENTITY_REQUIRED: '宿主 TLS 身分尚未可信登記，請透過受信接入流程登記後再驗證。',
         API_TOKEN_STEP_UP_REQUIRED: '簽發寫入或操作權杖需要目前密碼，已啟用兩步驟驗證時還需目前驗證碼。',
         API_TOKEN_STEP_UP_FAILED: '目前密碼驗證失敗，網頁登入狀態未撤銷。',

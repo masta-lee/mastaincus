@@ -18,6 +18,8 @@ const { prisma, closePrismaDatabase } = await import('../src/db/prisma.js')
 const { isAccessTokenInvalidated, generateRefreshToken, getRefreshTokenSessionId } = await import('../src/lib/security.js')
 const { validateRecoverySession } = await import('../src/services/platform-recovery-operator.js')
 const { recoveryHeld } = await import('../src/services/platform-backup-core.js')
+const { FinancialIntegrityError } = await import('../src/lib/financial-integrity.js')
+const { AuthenticationIntegrityError } = await import('../src/lib/authentication-integrity.js')
 const tag = 'auth-current-' + randomUUID(), app = Fastify(), users: number[] = []
 let failure: unknown
 try {
@@ -32,8 +34,8 @@ try {
     assert.ok(hookSource.includes(`fastify.decorate('${name}'`))
   }
   const compiled = ts.transpileModule(hookSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText
-  new Function('fastify', 'prisma', 'isAccessTokenInvalidated', 'validateRecoverySession', 'recoveryHeld', compiled)(
-    app, prisma, isAccessTokenInvalidated, validateRecoverySession, recoveryHeld)
+  new Function('fastify', 'prisma', 'isAccessTokenInvalidated', 'validateRecoverySession', 'recoveryHeld', 'FinancialIntegrityError', 'AuthenticationIntegrityError', compiled)(
+    app, prisma, isAccessTokenInvalidated, validateRecoverySession, recoveryHeld, FinancialIntegrityError, AuthenticationIntegrityError)
   assert.equal(recoveryHeld(), false)
   for (const [path, hooks] of [['read', [app.authenticate]], ['admin', [app.authenticateAdmin]],
     ['regular', [app.authenticateUser]], ['combined', [app.authenticate, app.requireAdmin]]] as const) {
@@ -90,7 +92,7 @@ try {
     const original = delegate.findUnique
     let reads = 0
     delegate.findUnique = (async () => { reads++; throw new Error('fixture-current-auth-read-failure') }) as unknown as typeof original
-    try { await check('read', firstToken, 401); assert.equal(reads, 1) }
+    try { await check('read', firstToken, 503, 'AUTH_SERVICE_UNAVAILABLE'); assert.equal(reads, 1) }
     finally { delegate.findUnique = original }
     await check('read', firstToken, 200)
   }

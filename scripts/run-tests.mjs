@@ -57,6 +57,7 @@ const EXCLUDED_FROM_SUITE = new Map([
   ['test:storage-security-transport', 'requires isolated HTTP transport with exact socket fixture; real S3 signing, streaming, SDK Agent and parser limit'],
   ['test:webdav-security-transport', 'requires isolated Undici transport; real SDK stream and bounded XML behavior'],
   ['test:storage-security-dns', 'requires disposable HTTP listener; actual DNS rebinding rejection and zero private-target credentials'],
+  ['test:host-alerts-integration', 'requires empty disposable local PostgreSQL; real durable outage events/cursors, batch/recovery/reminder/failure and destination authorization with intercepted Telegram transport'],
   ['test:authentication-integrity', 'requires empty disposable local PostgreSQL; real authenticated source, tampering, concurrency, ciphertext migration and cascade regression'],
   ['test:oauth-integrity', 'requires empty disposable local PostgreSQL; real authenticated source, tampering, concurrency, ciphertext migration and cascade regression'],
   ['test:authentication-functional', 'requires empty disposable local PostgreSQL; real authenticated source, tampering, concurrency, ciphertext migration and cascade regression'],

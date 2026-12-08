@@ -348,6 +348,8 @@ function stripUserOnlyLocaleMessages(source: string): string {
     .replace(/^    updateUi,\r?\n/m, '')
     .replace(/^import \{ (?:zhCN|zhTW|en) as reconciliationUi \} from '\.\/reconciliation-ui'\r?\n/m, '')
     .replace(/^    reconciliationUi,\r?\n/m, '')
+    .replace(/^import \{ (?:zhCN|zhTW|en) as hostAlerts \} from '\.\/host-alerts'\r?\n/m, '')
+    .replace(/^    \.\.\.hostAlerts,\r?\n/m, '')
   const adminOnlyTopLevelKeys = [
     'statistics',
     'hosting',

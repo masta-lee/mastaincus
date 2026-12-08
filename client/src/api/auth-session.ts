@@ -15,6 +15,12 @@ function recentlyUnavailable(session: Session, token: string | null): boolean {
     lastAttempt.token === token && Date.now() - lastAttempt.time < 5000
 }
 
+function isAuthEndpointUrl(url: string): boolean {
+  // Exchanging a separate OAuth ticket does not authenticate the existing Web JWT.
+  return /^\/auth\/(?:login|register|refresh|check-2fa|logout)(?:[/?]|$)/.test(url) ||
+    /^\/oauth\/exchange-code(?:[/?]|$)/.test(url)
+}
+
 function stateChanged() {
   return { code: 'AUTHENTICATION_STATE_CHANGED', message: 'Authentication state changed' }
 }
@@ -86,7 +92,7 @@ export function bindAuthSession(http: AxiosInstance, redirect: () => void) {
     const request = config as SessionRequest
     request.authSession ??= useAuthStore().captureAuthentication()
     current(request.authSession)
-    if (!request.authSession.aligned && !/^\/auth\/(?:login|register|refresh|check-2fa|logout)(?:[/?]|$)/.test(request.url || '')) throw stateChanged()
+    if (!request.authSession.aligned && !isAuthEndpointUrl(request.url || '')) throw stateChanged()
     return config
   }, error => { throw error }, { synchronous: true })
   http.defaults.adapter = async config => {
@@ -94,7 +100,7 @@ export function bindAuthSession(http: AxiosInstance, redirect: () => void) {
     current(session)
     let token = localStorage.getItem('token')
     const expires = claims(token)?.exp
-    const authEndpoint = /^\/auth\/(?:login|register|refresh|check-2fa|logout)(?:[/?]|$)/.test(request.url || '')
+    const authEndpoint = isAuthEndpointUrl(request.url || '')
     if (token && !authEndpoint && !request.authRetried && expires && expires * 1000 - Date.now() < 60_000 &&
       (refresh?.session.current() || !lastAttempt?.session.current() || Date.now() - lastAttempt.time >= 5000)) {
       try { token = await refreshToken(session, redirect) } catch (error) {
@@ -119,9 +125,9 @@ export function bindAuthSession(http: AxiosInstance, redirect: () => void) {
     const session = request.authSession
     current(session)
     const data = error.response?.data
-    const isAuthEndpoint = /^\/auth\/(?:login|register|refresh|check-2fa|logout)(?:[/?]|$)/.test(request.url || '')
+    const isAuthEndpoint = isAuthEndpointUrl(request.url || '')
     if (error.response?.status === 401 && !isAuthEndpoint && localStorage.getItem('token')) {
-      if (data?.code === 'ACCOUNT_BANNED' || data?.code === 'SESSION_INVALIDATED') {
+      if (data?.code === 'ACCOUNT_BANNED' || data?.code === 'SESSION_INVALIDATED' || data?.code === 'AUTHENTICATION_INTEGRITY_FAILED') {
         clearSession(session, redirect)
         return Promise.reject({ code: data.code, message: data.error || 'Session invalidated' })
       }

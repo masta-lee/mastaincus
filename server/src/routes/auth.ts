@@ -37,6 +37,8 @@ import {
 } from '../lib/security.js'
 import type { LoginRequest, RegisterRequest } from '../types/api.js'
 import { apiError, ErrorCode } from '../lib/errors.js'
+import { FinancialIntegrityError } from '../lib/financial-integrity.js'
+import { AuthenticationIntegrityError } from '../lib/authentication-integrity.js'
 import { turnstileVerifier, registrationTurnstileVerifier } from '../lib/turnstile.js'
 import { isSmtpEnabled, sendVerificationEmail, sendLoginAlertEmail, sendFreeSiteRegisterGiftEmail } from '../lib/mailer.js'
 import { createVerificationCode } from '../db/email-verification.js'
@@ -789,10 +791,15 @@ export default async function authRoutes(fastify: FastifyInstance) {
 
     if (refreshToken) {
       sessionIdsToInvalidate.add(getRefreshTokenSessionId(refreshToken))
-      const tokenData = await verifyRefreshToken(refreshToken)
-      if (tokenData) {
-        userId = tokenData.userId
-        username = tokenData.username
+      try {
+        const tokenData = await verifyRefreshToken(refreshToken)
+        if (tokenData) {
+          userId = tokenData.userId
+          username = tokenData.username
+        }
+      } catch {
+        // Still attempt explicit revocation; a lookup outage is not a logout success.
+        fastify.log.error({ code: 'AUTH_SERVICE_UNAVAILABLE' }, 'Logout session identity lookup failed')
       }
     }
 
@@ -842,13 +849,14 @@ export default async function authRoutes(fastify: FastifyInstance) {
         tokenData = await verifyRefreshToken(refreshToken, clientIp, userAgent)
       } catch (error) {
         // 数据库连接错误或其他错误，记录日志并尝试重试一次
-        fastify.log.error({ err: error }, 'Refresh token verification error')
+        fastify.log.error({ code: 'AUTH_SERVICE_UNAVAILABLE' }, 'Refresh token verification error')
         try {
           // 等待一小段时间后重试
           await new Promise(resolve => setTimeout(resolve, 100))
           tokenData = await verifyRefreshToken(refreshToken, clientIp, userAgent)
         } catch (retryError) {
-          fastify.log.error({ err: retryError }, 'Refresh token verification retry failed')
+          fastify.log.error({ code: 'AUTH_SERVICE_UNAVAILABLE' }, 'Refresh token verification retry failed')
+          throw retryError
         }
       }
 
@@ -894,14 +902,17 @@ export default async function authRoutes(fastify: FastifyInstance) {
 
       return { token: newAccessToken }
     } catch (error) {
-      // 捕获所有未预期的错误，避免返回 400
-      fastify.log.error({ err: error }, 'Unexpected error in refresh endpoint')
-      // 如果是已知的错误，已经返回了相应的状态码
-      // 如果是未知错误，返回 500
+      const integrityFailure = error instanceof FinancialIntegrityError || error instanceof AuthenticationIntegrityError
+      fastify.log.error({ code: integrityFailure ? 'AUTHENTICATION_INTEGRITY_FAILED' : 'AUTH_SERVICE_UNAVAILABLE' }, 'Refresh endpoint validation failed')
       if (!reply.sent) {
-        return reply.code(500).send({
-          error: 'Internal server error',
-          code: 'INTERNAL_ERROR'
+        if (integrityFailure) {
+          reply.clearCookie('refreshToken', getClearCookieOptions())
+          return reply.code(401).send({ error: 'Session integrity validation failed', code: 'AUTHENTICATION_INTEGRITY_FAILED' })
+        }
+        // A failed lookup/retry is not proof that the refresh credential is invalid.
+        return reply.header('Retry-After', '5').code(503).send({
+          error: 'Authentication service temporarily unavailable',
+          code: 'AUTH_SERVICE_UNAVAILABLE'
         })
       }
       throw error

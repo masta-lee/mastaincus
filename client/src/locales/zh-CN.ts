@@ -16,7 +16,9 @@ import { zhCN as apiCredentialFeedback } from './api-credential-feedback'
 import { zhCN as updateUi } from './update-ui'
 import { zhCN as paymentQuery } from './payment-query'
 import { zhCN as reconciliationUi } from './reconciliation-ui'
+import { zhCN as hostAlerts } from './host-alerts'
 export default {
+    ...hostAlerts,
     adminUserEmail,
     oauthFeedback,
     apiCredentials: { ...apiCredentials, ...apiCredentialFeedback },
@@ -1252,6 +1254,11 @@ pool: {
         registerSuccess: '注册成功',
         invalidCredentials: '用户名或密码错误',
         sessionExpired: '会话已过期，请重新登录',
+        verifyingSession: '正在核验登录身份',
+        sessionChecking: '正在确认管理员身份，确认前不会加载管理数据。',
+        sessionUnavailable: '暂时无法确认管理员身份。登录凭据已保留，尚未加载管理数据。',
+        sessionRetryScheduled: '系统将在 5 秒后重试，最多自动重试 3 次。也可以立即重试。',
+        sessionRetryStopped: '自动重试后仍无法确认身份。请检查后台服务，恢复后点击重试。',
         continue: '继续',
         loggingIn: '登录中...',
         registering: '注册中...',
@@ -5702,6 +5709,8 @@ pool: {
         NOT_FOUND: '资源不存在',
         UNAUTHORIZED: '未授权',
         SESSION_REFRESH_UNAVAILABLE: '登录续期暂时不可用，请稍后重试；当前登录状态仍保留。',
+        AUTH_SERVICE_UNAVAILABLE: '登录身份校验暂时不可用，请稍后重试；登录凭据仍保留。',
+        AUTHENTICATION_INTEGRITY_FAILED: '登录身份完整性校验失败，访问已拒绝。请联系管理员检查。',
         HOST_TLS_IDENTITY_REQUIRED: '宿主 TLS 身份尚未可信登记，请通过受信接入流程登记后再验证。',
         API_TOKEN_STEP_UP_REQUIRED: '签发写入或操作令牌需要当前密码，已启用两步验证时还需当前验证码。',
         API_TOKEN_STEP_UP_FAILED: '当前密码验证失败，网页登录状态未撤销。',

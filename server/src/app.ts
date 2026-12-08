@@ -58,6 +58,8 @@ import { closePrismaDatabase, prisma, initializeFinancialDatabaseIntegrity, wait
 
 // 导入安全工具
 import { checkJwtConfig, isAccessTokenInvalidated } from './lib/security.js'
+import { FinancialIntegrityError } from './lib/financial-integrity.js'
+import { AuthenticationIntegrityError } from './lib/authentication-integrity.js'
 
 // 导入日志敏感信息过滤器
 import { logSerializers } from './lib/log-sanitizer.js'
@@ -466,14 +468,29 @@ async function ensureCurrentAdmin(
   return true
 }
 
+function rejectAuthenticationValidation(request: FastifyRequest, reply: FastifyReply, error: unknown) {
+  const integrityFailure = error instanceof FinancialIntegrityError || error instanceof AuthenticationIntegrityError
+  // Do not include credentials or database query contents in this diagnostic.
+  request.log.error({ code: integrityFailure ? 'AUTHENTICATION_INTEGRITY_FAILED' : 'AUTH_SERVICE_UNAVAILABLE' }, 'Authentication state validation failed')
+  if (integrityFailure) {
+    return reply.code(401).send({ error: 'Session integrity validation failed', code: 'AUTHENTICATION_INTEGRITY_FAILED' })
+  }
+  // Permission remains unconfirmed: refuse the handler without revoking the session.
+  return reply.header('Retry-After', '5').code(503).send({ error: 'Authentication service temporarily unavailable', code: 'AUTH_SERVICE_UNAVAILABLE' })
+}
+
 fastify.decorate('authenticate', async function (request, reply) {
   try {
     await request.jwtVerify()
+  } catch {
+    return reply.code(401).send({ error: 'Unauthorized', code: 'UNAUTHORIZED' })
+  }
+  try {
     if (!(await ensureActiveAccessToken(request, reply))) {
       return
     }
-  } catch (err) {
-    reply.code(401).send({ error: 'Unauthorized' })
+  } catch (error) {
+    return rejectAuthenticationValidation(request, reply, error)
   }
 })
 
@@ -492,14 +509,18 @@ fastify.decorate('requireAdmin', async function (request, reply) {
 fastify.decorate('authenticateAdmin', async function (request, reply) {
   try {
     await request.jwtVerify()
+  } catch {
+    return reply.code(401).send({ error: 'Unauthorized', code: 'UNAUTHORIZED' })
+  }
+  try {
     if (!(await ensureActiveAccessToken(request, reply))) {
       return
     }
     if (!(await ensureCurrentAdmin(request, reply))) {
       return
     }
-  } catch (err) {
-    return reply.code(401).send({ error: 'Unauthorized' })
+  } catch (error) {
+    return rejectAuthenticationValidation(request, reply, error)
   }
 })
 
@@ -507,6 +528,10 @@ fastify.decorate('authenticateAdmin', async function (request, reply) {
 fastify.decorate('authenticateUser', async function (request, reply) {
   try {
     await request.jwtVerify()
+  } catch {
+    return reply.code(401).send({ error: 'Unauthorized', code: 'UNAUTHORIZED' })
+  }
+  try {
     if (!(await ensureActiveAccessToken(request, reply))) {
       return
     }
@@ -515,8 +540,8 @@ fastify.decorate('authenticateUser', async function (request, reply) {
     if (user.role === 'admin') {
       return reply.code(403).send({ error: 'This feature is for regular users only', code: 'USER_ONLY' })
     }
-  } catch (err) {
-    return reply.code(401).send({ error: 'Unauthorized' })
+  } catch (error) {
+    return rejectAuthenticationValidation(request, reply, error)
   }
 })
 

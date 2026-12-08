@@ -191,6 +191,55 @@ export interface HostInventoryQuery {
   regionGroupId?: number
   stock?: ManagedHost['stock']
 }
+export type HostAlertFilter = 'open' | 'history' | 'delivery'
+export interface HostAlertQuery { page?: number; filter?: HostAlertFilter; search?: string }
+export interface HostAlertSummary {
+  scanStatus: 'pending' | 'ok' | 'failed'
+  lastScanAt: string | null
+  scanError: string | null
+  unresolved: number
+  recovering: number
+  affectedInstances: number | null
+  deliveryFailures: number
+  oldestDetectedAt: string | null
+}
+export interface HostAlertIncident {
+  id: number
+  hostId: number
+  hostName: string
+  hostPresent: boolean
+  ownerLabel: string
+  regionGroup: string | null
+  status: 'offline' | 'recovering' | 'recovered' | 'unmonitored' | 'removed'
+  detectedAt: string
+  lastHeartbeatAt: string | null
+  recoveryCandidateAt: string | null
+  endedAt: string | null
+  endReason: string | null
+  instanceCount: number | null
+}
+export interface HostAlertDelivery {
+  targetKey: string
+  channelId: number
+  channelName: string
+  active: boolean
+  pending: boolean
+  noticeAttempts: number
+  noticeNextAttemptAt: string | null
+  lastError: string | null
+  boardAttempts: number
+  boardNextAttemptAt: string | null
+  boardError: string | null
+  lastSentAt: string | null
+}
+export interface HostAlertResponse {
+  summary: HostAlertSummary
+  incidents: HostAlertIncident[]
+  deliveries: HostAlertDelivery[]
+  total: number
+  page: number
+  pageSize: 20
+}
 export interface UpdateHostGroupsRequest {
   hostIds: number[]
   machineGroup?: string | null

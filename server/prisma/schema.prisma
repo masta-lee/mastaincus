@@ -872,7 +872,7 @@ model HostAgent {
   capabilities          Json?     @default("[]")
   lastReport            Json?     @default("{}") @map("last_report")
   lastSeenAt            DateTime? @map("last_seen_at")
-  adminOfflineAlertedAt DateTime? @map("admin_offline_alerted_at") // 离线告警已发送时间；非空表示已推送过离线告警、等待恢复
+  adminOfflineAlertedAt DateTime? @map("admin_offline_alerted_at") // 兼容离线检测标记；投递确认独立保存在宿主告警事件/目标状态中
   lastHeartbeatIp       String?   @map("last_heartbeat_ip")
   createdAt             DateTime  @default(now()) @map("created_at")
   updatedAt             DateTime  @updatedAt @map("updated_at")
@@ -1494,6 +1494,70 @@ model NotificationLog {
   channel NotificationChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
 
   @@map("notification_logs")
+}
+
+// Durable observability only: snapshot IDs intentionally have no host/agent cascade.
+// Deleting a host must not erase its outage or pretend it recovered.
+model HostAvailabilityIncident {
+  id                       Int       @id @default(autoincrement())
+  activeAgentId            Int?      @unique @map("active_agent_id")
+  hostAgentId              Int       @map("host_agent_id")
+  hostId                   Int       @map("host_id")
+  hostName                 String    @map("host_name")
+  ownerLabel               String    @map("owner_label")
+  regionGroup              String?   @map("region_group")
+  detectedAt               DateTime  @map("detected_at")
+  lastHeartbeatBefore      DateTime? @map("last_heartbeat_before")
+  lastHeartbeatAt          DateTime? @map("last_heartbeat_at")
+  recoveryCandidateAt      DateTime? @map("recovery_candidate_at")
+  recoveryHeartbeatAt      DateTime? @map("recovery_heartbeat_at")
+  instanceCount            Int?      @map("instance_count")
+  endedAt                  DateTime? @map("ended_at")
+  endReason                String?   @map("end_reason")
+  createdAt                DateTime  @default(now()) @map("created_at")
+  updatedAt                DateTime  @updatedAt @map("updated_at")
+  events                   HostAvailabilityEvent[]
+
+  @@index([endedAt, detectedAt])
+  @@index([hostId, detectedAt])
+  @@map("host_availability_incidents")
+}
+
+// A monotonic cursor survives restarts and wall-clock corrections. Facts are
+// retained separately from each Telegram destination's acknowledgement.
+model HostAvailabilityEvent {
+  id          Int      @id @default(autoincrement())
+  incidentId  Int      @map("incident_id")
+  kind        String
+  createdAt   DateTime @default(now()) @map("created_at")
+  incident    HostAvailabilityIncident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+
+  @@index([incidentId, id])
+  @@map("host_availability_events")
+}
+
+model HostAlertTargetState {
+  targetKey                String    @id @map("target_key")
+  channelId                Int       @map("channel_id")
+  channelName              String    @map("channel_name")
+  active                   Boolean   @default(true)
+  lastEventId              Int       @default(0) @map("last_event_id")
+  pendingInitial           Boolean   @default(false) @map("pending_initial")
+  boardMessageId           Int?      @map("board_message_id")
+  boardHash                String?   @map("board_hash")
+  lastNoticeAt             DateTime? @map("last_notice_at")
+  lastNoticeImpact          Int?      @map("last_notice_impact")
+  noticeAttempts           Int       @default(0) @map("notice_attempts")
+  noticeNextAttemptAt      DateTime? @map("notice_next_attempt_at")
+  noticeError              String?   @map("notice_error")
+  boardAttempts            Int       @default(0) @map("board_attempts")
+  boardNextAttemptAt       DateTime? @map("board_next_attempt_at")
+  boardError               String?   @map("board_error")
+  createdAt                DateTime  @default(now()) @map("created_at")
+  updatedAt                DateTime  @updatedAt @map("updated_at")
+
+  @@index([active, noticeNextAttemptAt])
+  @@map("host_alert_target_states")
 }
 
 // ==================== OAuth 相关模型 ====================
