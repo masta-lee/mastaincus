@@ -36,10 +36,14 @@ func openMaintenanceDirectory(path string, create, private bool) (*os.File, erro
 		return nil, errMaintenanceUnknown
 	}
 	current := os.NewFile(uintptr(fd), "maintenance-directory")
-	for index, name := range append([]string{""}, strings.Split(strings.TrimPrefix(path, "/"), "/")...) {
+	components := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	if path == "/" {
+		components = nil
+	}
+	for index, name := range append([]string{""}, components...) {
 		if index > 0 {
 			next, err := syscall.Openat(int(current.Fd()), name, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-			if errors.Is(err, syscall.ENOENT) && create && index == len(strings.Split(strings.TrimPrefix(path, "/"), "/")) {
+			if errors.Is(err, syscall.ENOENT) && create && index == len(components) {
 				if err = syscall.Mkdirat(int(current.Fd()), name, 0700); err == nil || errors.Is(err, syscall.EEXIST) {
 					if err = current.Sync(); err == nil {
 						next, err = syscall.Openat(int(current.Fd()), name, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
@@ -58,7 +62,7 @@ func openMaintenanceDirectory(path string, create, private bool) (*os.File, erro
 			return nil, errMaintenanceUnknown
 		}
 		stat, ok := info.Sys().(*syscall.Stat_t)
-		last := index == len(strings.Split(strings.TrimPrefix(path, "/"), "/"))
+		last := index == len(components)
 		if !ok || stat.Uid != 0 || !info.IsDir() || info.Mode()&0022 != 0 || last && private && info.Mode()&0077 != 0 {
 			current.Close()
 			return nil, errMaintenanceUnknown

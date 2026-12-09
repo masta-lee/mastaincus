@@ -3101,6 +3101,27 @@ class KernelDeviceTreePlanTests(unittest.TestCase):
 
 
 class KernelMulticallDispatchTests(unittest.TestCase):
+    def test_command_deadline_distinguishes_expired_authority_and_reaps_the_original_child(self):
+        for value, timeout, clock, reason in [
+                (None, .5, [1, 1, 1], 'HARDENING_KERNEL_STEP_TIMEOUT'),
+                ({'expiresAt': 1500}, 8, [1, 1, 2], 'HARDENING_REQUEST_EXPIRED'),
+                ({'expiresAt': 100000}, .5, [1, 1, 1], 'HARDENING_KERNEL_STEP_TIMEOUT')]:
+            with self.subTest(reason=reason, value=value), ExitStack() as stack:
+                original = copy.deepcopy(value); reaped = []
+                process = types.SimpleNamespace(pid=987, wait=lambda **options: reaped.append(options))
+                stack.enter_context(patch.object(module.subprocess, 'Popen', return_value=process))
+                for name, number in [('P_PID', 1), ('WEXITED', 2), ('WNOHANG', 4), ('WNOWAIT', 8)]:
+                    stack.enter_context(patch.object(module.os, name, number, create=True))
+                stack.enter_context(patch.object(module.os, 'waitid', return_value=None, create=True))
+                stack.enter_context(patch.object(module.signal, 'SIGKILL', 9, create=True))
+                kill = stack.enter_context(patch.object(module.os, 'killpg', create=True))
+                stack.enter_context(patch.object(module.time, 'time', side_effect=clock))
+                stack.enter_context(patch.object(module.time, 'monotonic', side_effect=[0, 1]))
+                with self.assertRaisesRegex(ValueError, '^' + reason + '$'):
+                    module.command(['/usr/bin/fixed-command'], timeout=timeout, value=value)
+                kill.assert_called_once_with(987, signal.SIGKILL)
+                self.assertEqual(reaped, [{'timeout': 2}]); self.assertEqual(value, original)
+
     def test_depmod_child_umask_is_fixed_without_changing_parent_or_other_children(self):
         cases = [(['/sbin/depmod', '-a', '6.12.118-0-virt'], 0o022),
                  (['/sbin/kmod', 'depmod', '-a', '6.12.118-0-virt'], 0o022),

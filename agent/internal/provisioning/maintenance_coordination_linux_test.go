@@ -25,6 +25,28 @@ func maintenanceRootFileFixture(t *testing.T) string {
 	return root
 }
 
+func TestMaintenanceNativeRootDirectoryIsValidatedWithoutAnEmptyChild(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("Linux native root-owned file validation required")
+	}
+	root, err := openMaintenanceDirectory("/", false, false)
+	if err != nil {
+		t.Fatal("root parent of a signed package directory rejected", err)
+	}
+	actual, statErr := root.Stat()
+	root.Close()
+	expected, err := os.Stat("/")
+	if statErr != nil || err != nil || !os.SameFile(actual, expected) {
+		t.Fatal("root descriptor did not preserve the actual directory")
+	}
+	if root, err := openMaintenanceDirectory("/", false, true); !errors.Is(err, errMaintenanceUnknown) {
+		if root != nil {
+			root.Close()
+		}
+		t.Fatal("public root accepted as a private receipt directory", err)
+	}
+}
+
 func TestMaintenanceNativeRootFilesRejectUnsafeOwnersAndLinks(t *testing.T) {
 	root := maintenanceRootFileFixture(t)
 	directory, err := openMaintenanceDirectory(root, false, true)

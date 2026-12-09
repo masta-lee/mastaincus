@@ -327,13 +327,14 @@ def command(args, timeout=8, value=None, *, stdout_only=False):
         unreaped = True
         try:
             while True:
-                # Keep leader unreaped: no PID reuse.
                 exited = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
                 if os.fstat(out.fileno()).st_size + os.fstat(errors.fileno()).st_size > 4 * 1024 * 1024:
                     fail('HARDENING_KERNEL_PREPARE_FAILED')
                 if exited is not None:
                     break
                 if time.monotonic() >= deadline:
+                    if value is not None:
+                        current_request(value)
                     fail('HARDENING_KERNEL_STEP_TIMEOUT')
                 time.sleep(min(.05, max(.001, deadline - time.monotonic())))
             if exited.si_code != os.CLD_EXITED or exited.si_status:
@@ -343,7 +344,6 @@ def command(args, timeout=8, value=None, *, stdout_only=False):
             if value is not None:
                 current_request(value)
             out.seek(0); errors.seek(0)
-            # Keep inventory caps/failure checks.
             stdout = out.read(4 * 1024 * 1024)
             stderr = errors.read(4 * 1024 * 1024)
             if len(stdout) + len(stderr) > 4 * 1024 * 1024:

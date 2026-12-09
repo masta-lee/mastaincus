@@ -59,6 +59,19 @@ func TestAgentWriterSelectsOneOriginalSignedCacheArchive(t *testing.T) {
 	}
 }
 
+func TestAgentWriterCacheNamesRemainFixedWithAPKInstalledIndex(t *testing.T) {
+	for _, name := range []string{"repositories", "installed", "APKINDEX.0abc12ef.tar.gz", "python3-ndbm-3.14.11-r0.0abc12ef.apk"} {
+		if !regexpMaintenanceCacheFile.MatchString(name) {
+			t.Fatal("known signed-cache member rejected", name)
+		}
+	}
+	for _, name := range []string{"installed.new", "../installed", "/installed", "installed/entry", "APKINDEX.unknown.tar.gz", "future-helper.py"} {
+		if regexpMaintenanceCacheFile.MatchString(name) {
+			t.Fatal("unknown cache member accepted", name)
+		}
+	}
+}
+
 func TestAgentWriterPersistsUntilProvenTerminalAndExactResume(t *testing.T) {
 	for _, phase := range []string{"applying", "verifying", "unknown", "blocked", "finished"} {
 		r := agentReceiptFixture(t, phase)

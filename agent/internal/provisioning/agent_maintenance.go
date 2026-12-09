@@ -18,7 +18,7 @@ var errServiceMaintenanceNotStarted = errors.New("HOST_SERVICE_SECURITY_NOT_STAR
 var regexpMaintenancePackage = regexp.MustCompile(`^[a-zA-Z0-9+_.-]{1,128}$`)
 var regexpMaintenanceVersion = regexp.MustCompile(`^[0-9][a-zA-Z0-9+_.~-]{0,127}$`)
 var regexpMaintenanceCache = regexp.MustCompile(`^\.security-packages-[0-9]+$`)
-var regexpMaintenanceCacheFile = regexp.MustCompile(`^(?:repositories|APKINDEX\.[a-f0-9]+\.tar\.gz|[a-zA-Z0-9+_.-]+-[0-9][a-zA-Z0-9+_.~-]*\.apk)$`)
+var regexpMaintenanceCacheFile = regexp.MustCompile(`^(?:repositories|installed|APKINDEX\.[a-f0-9]+\.tar\.gz|[a-zA-Z0-9+_.-]+-[0-9][a-zA-Z0-9+_.~-]*\.apk)$`)
 
 type agentMaintenanceReceipt struct {
 	Version      int             `json:"version"`
