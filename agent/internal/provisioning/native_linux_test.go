@@ -14,6 +14,10 @@ func TestNativeRepairAndDrift(t *testing.T) {
 	if os.Getenv("INCUDAL_PROVISIONING_NATIVE_TEST") != "disposable" {
 		t.Skip("disposable Linux only")
 	}
+	// The normal host installer supplies this protected enrollment before the
+	// Agent may own package writes. A fresh container must establish that same
+	// input, without replacing any existing management state or bypassing locks.
+	nativePackageMaintenanceEnrollment(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	if err := repair(ctx); err != nil {

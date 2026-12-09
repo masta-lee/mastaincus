@@ -109,7 +109,7 @@ func TestSecurityPythonOldGroupRequiresCompleteAlignedPlan(t *testing.T) {
 				t.Fatal("partial interpreter group accepted", name)
 			}
 		}
-		for _, bad := range []string{plan + "Installing gdbm (1.26-r0)", strings.ReplaceAll(plan, "3.14.10-r2", "3.14.11-r0"), strings.ReplaceAll(plan, "3.14.10-r2", "3.15.0-r0")} {
+		for _, bad := range []string{plan + "Installing gdbm (1.26-r0)", strings.ReplaceAll(plan, "3.14.10-r2", "3.14.12-r0"), strings.ReplaceAll(plan, "3.14.10-r2", "3.15.0-r0")} {
 			if safeSecurityPackagePlan(bad, before) == nil {
 				t.Fatal("unreviewed Python split accepted")
 			}
@@ -167,7 +167,7 @@ func TestNativeSecurityOldPythonSplit(t *testing.T) {
 	}
 	output, err = run(ctx, "apk", "info", "-v")
 	after, parseErr := securityInstalledPackages(string(output))
-	if err != nil || parseErr != nil || after["python3"] != "3.14.10-r2" || !reviewedSecurityNdbm(after["python3-ndbm"]) || len(after) != len(before)+1 && !(len(after) == len(before)+2 && after["python3-ndbm"] == "3.14.10-r3" && before["gdbm"] == "" && after["gdbm"] == "1.26-r0") {
+	if err != nil || parseErr != nil || !reviewedSecurityPythonCompanion(after["python3"], after["python3-ndbm"]) || len(after) != len(before)+1 && !(len(after) == len(before)+2 && securityPythonRequiresGdbm(after["python3-ndbm"]) && before["gdbm"] == "" && after["gdbm"] == "1.26-r0") {
 		t.Fatal("old interpreter complete split not confirmed", err, parseErr)
 	}
 	allowed := map[string]bool{}
@@ -180,7 +180,7 @@ func TestNativeSecurityOldPythonSplit(t *testing.T) {
 		}
 	}
 	for n, v := range after {
-		if before[n] == "" && n != "python3-ndbm" && !(n == "gdbm" && v == "1.26-r0" && after["python3-ndbm"] == "3.14.10-r3") {
+		if before[n] == "" && n != "python3-ndbm" && !(n == "gdbm" && v == "1.26-r0" && securityPythonRequiresGdbm(after["python3-ndbm"])) {
 			t.Fatal("unrelated package added", n)
 		}
 	}
@@ -258,7 +258,7 @@ func TestNativeSecurityPythonSplitRecovery(t *testing.T) {
 	defer cancel()
 	output, err := run(ctx, "apk", "info", "-v")
 	before, parseErr := securityInstalledPackages(string(output))
-	if err != nil || parseErr != nil || before["python3"] != "3.14.10-r2" || !reviewedSecurityNdbm(before["python3-ndbm"]) {
+	if err != nil || parseErr != nil || !reviewedSecurityPythonCompanion(before["python3"], before["python3-ndbm"]) {
 		t.Fatal("native split fixture requires exact signed Python group", err, parseErr)
 	}
 	world, err := os.ReadFile("/etc/apk/world")
@@ -313,6 +313,40 @@ func TestNativeSecurityPythonSplitRecovery(t *testing.T) {
 		t.Fatal("repeated repaired transaction", err)
 	}
 	fmt.Println("PASS real signed APK split recovery and repeated maintenance preserve world and complete inventory")
+}
+
+func TestSecurityPythonReviewed311GroupRequiresCompletePlan(t *testing.T) {
+	for _, old := range []string{"3.14.8-r0", "3.14.10-r1", "3.14.10-r2"} {
+		before := map[string]string{"python3": old, "pyc": old, "python3-pyc": old, "python3-pycache-pyc0": old, "linux-virt": "6.18.58-r0"}
+		plan := "Installing python3-ndbm (3.14.11-r0)\nInstalling gdbm (1.26-r0)\n"
+		for _, name := range []string{"python3", "pyc", "python3-pyc", "python3-pycache-pyc0"} {
+			plan += fmt.Sprintf("Upgrading %s (%s -> 3.14.11-r0)\n", name, old)
+		}
+		if err := safeSecurityPackagePlan(plan, before); err != nil {
+			t.Fatal("complete reviewed 3.14.11 patch group refused", old, err)
+		}
+		for _, bad := range []string{
+			strings.ReplaceAll(plan, "Installing gdbm (1.26-r0)\n", ""),
+			strings.ReplaceAll(plan, "1.26-r0", "1.27-r0"),
+			strings.ReplaceAll(plan, "Installing python3-ndbm (3.14.11-r0)", "Installing python3-ndbm (3.14.10-r3)"),
+			strings.ReplaceAll(plan, fmt.Sprintf("Upgrading python3-pyc (%s -> 3.14.11-r0)\n", old), ""),
+			strings.ReplaceAll(plan, "3.14.11-r0", "3.14.12-r0"),
+			plan + "Installing unrelated (1-r0)\n", plan + "Removing linux-virt\n",
+		} {
+			if safeSecurityPackagePlan(bad, before) == nil {
+				t.Fatal("partial, mixed, future or expanded Python group accepted", old, bad)
+			}
+		}
+	}
+	current := map[string]string{"python3": "3.14.11-r0", "gdbm": "1.26-r0"}
+	if err := safeSecurityPackagePlan("Installing python3-ndbm (3.14.11-r0)\n", current); err != nil {
+		t.Fatal("same reviewed interpreter companion recovery refused", err)
+	}
+	for _, version := range []string{"3.14.10-r2", "3.14.10-r3", "3.14.12-r0", "3.15.0-r0"} {
+		if safeSecurityPackagePlan("Installing python3-ndbm ("+version+")\n", current) == nil {
+			t.Fatal("different interpreter companion accepted", version)
+		}
+	}
 }
 
 func TestSecurityPackageCompleteInventoryAndPinnedInstall(t *testing.T) {

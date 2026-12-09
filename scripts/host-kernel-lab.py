@@ -559,7 +559,12 @@ class Lab:
     def phase(self, name, reboot=False):
         if reboot:
             self.boot_console_start = (self.dir / f'console-{self.boots}.log').stat().st_size
-        proc = subprocess.run(self.ssh + [native_phase_command(self.arch, self.accel, self.software_sha, name)],
+        command = native_phase_command(self.arch, self.accel, self.software_sha, name)
+        if os.environ.get('PAYINCUS_HOST_MAINTENANCE_VALIDATION') == '1':
+            # This maintenance run pins the currently inspected official patch.
+            # The original E04 path still requires its original 6.18.66 tuple.
+            command = 'PAYINCUS_KERNEL_LAB_CANDIDATE=6.18.67-r0 ' + command
+        proc = subprocess.run(self.ssh + [command],
                               timeout=900, stdout=self.log, stderr=self.log)
         if proc.returncode and not (reboot and proc.returncode == 255):
             # Print only the product's constrained error code, never raw customer data or keys.

@@ -119,19 +119,30 @@ func securityExpectedPackages(before map[string]string, plan string) map[string]
 }
 
 // Alpine 3.24 split _dbm out of the interpreter, then rebuilt that module
-// separately as python3-extra r3 using gdbm. Interpreter/cache revisions remain
-// r2. Bind only these reviewed combinations in the complete signed plan;
+// separately as python3-extra r3 using gdbm. The reviewed 3.14.11-r0 release
+// aligns interpreter/cache/module again, using the same gdbm 1.26-r0. Bind only
+// these explicit combinations in the complete signed plan;
 // unrelated dependency additions and administrator world changes stay refused.
 var securityPythonGroup = []string{"python3", "python3-ndbm", "pyc", "python3-pyc", "python3-pycache-pyc0"}
 
 func reviewedSecurityPython(version string) bool {
-	return version == "3.14.8-r0" || version == "3.14.10-r1" || version == "3.14.10-r2"
+	return version == "3.14.8-r0" || version == "3.14.10-r1" || version == "3.14.10-r2" || version == "3.14.11-r0"
+}
+func reviewedSecurityPythonTarget(version string) bool {
+	return version == "3.14.10-r2" || version == "3.14.11-r0"
+}
+func reviewedSecurityPythonCompanion(python, companion string) bool {
+	return python == "3.14.10-r2" && (companion == "3.14.10-r2" || companion == "3.14.10-r3") ||
+		python == "3.14.11-r0" && companion == "3.14.11-r0"
+}
+func securityPythonRequiresGdbm(companion string) bool {
+	return companion == "3.14.10-r3" || companion == "3.14.11-r0"
 }
 func securityPythonSplit(before map[string]string, name, version string) bool {
-	return name == "python3-ndbm" && reviewedSecurityNdbm(version) && before["python3"] == "3.14.10-r2" && before[name] == ""
+	return name == "python3-ndbm" && reviewedSecurityPythonCompanion(before["python3"], version) && before[name] == ""
 }
 func reviewedSecurityNdbm(version string) bool {
-	return version == "3.14.10-r2" || version == "3.14.10-r3"
+	return version == "3.14.10-r2" || version == "3.14.10-r3" || version == "3.14.11-r0"
 }
 
 func safeSecurityPackagePlan(output string, before map[string]string) error {
@@ -148,11 +159,13 @@ func safeSecurityPackagePlanFor(output string, before map[string]string, targets
 	if err := securityMuslPlan(before, expected, targets); err != nil {
 		return err
 	}
-	pythonAligned := reviewedSecurityPython(before["python3"]) && expected["python3"] == "3.14.10-r2"
+	pythonAligned := reviewedSecurityPython(before["python3"]) && reviewedSecurityPythonTarget(expected["python3"]) &&
+		(before["python3"] != "3.14.11-r0" || expected["python3"] == before["python3"])
 	if pythonAligned {
 		for _, name := range securityPythonGroup {
 			if name == "python3-ndbm" {
-				if before[name] != "" && !reviewedSecurityNdbm(before[name]) || expected[name] != "" && !reviewedSecurityNdbm(expected[name]) {
+				if before[name] != "" && (!reviewedSecurityNdbm(before[name]) || (before[name] == "3.14.11-r0") != (before["python3"] == "3.14.11-r0")) ||
+					expected[name] != "" && !reviewedSecurityPythonCompanion(expected["python3"], expected[name]) {
 					return fmt.Errorf("Python split companion not reviewed")
 				}
 				continue
@@ -161,7 +174,7 @@ func safeSecurityPackagePlanFor(output string, before map[string]string, targets
 				return fmt.Errorf("Python split group not aligned")
 			}
 		}
-		if expected["python3-ndbm"] == "3.14.10-r3" && expected["gdbm"] != "1.26-r0" {
+		if securityPythonRequiresGdbm(expected["python3-ndbm"]) && expected["gdbm"] != "1.26-r0" {
 			return fmt.Errorf("Python split gdbm dependency not aligned")
 		}
 	}
@@ -171,8 +184,8 @@ func safeSecurityPackagePlanFor(output string, before map[string]string, targets
 	}
 	additionNames := map[string]bool{}
 	for _, addition := range additions {
-		companion := addition[1] == "python3-ndbm" && reviewedSecurityNdbm(addition[2])
-		gdbm := addition[1] == "gdbm" && addition[2] == "1.26-r0" && expected["python3-ndbm"] == "3.14.10-r3"
+		companion := addition[1] == "python3-ndbm" && reviewedSecurityPythonCompanion(expected["python3"], addition[2])
+		gdbm := addition[1] == "gdbm" && addition[2] == "1.26-r0" && securityPythonRequiresGdbm(expected["python3-ndbm"])
 		if !pythonAligned || (!companion && !gdbm) || before[addition[1]] != "" || additionNames[addition[1]] {
 			return fmt.Errorf("unexpected security package installation refused")
 		}
@@ -188,9 +201,10 @@ func safeSecurityPackagePlanFor(output string, before map[string]string, targets
 		python := false
 		for _, name := range securityPythonGroup {
 			if name == change[1] {
-				python = pythonAligned && old == before["python3"] && change[3] == "3.14.10-r2"
+				python = pythonAligned && old == before["python3"] && change[3] == expected["python3"]
 				if name == "python3-ndbm" {
-					python = pythonAligned && old == "3.14.10-r2" && change[3] == "3.14.10-r3"
+					python = pythonAligned && reviewedSecurityNdbm(old) && reviewedSecurityPythonCompanion(expected["python3"], change[3]) &&
+						(old == "3.14.10-r2" && change[3] == "3.14.10-r3" || old != "3.14.11-r0" && change[3] == "3.14.11-r0")
 				}
 			}
 		}
@@ -457,7 +471,7 @@ func repairSecurityPackageTransactionWithInstaller(ctx context.Context, targets 
 		// upgrade the already installed world atom; add would persist a new
 		// administrator constraint. The repeated complete plan binds the
 		// companion version and rejects extra dependencies before mutation.
-		if before["python3"] == "3.14.10-r2" {
+		if reviewedSecurityPythonTarget(before["python3"]) {
 			pinned = append(pinned, "python3")
 		}
 		if before["python3-ndbm"] != "" {

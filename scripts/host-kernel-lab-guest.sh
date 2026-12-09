@@ -11,9 +11,11 @@ cd "$root"
 [[ $(cat /sys/class/block/vda/serial) == "e04-$(cut -c1-12 "$root/id")" ]]
 [[ $(uname -m) == "$(cat "$root/arch")" && $(cat /etc/alpine-release) == 3.24.3 ]]
 [[ ! -e /opt/incudal && ! -e /var/lib/incudal-gateway-controller ]]
-export PAYINCUS_HOST_KERNEL_NATIVE=1 PAYINCUS_HOST_KERNEL_DISPOSABLE_VM=1 PAYINCUS_KERNEL_EXPECTED_CANDIDATE=6.18.66-r0
+candidate_version=${PAYINCUS_KERNEL_LAB_CANDIDATE:-6.18.66-r0}
+case "$candidate_version" in 6.18.66-r0|6.18.67-r0) ;; *) printf '%s\n' HARDENING_KERNEL_NATIVE_EXPECTED_VERSION_REQUIRED >&2; exit 1 ;; esac
+export PAYINCUS_HOST_KERNEL_NATIVE=1 PAYINCUS_HOST_KERNEL_DISPOSABLE_VM=1 PAYINCUS_KERNEL_EXPECTED_CANDIDATE="$candidate_version"
 original=6.18.58-0-virt
-candidate=6.18.66-0-virt
+candidate=${candidate_version%-r0}-0-virt
 # Emit only the phase and failing line. The host prints these two safe fields.
 requested_phase=$1
 trap 'printf "E04_GUEST_FAILURE phase=%s line=%s\n" "$requested_phase" "$LINENO" >&2' ERR
@@ -149,7 +151,7 @@ case "$1" in
         [[ $(cat /proc/sys/kernel/random/boot_id) == "$(cat "$root/baseline-boot")" ]] ;;
     prepare-activation|subsequent-prepare-activation)
         phase prepare
-        installed_kernel 6.18.66-r0; [[ $(uname -r) == "$original" ]]
+        installed_kernel "$candidate_version"; [[ $(uname -r) == "$original" ]]
         cmp -s "$root/original-kernel" "$kernel" && exit 1
         touch "$root/reboot-request";sync; phase reboot ;;
     activated|subsequent-activated)
@@ -169,7 +171,7 @@ case "$1" in
         [[ $(uname -r) == "$original" && $(cat /proc/cmdline) == "$(cat "$root/baseline-cmdline")" ]]
         [[ $(cat /proc/sys/kernel/random/boot_id) != "$(cat "$root/candidate-boot")" ]]
         host_ready; phase rollback; host_ready;cmp "$root/original-kernel" "$kernel";cmp "$root/original-initrd" "$initrd"
-        installed_kernel 6.18.66-r0
+        installed_kernel "$candidate_version"
         ;;
     qualification-summary)
         [[ $(uname -r) == "$candidate" ]]
