@@ -4,10 +4,13 @@ package provisioning
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -238,6 +241,36 @@ func nativePackageMaintenanceEnrollment(t *testing.T) {
 			release()
 		}
 		t.Log("native independent root acquisition", acquisitionErr)
+		if receipt, receiptErr := readAgentMaintenanceReceipt(); receiptErr == nil && receipt != nil && receipt.Kind == "packages" {
+			var plan agentPackagePlan
+			if json.Unmarshal(receipt.Plan, &plan) == nil {
+				names := []string{}
+				for name, version := range plan.Expected {
+					if plan.Before[name] != version {
+						names = append(names, name)
+					}
+				}
+				sort.Strings(names)
+				for _, name := range names {
+					leaf, err := agentPackageCacheArchive(plan.CacheFiles, name, plan.Expected[name])
+					t.Log("native original archive binding", name, plan.Expected[name], leaf, err)
+					if err != nil {
+						continue
+					}
+					file, err := os.Open(filepath.Join("/var/lib/incudal-agent", plan.CacheID, leaf))
+					if err != nil {
+						t.Log("native original archive unreadable", name)
+						continue
+					}
+					manifest, formatErr := agentPackageManifest(context.Background(), file, name, plan.Expected[name], map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH])
+					file.Close()
+					t.Log("native original archive format", name, len(manifest), formatErr)
+					if formatErr == nil {
+						t.Log("native original archive file readback", name, verifyAgentPackageManifest(context.Background(), manifest))
+					}
+				}
+			}
+		}
 		for _, path := range []string{"/var", "/var/lib", "/var/lib/incudal-agent", maintenanceRoot} {
 			info, err := os.Lstat(path)
 			if err == nil {

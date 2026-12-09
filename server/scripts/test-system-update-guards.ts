@@ -80,6 +80,10 @@ assert.ok(read('deploy/incudal-online-task.sh.example').includes('LC_ALL=C sort 
   read('deploy/incudal-online-task.sh.example').includes('LC_ALL=C sort -- "$link_manifest"'), 'complete sealed records must verify across inherited locale order without skipping content')
 assert.ok(ownerCandidate.includes("process.once('beforeExit'")&&candidatePostflight.includes('verifyPanelDigest(version,arch')&&candidatePostflight.includes("task.status,'success'")&&candidatePostflight.includes("incudal-online-task',['seal']")&&candidatePostflight.includes('hashlib.sha256(old).digest()==hashlib.sha256(current).digest()'),'candidate owner launcher must perform the original postflight only after exact signed content and a successful real task')
 const legacyTransport=read('scripts/smoke-legacy-online-upgrade.mjs')
+assert.ok(legacyTransport.includes("await import(archive + '/server/dist/lib/system-update-runtime.js')") &&
+  legacyTransport.includes('await runBundledSystemUpdateMigrations(archive, { env: { ...process.env, ...env }') &&
+  !legacyTransport.includes("[cli, 'migrate', 'deploy']"),
+  'migrated and rollback drills must execute the signed candidate migration path with retained root identity, without restoring application DDL authority')
 assert.ok(legacyUpgrade.includes('owner-candidate-tools')&&legacyUpgrade.includes('install -o root -g root -m600'),'CI candidate tools must be staged root-owned instead of weakening root trust for checkout files')
 assert.ok(legacyTransport.includes('verifyPanelDigest(candidateVersion')&&legacyTransport.includes('candidateVersion : \'v\' + applicationVersion')&&legacyTransport.includes("version, state.candidateVersion")&&legacyTransport.includes('version.version, state.applicationVersion'),'semver preview must exercise its actual signed target while recording application and component versions separately')
 assert.ok(releaseWorkflow.includes('needs: [build, preview-agent]')&&legacyUpgrade.includes('INCUDAL_AGENT_RELEASE_DIR=/opt/incudal/agent-release'),'old-worker preview must use the same signed Agent artifacts verified by the candidate backend')

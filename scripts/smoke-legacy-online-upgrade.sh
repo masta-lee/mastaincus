@@ -298,12 +298,16 @@ fi
 # Do not bypass the old worker's migration, production DB or health checks.
 (
   cd /opt/incudal
+  stage=old-worker-lock
   exec 9>/var/lib/incudal-platform-operation.lock
   flock -n 9
   # Refresh deliberately changed only the disposable test origin configuration.
   # Keep the same hardened filesystem and sealed source checks as real OTA.
+  stage=old-worker-seal
   /usr/local/libexec/incudal/incudal-online-task seal
+  stage=old-worker-observation
   start_startup_observer startup-legacy-upgrade-observation.jsonl --observe-installed
+  stage=old-worker-execution
   if NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/incudal-upgrade.crt \
     node "$repo/scripts/smoke-legacy-online-upgrade.mjs" worker "$candidate" > "$work/worker.log" 2>&1; then
     stop_startup_observer

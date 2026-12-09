@@ -190,11 +190,12 @@ if (mode === 'root-rollback-prepare') {
   execFileSync('/usr/bin/systemctl',['is-active','--quiet','incudal-backend'])
   console.log(mode==='root-rollback-wait'?'PASS actual root rollback, internal backend restart and immediate migrated-helper gate without another restart':'PASS next actual root update unit reached the original duplicate-worker guard without another restart')
 } else if (mode === 'migrate') {
-  const candidateRequire = createRequire(archive + '/server/package.json')
-  const cliMetadata = candidateRequire.resolve('prisma/package.json')
-  const metadata = JSON.parse(await readFile(cliMetadata))
-  const cli = resolve(cliMetadata, '..', typeof metadata.bin === 'string' ? metadata.bin : metadata.bin.prisma)
-  await exec(process.execPath, [cli, 'migrate', 'deploy'], { cwd: archive + '/server', env: { ...process.env, ...env }, timeout: 300000 })
+  // Use the candidate's real root migration path. Newer original installers
+  // have already revoked DDL from the application identity; its environment
+  // and every retained credential remain unchanged on disk.
+  const { runBundledSystemUpdateMigrations } = await import(archive + '/server/dist/lib/system-update-runtime.js')
+  await runBundledSystemUpdateMigrations(archive, { env: { ...process.env, ...env },
+    stdout: data => process.stdout.write(data), stderr: data => process.stderr.write(data) })
   console.log('PASS rollback-state setup: actual candidate Prisma migrations applied while old runtime stays installed')
 } else if (mode === 'before') {
   assert.equal(JSON.parse(await readFile(app + '/version.json')).version, baseline)
