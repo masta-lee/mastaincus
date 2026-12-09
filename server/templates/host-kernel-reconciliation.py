@@ -89,7 +89,7 @@ def agent_owner_allowed(kernel, value):
                         type(version) is not str or not VALUE.fullmatch(version) for name, version in plan[key].items()) for key in ['before', 'expected']) or \
                     type(plan['constraints']) is not list or len(plan['constraints']) != 3 or type(plan['cacheId']) is not str or not re.fullmatch(r'\.security-packages-[0-9]+', plan['cacheId']) or \
                     type(plan['cacheFiles']) is not dict or not 2 <= len(plan['cacheFiles']) <= 256 or 'repositories' not in plan['cacheFiles'] or \
-                    any(type(name) is not str or not re.fullmatch(r'(?:repositories|APKINDEX\.[a-f0-9]+\.tar\.gz|[a-zA-Z0-9+_.-]+-[0-9][a-zA-Z0-9+_.~-]*\.apk)', name) or \
+                    any(type(name) is not str or not re.fullmatch(r'(?:repositories|installed|APKINDEX\.[a-f0-9]+\.tar\.gz|[a-zA-Z0-9+_.-]+-[0-9][a-zA-Z0-9+_.~-]*\.apk)', name) or \
                         type(digest) is not str or not HASH.fullmatch(digest) for name, digest in plan['cacheFiles'].items()) or \
                     type(plan['targets']) is not list or not 1 <= len(plan['targets']) <= 128 or any(type(name) is not str or not PACKAGE.fullmatch(name) for name in plan['targets']) or len(set(plan['targets'])) != len(plan['targets']):
                 fail('HARDENING_MAINTENANCE_OWNER_CONFLICT')

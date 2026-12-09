@@ -69,6 +69,37 @@ class ReconciliationTests(unittest.TestCase):
             with self.subTest(current=changed), self.assertRaisesRegex(ValueError, 'INVENTORY_CHANGED'):
                 module.changes(before, changed)
 
+    def package_owner(self, files, phase='finished'):
+        plan = {'before': {'libseccomp': '2.6.1-r0'}, 'expected': {'libseccomp': '2.6.2-r0'},
+            'constraints': [{'path': path, 'hash': HASH, 'mode': 0o600} for path in
+                ['/etc/alpine-release', '/etc/apk/repositories', '/etc/apk/world']],
+            'cacheId': '.security-packages-123', 'cacheFiles': {'repositories': HASH,
+                'APKINDEX.0abc12ef.tar.gz': HASH, 'libseccomp-2.6.2-r0.0abc12ef.apk': HASH, **files},
+            'targets': ['libseccomp']}
+        owner = {'version': 2, 'kind': 'packages', 'requestId': UUID, 'identityHash': HASH, 'bootId': UUID,
+            'nodeId': UUID, 'architecture': 'amd64', 'prepareHash': '', 'phase': phase, 'plan': plan}
+        owner['prepareHash'] = hashlib.sha256(module.encoded({**owner, 'phase': '', 'prepareHash': ''})).hexdigest()
+        body = json.dumps(owner)
+        kernel = {'ROOT': Path('/var/lib/incudal-hardening'), 'journal_present': lambda _: True,
+            'strict_json': json.loads, 'read': lambda *_args, **_kwargs: body}
+        return kernel, {'nodeId': UUID, 'architecture': 'x86_64'}, owner, body
+
+    def test_completed_agent_package_owner_accepts_fixed_installed_index_and_preserves_busy_fence(self):
+        kernel, request, owner, body = self.package_owner({'installed': HASH})
+        module.agent_owner_allowed(kernel, request)
+        self.assertEqual(json.dumps(owner), body)
+        for phase in ['preparing', 'applying', 'verifying', 'unknown', 'blocked']:
+            kernel, request, _, _ = self.package_owner({'installed': HASH}, phase)
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, 'HARDENING_BUSY'):
+                module.agent_owner_allowed(kernel, request)
+
+    def test_agent_package_owner_refuses_similar_index_names_and_bad_hashes_even_when_finished(self):
+        for files in [{name: HASH} for name in ['installed.new', '../installed', '/installed', 'installed/entry',
+                'APKINDEX.unknown.tar.gz', 'future-helper.py']] + [{'installed': 'a' * 63}, {'installed': []}]:
+            kernel, request, _, _ = self.package_owner(files)
+            with self.subTest(files=list(files)), self.assertRaisesRegex(ValueError, 'OWNER_CONFLICT'):
+                module.agent_owner_allowed(kernel, request)
+
     def kernel(self, directory):
         root = Path(directory)
         original = {'identity': {'nodeId': UUID, 'requestId': UUID, 'identityHash': HASH, 'bootId': UUID, 'recipe': 'alpine-kernel-patch-v1', 'architecture': 'x86_64', 'expectedPlanHash': HASH},

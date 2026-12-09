@@ -318,7 +318,9 @@ fi
   cd /opt/incudal
   stage=old-worker-lock
   exec 9>/var/lib/incudal-platform-operation.lock
-  flock -n 9
+  # A normal automatic maintenance can still be finishing after warmup. Wait
+  # on this same lock briefly; never stop it or bypass the original worker.
+  flock -w 30 9
   # Refresh deliberately changed only the disposable test origin configuration.
   # Keep the same hardened filesystem and sealed source checks as real OTA.
   stage=old-worker-seal

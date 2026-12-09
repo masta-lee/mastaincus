@@ -731,9 +731,6 @@ def module_manifest(path, require_modules=True, flavor=None, verified=None):
         fail('HARDENING_KERNEL_MODULES_UNKNOWN')
     return result
 
-# Staging proof.
-stage_manifest = module_manifest
-
 def manifest_size(manifest):
     return sum(row.get('size', 0) for row in manifest.values())
 
@@ -2033,12 +2030,10 @@ def stage_boot(state, value):
     check_original_cache(state, value)
     if installed_packages(value) != transaction['expectedInstalled']:
         fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
-    verified = {}
     for path, proof in transaction['payload'].items():
         stamp = module_alias_identity(Path(path).lstat())
         if installed_payload_proof(path, proof, state['plan']['flavor'], state['plan']['candidateRelease']) != proof or module_alias_identity(Path(path).lstat()) != stamp:
             fail('HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE')
-        verified[str(Path(path))] = (dict(proof), stamp)
     check_partial_boot(state)
     check_package_metadata_partial(state)
     verify_package_metadata(transaction)
@@ -2099,7 +2094,7 @@ def stage_boot(state, value):
         if proof['mode'] != baseline['artifacts'][path]['mode'] or proof['gid'] != baseline['artifacts'][path]['gid']:
             fail('HARDENING_KERNEL_BOOT_FILES_CHANGED')
     transaction['candidateArtifacts'] = candidates
-    transaction['candidateModules'] = stage_manifest(Path('/lib/modules') / release, flavor=state['plan']['flavor'], verified=verified)
+    transaction['candidateModules'] = module_manifest(Path('/lib/modules') / release, flavor=state['plan']['flavor'])
     signed_output_metadata(transaction)
     current_request(value)
     state['phase'] = 'boot-staged'

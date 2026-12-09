@@ -6396,18 +6396,34 @@ class KernelFdManifestFallbackTests(unittest.TestCase):
             isinstance(target.slice, ast.Constant) and target.slice.value == 'candidateModules' for target in node.targets)]
         self.assertEqual(len(calls), 1)
         call = calls[0]; self.assertIsInstance(call.func, ast.Name)
+        self.assertEqual(call.func.id, 'module_manifest')
         namespace = dict(module.__dict__)
         exec("def module_manifest(path,require_modules=True,flavor=None,verified=None):\n return (path,require_modules,flavor,verified)\n", namespace)
-        if call.func.id != 'module_manifest':
-            self.assertIs(getattr(module, call.func.id), module.module_manifest)
-            namespace[call.func.id] = namespace['module_manifest']
         namespace['sys'] = types.SimpleNamespace(platform='win32')
         namespace.update(release='6.18.67-0-virt', state={'plan': {'flavor': 'linux-virt'}}, verified={'same-call': True})
         apparmor_module.kernel_manifest_bind(namespace)
         result = eval(compile(ast.fix_missing_locations(ast.Expression(body=call)), 'actual-staging-call', 'eval'), namespace)
         self.assertEqual(result[1:3], (True, 'linux-virt'))
-        self.assertIs(result[3], namespace['verified'])
+        self.assertIsNone(result[3])
         self.assertEqual(namespace['module_manifest']('original', False, 'linux-lts'), ('original', False, 'linux-lts', None))
+
+    def test_actual_staging_dispatches_to_complete_fd_manifest_after_linux_binding(self):
+        program = ast.parse(Path(module.__file__).read_text(encoding='utf8'))
+        stage = next(node for node in program.body if isinstance(node, ast.FunctionDef) and node.name == 'stage_boot')
+        call = next(node.value for node in ast.walk(stage) if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and target.value.id == 'transaction' and
+            isinstance(target.slice, ast.Constant) and target.slice.value == 'candidateModules' for target in node.targets))
+        namespace = dict(module.__dict__)
+        exec("def module_manifest(path,require_modules=True,flavor=None):\n raise AssertionError('staging bypassed complete FD manifest')\n", namespace)
+        namespace['sys'] = types.SimpleNamespace(platform='linux')
+        namespace.update(release='6.18.67-0-virt', state={'plan': {'flavor': 'linux-virt'}}, verified={'stale-proof': True})
+        fake = types.SimpleNamespace(RLIMIT_NOFILE=7, getrlimit=lambda _: (1024, 1024))
+        marker = object()
+        with patch.dict(sys.modules, {'resource': fake}), patch.object(apparmor_module, 'kernel_fd_manifest', return_value=marker) as scan:
+            apparmor_module.kernel_manifest_bind(namespace)
+            result = eval(compile(ast.fix_missing_locations(ast.Expression(body=call)), 'actual-linux-staging-call', 'eval'), namespace)
+        self.assertIs(result, marker)
+        scan.assert_called_once_with(namespace, Path('/lib/modules') / '6.18.67-0-virt', True, 'linux-virt')
 
 
 @unittest.skipUnless(sys.platform=='linux' and getattr(os,'geteuid',lambda:1)()==0,'requires actual Linux root directory FDs')

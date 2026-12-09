@@ -430,7 +430,7 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
     permissions:
@@ -469,7 +469,7 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             baseline_version: v1.8.14
             scenario: clean
           - arch: arm64
@@ -477,7 +477,7 @@ jobs:
             baseline_version: v1.8.14
             scenario: clean
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             baseline_version: v1.8.14
             scenario: migrated-atomic
           - arch: arm64
@@ -485,7 +485,7 @@ jobs:
             baseline_version: v1.8.14
             scenario: migrated-atomic
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             baseline_version: v1.8.14
             scenario: rollback
           - arch: arm64
@@ -493,7 +493,7 @@ jobs:
             baseline_version: v1.8.14
             scenario: rollback
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             baseline_version: v1.8.14
             scenario: clean
             installer_source: current
@@ -503,7 +503,7 @@ jobs:
             scenario: clean
             installer_source: current
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             baseline_version: v1.8.14
             scenario: rollback
             installer_source: current
@@ -513,7 +513,7 @@ jobs:
             scenario: rollback
             installer_source: current
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             baseline_version: v1.8.15
             scenario: clean
           - arch: arm64
@@ -521,7 +521,7 @@ jobs:
             baseline_version: v1.8.15
             scenario: clean
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             baseline_version: v1.8.15
             scenario: migrated-atomic
           - arch: arm64
@@ -529,7 +529,7 @@ jobs:
             baseline_version: v1.8.15
             scenario: migrated-atomic
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             baseline_version: v1.8.15
             scenario: rollback
           - arch: arm64
@@ -537,7 +537,7 @@ jobs:
             baseline_version: v1.8.15
             scenario: rollback
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             baseline_version: v1.8.16
             scenario: clean
           - arch: arm64
@@ -545,7 +545,7 @@ jobs:
             baseline_version: v1.8.16
             scenario: clean
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             baseline_version: v1.8.16
             scenario: migrated-atomic
           - arch: arm64
@@ -553,7 +553,7 @@ jobs:
             baseline_version: v1.8.16
             scenario: migrated-atomic
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             baseline_version: v1.8.16
             scenario: rollback
           - arch: arm64
