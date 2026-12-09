@@ -106,7 +106,7 @@ if env.exists():
                 if password:secrets.append(password)
             except ValueError:pass
 work=pathlib.Path(os.environ['UPGRADE_DRILL_WORK'])
-paths=[work/'old-install.log',work/'prior-migration.log',work/'worker.log',work/'retry-worker.log',work/'backend.log',*pathlib.Path('/opt/incudal/update-logs').glob('system-update-*.log')]
+paths=[work/'old-install.log',work/'legacy-apt.log',work/'prior-migration.log',work/'worker.log',work/'retry-worker.log',work/'backend.log',*pathlib.Path('/opt/incudal/update-logs').glob('system-update-*.log')]
 for p in paths:
     if not p.exists():continue
     text=p.read_text(errors='replace')
@@ -114,8 +114,9 @@ for p in paths:
     for line in text.splitlines()[-60:]:
         if re.search(r'password|passwd|secret|token|cookie|authorization|密码|密钥|令牌',line,re.I):
             continue
-        if p.name == 'old-install.log' or re.search(r'ERROR|FATAL|Error|error|错误|失败|无效|未完成|拒绝|PROVISIONING_REJECTED|DATABASE_|AUTHENTICATION_|FINANCIAL_|INCUDAL_RETIRED_HELPER|INCUDAL_REPOSITORY_STARTUP|Database security|Auto rollback|System update completed|Production readiness verification passed|Backend health is ready',line):
+        if p.name in ('old-install.log','legacy-apt.log') or re.search(r'ERROR|FATAL|Error|error|错误|失败|无效|未完成|拒绝|PROVISIONING_REJECTED|DATABASE_|AUTHENTICATION_|FINANCIAL_|INCUDAL_RETIRED_HELPER|INCUDAL_REPOSITORY_STARTUP|Database security|Auto rollback|System update completed|Production readiness verification passed|Backend health is ready',line):
             line=re.sub(r'(https?://[^?\s]+)\?[^\s]*',r'\1?[redacted]',line)
+            line=re.sub(r'(https?://)[^/\s@]+@',r'\1[redacted]@',line)
             print(p.name+': '+line[:500])
 PY
 }
@@ -167,8 +168,22 @@ else
 fi
 # Use the normal supported defer option, not the old nginx-menu answer, for
 # the v1.8.15 image-download choice. Older installers safely ignore this input.
+# Retain stderr suppressed by the unchanged old installer. This disposable
+# shell function executes the real apt binary with its original flags/status.
+apt-get() {
+  local legacy_apt_status
+  if /usr/bin/apt-get "$@" > "$UPGRADE_DRILL_WORK/legacy-apt.log" 2>&1; then
+    legacy_apt_status=0
+  else
+    legacy_apt_status=$?
+  fi
+  cat "$UPGRADE_DRILL_WORK/legacy-apt.log"
+  return "$legacy_apt_status"
+}
+export -f apt-get
 printf 'installer@example.invalid\n3\n' | ONBOARDING_PUBLIC_HOST=gateway.example.com INCUDAL_DOWNLOAD_SYSTEM_IMAGES=later \
   bash "$work/old-install.sh" > "$work/old-install.log" 2>&1
+unset -f apt-get
 stage=original-installed-backend
 systemctl show incudal-backend --property=ActiveState,SubState,Result,MainPID,ExecMainStatus
 systemctl is-active --quiet incudal-backend

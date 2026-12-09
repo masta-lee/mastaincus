@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Fixed empty-host kernel transaction, authenticated gateway only.
-No caller paths/commands; shared root lock, separate immutable journal.
-Native boot acceptance remains a controller gate.
-"""
+"""Fixed empty-host kernel transaction; authenticated gateway, immutable journal, native boot gate."""
 import fcntl
 import base64
 import gzip
@@ -698,7 +695,7 @@ def copy_module_alias(source, destination, wanted, flavor):
         fail('HARDENING_KERNEL_COPY_CHANGED')
 
 
-def module_manifest(path, require_modules=True, flavor=None):
+def module_manifest(path, require_modules=True, flavor=None, verified=None):
     path = Path(path)
     protected(path, directory=True)
     result, total = {}, 0
@@ -724,7 +721,8 @@ def module_manifest(path, require_modules=True, flavor=None):
                     fail('HARDENING_KERNEL_UNTRUSTED_PATH')
                 proof = module_alias_proof(child, flavor)
             else:
-                proof = file_proof(child, limit=64 * 1024 * 1024)
+                memo = (None, None) if verified is None else verified.get(str(child), (None, None))
+                proof = memo[0] if memo[0] and module_alias_identity(protected(child, limit=64 * 1024 * 1024)) == memo[1] else file_proof(child, limit=64 * 1024 * 1024)
             result[name] = proof
             total += proof['size']
             if total > MAX_TREE_BYTES or len(result) > MAX_TREE_FILES:
@@ -1882,8 +1880,6 @@ def check_original_cache(state, value):
 
 
 def before_path(state, original):
-    # Every boot path is validated against the flavor/config allowlist before
-    # being mapped into this private backup directory.
     return run_directory(state) / 'before' / Path(original).name
 
 
@@ -2035,9 +2031,12 @@ def stage_boot(state, value):
     check_original_cache(state, value)
     if installed_packages(value) != transaction['expectedInstalled']:
         fail('HARDENING_KERNEL_PACKAGE_PLAN_CHANGED')
+    verified = {}
     for path, proof in transaction['payload'].items():
-        if installed_payload_proof(path, proof, state['plan']['flavor'], state['plan']['candidateRelease']) != proof:
+        stamp = module_alias_identity(Path(path).lstat())
+        if installed_payload_proof(path, proof, state['plan']['flavor'], state['plan']['candidateRelease']) != proof or module_alias_identity(Path(path).lstat()) != stamp:
             fail('HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE')
+        verified[str(Path(path))] = (dict(proof), stamp)
     check_partial_boot(state)
     check_package_metadata_partial(state)
     verify_package_metadata(transaction)
@@ -2071,7 +2070,6 @@ def stage_boot(state, value):
             fail('HARDENING_KERNEL_BOOT_ARGUMENTS_CHANGED')
         command([baseline['tools']['grub-script-check']['path'], str(output)], timeout=8, value=value)
     else:
-        # Require private --conf; never rewrite live config.
         help_text = command([baseline['tools']['update-extlinux']['path'], '--help'], value=value).decode()
         if '--conf' not in help_text:
             fail('HARDENING_KERNEL_BOOT_GENERATOR_UNSUPPORTED')
@@ -2099,12 +2097,9 @@ def stage_boot(state, value):
         if proof['mode'] != baseline['artifacts'][path]['mode'] or proof['gid'] != baseline['artifacts'][path]['gid']:
             fail('HARDENING_KERNEL_BOOT_FILES_CHANGED')
     transaction['candidateArtifacts'] = candidates
-    transaction['candidateModules'] = module_manifest(Path('/lib/modules') / release, flavor=state['plan']['flavor'])
+    transaction['candidateModules'] = module_manifest(Path('/lib/modules') / release, flavor=state['plan']['flavor'], verified=verified)
     signed_output_metadata(transaction)
     current_request(value)
-    check_fixed_baseline(transaction)
-    empty_remote(value)
-    verify_dtb_tree(transaction)
     state['phase'] = 'boot-staged'
     save_journal(state, value)
 
@@ -2134,7 +2129,6 @@ def commit_boot(state, value):
     for path, proof in transaction['candidateArtifacts'].items():
         current_request(value)
         identity(value)
-        # The latest compare is immediately before each conditional replace.
         check_partial_boot(state)
         if file_proof(Path(path)) != proof:
             copy_checked(candidate_path(state, path), Path(path), proof)

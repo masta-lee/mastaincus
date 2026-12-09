@@ -504,7 +504,7 @@ func verifySecurityRuntimeCache(ctx context.Context, receipt *securityRuntimeRec
 	return path, nil
 }
 
-func cacheSecurityRuntimePlan(ctx context.Context, base []string, before, expected map[string]string) error {
+func cacheSecurityRuntimePlan(ctx context.Context, base []string, cache string, before, expected map[string]string) error {
 	dependencies := []string{}
 	for name, version := range expected {
 		if before[name] != version {
@@ -518,8 +518,10 @@ func cacheSecurityRuntimePlan(ctx context.Context, base []string, before, expect
 	// APK downloads and signature-checks its own cache filenames. Keep those
 	// exact indexes/artifacts for an offline original-plan replay after a power
 	// loss or interrupted installation, even if the upstream revision vanishes.
-	_, err := runSecurityPackageCommand(ctx, "original-cache-fetch", append(append(append([]string(nil), base...), "cache", "download", "--upgrade"), dependencies...)...)
-	return err
+	if _, err := runSecurityPackageCommand(ctx, "original-cache-fetch", append(append(append([]string(nil), base...), "cache", "download", "--upgrade"), dependencies...)...); err != nil {
+		return err
+	}
+	return fetchAgentMetadataPackageProofs(ctx, base, cache, before, expected)
 }
 
 func hashSecurityMuslLoader(ctx context.Context) (string, error) {

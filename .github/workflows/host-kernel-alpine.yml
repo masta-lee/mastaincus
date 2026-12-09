@@ -46,6 +46,8 @@ jobs:
             [[ "$TEST_ARCH" == aarch64 && "$(uname -m)" == aarch64 ]]
             echo 'No nested KVM on ARM64 runner; testing a full ARM64 TCG guest.'
           fi
+      - name: Verify actual inode proof reuse and staged commit barriers
+        run: sudo python3 -I -B scripts/test-host-kernel-maintenance.py KernelModuleProofReuseTests KernelFilesystemTests.test_private_staging_checkpoint_never_skips_current_commit_baseline_or_occupancy
       - name: Run original and candidate boots, both rollbacks and subsequent patch
         env:
           TEST_ARCH: ${{ matrix.arch }}

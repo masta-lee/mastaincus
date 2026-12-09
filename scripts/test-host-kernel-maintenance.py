@@ -3910,6 +3910,34 @@ class KernelFilesystemTests(unittest.TestCase):
         self.assertEqual(module.execute(request)['phase'], 'prepared-artifacts')
         return request, module.strict_json((root / 'kernel-maintenance.json').read_bytes())
 
+    def test_private_staging_checkpoint_never_skips_current_commit_baseline_or_occupancy(self):
+        for changed in ('controls', 'occupancy'):
+            with self.subTest(changed=changed):
+                stack, root, fs, value, _, _, _, _, put = self.fixture()
+                with stack:
+                    request, _ = self.metadata_artifacts(value, root)
+                    self.assertEqual(module.execute(request)['phase'], 'packages-installed')
+                    paths = ['boot/vmlinuz-virt', 'boot/initramfs-virt', 'boot/grub/grub.cfg']
+                    original = {path: (fs / path).read_bytes() for path in paths}
+                    command, appeared = module.command, [False]
+                    def generating(args, **options):
+                        result = command(args, **options)
+                        if Path(args[0]).name == 'mkinitfs':
+                            appeared[0] = True
+                            if changed == 'controls': put('/etc/default/grub', b'changed-control\n')
+                        return result
+                    def idle(*_):
+                        if changed == 'occupancy' and appeared[0]: module.fail('HARDENING_KERNEL_HOST_OCCUPIED')
+                    with patch.object(module, 'command', side_effect=generating), patch.object(module, 'empty_remote', side_effect=idle):
+                        staged = module.execute(request)
+                        self.assertEqual(staged['phase'], 'boot-staged'); self.assertEqual(staged['prepareHash'], module.ZERO)
+                        self.assertEqual({path: (fs / path).read_bytes() for path in paths}, original)
+                        reason = 'HARDENING_KERNEL_CONFIGURATION_CHANGED' if changed == 'controls' else 'HARDENING_KERNEL_HOST_OCCUPIED'
+                        with self.assertRaisesRegex(ValueError, '^' + reason + '$'): module.execute(request)
+                        self.assertEqual({path: (fs / path).read_bytes() for path in paths}, original)
+                        saved = module.strict_json((root / 'kernel-maintenance.json').read_bytes())
+                        self.assertEqual(saved['phase'], 'boot-staged'); self.assertEqual(saved['prepareHash'], module.ZERO)
+
     def test_metadata_is_backed_up_before_apk_and_rollback_keeps_registered_new_release(self):
         stack, root, fs, value, _, _, inventory, commands, _ = self.fixture(include_alias=True, include_metadata=True)
         with stack:
@@ -6396,6 +6424,66 @@ class KernelFdManifestTests(unittest.TestCase):
                 self.assertEqual(module.module_manifest(tree,flavor='linux-virt'),expected)
             self.assertEqual(len(os.listdir('/proc/self/fd')),descriptors)
 
+
+@unittest.skipUnless(os.name == 'posix' and hasattr(os, 'getuid') and os.getuid() == 0,
+                     'requires isolated Linux root inode/content fixtures')
+class KernelModuleProofReuseTests(unittest.TestCase):
+    def fixture(self):
+        directory = tempfile.TemporaryDirectory(prefix='incudal-module-reuse-', dir='/root')
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name); root.chmod(0o700)
+        path = root / 'module.ko'; path.write_bytes(b'original-module'); path.chmod(0o600)
+        proof = module.file_proof(path)
+        return root, path, proof, {str(path): (dict(proof), module.module_alias_identity(path.lstat()))}
+
+    def test_same_inode_facts_reuse_only_the_already_verified_current_content(self):
+        root, path, proof, verified = self.fixture()
+        with patch.object(module, 'file_proof', wraps=module.file_proof) as reading:
+            self.assertEqual(module.module_manifest(root, verified=verified)['module.ko'], proof)
+            self.assertEqual(reading.call_count, 0)
+        with patch.object(module, 'file_proof', wraps=module.file_proof) as reading:
+            self.assertEqual(module.module_manifest(root)['module.ko'], proof)
+            self.assertEqual(reading.call_count, 1)
+
+    def test_changed_bytes_even_with_restored_mtime_are_read_again_and_rejected_by_signed_gate(self):
+        root, path, proof, verified = self.fixture(); before = path.stat()
+        path.write_bytes(b'modified-module'); os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        with patch.object(module, 'file_proof', wraps=module.file_proof) as reading:
+            current = module.module_manifest(root, verified=verified)
+            self.assertEqual(reading.call_count, 1); self.assertNotEqual(current['module.ko']['sha256'], proof['sha256'])
+        config = '/boot/grub/grub.cfg'; release = '6.18.67-0-virt'
+        transaction = {'candidateArtifacts': {config: dict(proof)}, 'candidateModules': current,
+                       'baseline': {'config': config, 'artifacts': {config: dict(proof)}},
+                       'plan': {'candidateRelease': release, 'flavor': 'linux-virt'},
+                       'payload': {'/lib/modules/' + release + '/module.ko': dict(proof)}}
+        with patch.object(module, 'expected_dtb_tree', return_value=None), \
+                self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE$'):
+            module.signed_output_metadata(transaction)
+
+    def test_mode_or_inode_changes_require_new_content_proof(self):
+        for kind in ('mode', 'replacement'):
+            with self.subTest(kind=kind):
+                root, path, proof, verified = self.fixture()
+                if kind == 'mode': path.chmod(0o640)
+                else:
+                    replacement = root / 'replacement'; replacement.write_bytes(path.read_bytes()); replacement.chmod(0o600)
+                    os.replace(replacement, path)
+                with patch.object(module, 'file_proof', wraps=module.file_proof) as reading:
+                    current = module.module_manifest(root, verified=verified)
+                    self.assertEqual(reading.call_count, 1)
+                    if kind == 'mode': self.assertNotEqual(current['module.ko'], proof)
+                    else: self.assertEqual(current['module.ko'], proof)
+
+    def test_cached_content_cannot_bypass_link_owner_or_parent_protection(self):
+        for kind in ('symlink', 'hardlink', 'owner', 'parent'):
+            with self.subTest(kind=kind):
+                root, path, proof, verified = self.fixture()
+                if kind == 'symlink': path.unlink(); path.symlink_to('/etc/hostname')
+                elif kind == 'hardlink': os.link(path, root / 'another.ko')
+                elif kind == 'owner': os.chown(path, 65534, 0)
+                else: root.chmod(0o777)
+                with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_UNTRUSTED_PATH$'):
+                    module.module_manifest(root, verified=verified)
 
 if __name__ == '__main__':
     unittest.main()

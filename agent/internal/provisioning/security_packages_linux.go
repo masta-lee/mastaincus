@@ -495,7 +495,7 @@ func repairSecurityPackageTransactionWithInstaller(ctx context.Context, targets 
 		return nil
 	}
 	if !resuming {
-		if err := cacheSecurityRuntimePlan(ctx, base, before, expected); err != nil {
+		if err := cacheSecurityRuntimePlan(ctx, base, cache, before, expected); err != nil {
 			return err
 		}
 		base = append(base, "--no-network")

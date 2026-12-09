@@ -97,7 +97,7 @@ jobs:
           sudo mkdir -p "$root/var/lib/incudal-agent" "$root/dev" "$root/proc"
           sudo chmod 700 "$root/var/lib/incudal-agent"
           sudo mknod -m666 "$root/dev/null" c 1 3
-          sudo unshare --pid --fork --mount --mount-proc="$root/proc" env INCUDAL_SECURITY_OLD_PYTHON_TEST=disposable chroot "$root" /security-test -test.run 'TestNativeSecurityOldPythonSplit|TestSecurityPythonOldGroupRequiresCompleteAlignedPlan' -test.v
+          sudo unshare --pid --fork --mount --mount-proc="$root/proc" env INCUDAL_SECURITY_OLD_PYTHON_TEST=disposable chroot "$root" /security-test -test.run 'TestNativeSecurityOldPythonSplit|TestSecurityPythonOldGroupRequiresCompleteAlignedPlan|TestAgentMetadataProofRejectsUnreviewedIdentityOrStorageBeforeRead|TestNativeMetadataPackageProofCannotAcceptForgedSignature' -test.v
   incus-compat:
     uses: ./.github/workflows/incus-sysinfo-compat.yml
   version:
