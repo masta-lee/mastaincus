@@ -321,22 +321,32 @@ func readAgentMaintenanceSafety(ctx context.Context) error {
 func toolPackageCacheEvidence(ctx context.Context, directory string) (string, error) {
 	info, err := os.Lstat(directory)
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 || info.Sys().(*syscall.Stat_t).Uid != 0 {
-		return "", errMaintenanceUnknown
+		return "", fmt.Errorf("maintenance tools cache directory metadata: %w", errMaintenanceUnknown)
 	}
 	entries, err := os.ReadDir(directory)
 	if err != nil || len(entries) > 256 {
-		return "", errMaintenanceUnknown
+		return "", fmt.Errorf("maintenance tools cache inventory: %w", errMaintenanceUnknown)
 	}
 	files := map[string]string{}
 	var total int64
 	for _, entry := range entries {
 		if !regexpMaintenanceCacheFile.MatchString(entry.Name()) || !entry.Type().IsRegular() {
-			return "", errMaintenanceUnknown
+			kind := "unknown"
+			if entry.Name() == "installed" {
+				kind = "installed-index"
+			} else if strings.HasPrefix(entry.Name(), "APKINDEX.") {
+				kind = "apk-index"
+			} else if strings.HasSuffix(entry.Name(), ".apk") {
+				kind = "apk-archive"
+			} else if entry.Name() == "tmp" {
+				kind = "apk-temporary-directory"
+			}
+			return "", fmt.Errorf("maintenance tools cache %s entry regular=%t: %w", kind, entry.Type().IsRegular(), errMaintenanceUnknown)
 		}
 		hash, size, err := hashSecurityRuntimeCacheFile(ctx, filepath.Join(directory, entry.Name()))
 		total += size
 		if err != nil || total > 256*1024*1024 {
-			return "", errMaintenanceUnknown
+			return "", fmt.Errorf("maintenance tools cache content: %w", errMaintenanceUnknown)
 		}
 		files[entry.Name()] = hash
 	}

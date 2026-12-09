@@ -44,6 +44,8 @@ Agent原v1.0.17六场景保留，新增原v1.0.18双架构正常与坏响应MAC�
 
 第二批源码`e5d00ad3ae6e58a46496f7a96d82fb39e161bee3`已推送。Agent48390119875仍在两架构工具修复及Python split恢复拒绝`HOST_MAINTENANCE_JOURNAL_UNKNOWN`；不是首轮接入夹具修正已证明全部问题解决。本轮增加固定阶段诊断及可独立验证的真实writer构造回归，两架构Linux测试包编译和Windows provisioning测试通过；诊断不接收新路径、放宽权限或授予新维护权，下一同源原生日志仍待。
 
+诊断提交`732657b6c6be3a76ad7eaf2065b8f132d42580ad`的Agent48394676506已终态failure：4成功、4失败、发行预期skip。实际接入UUID/boot UUID、独立writer构造和root目录检查均正确；工具路径已定位到cache evidence，split已经建立持久所有权但后续补验失败。源码发现归档查找只认普通`name-version.apk`，APK实际缓存带8位校验后缀；现仅从原hash绑定清单选唯一普通/明确缓存归档，缺失、重复候选、错版本、非法或未来后缀继续拒绝，原生签名与完整文件核验不取消。真实两架构公开ndbm归档只用于只读格式检查，不把它当原生验签或安装通过；新原生复验待核。
+
 发行预览48390128321的v1.8.15/v1.8.16已迁移/部分回滚场景在prior-migration-setup报`permission denied for table _prisma_migrations`：夹具仍使用应用角色，正式安装已分离root专用迁移身份。另有旧worker阶段失败正在保全和定位，不能按一个迁移错误猜测全部失败。原生48390136890的ARM/TCG在pre-rollback出现原59秒请求过期及grub-mkconfig阶段超时；保留原准备预算和旧E04失败，不延时凑绿。原完整日志保存在`logs/host-maintenance-resume-20261210/`，源码CI及其他仍运行job继续跟进。
 
 ## 方案验收边界

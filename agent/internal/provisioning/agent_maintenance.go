@@ -54,6 +54,38 @@ type agentPackagePlan struct {
 	Targets     []string                 `json:"targets"`
 }
 
+// APK's signed cache uses a checksum suffix, while apk fetch produces the
+// plain filename. Choose exactly one original hash-bound archive; ambiguity
+// is never resolved by accepting the first directory entry.
+func agentPackageCacheArchive(files map[string]string, name, version string) (string, error) {
+	if !regexpMaintenancePackage.MatchString(name) || !regexpMaintenanceVersion.MatchString(version) {
+		return "", errMaintenanceUnknown
+	}
+	plain, cached := name+"-"+version+".apk", name+"-"+version+"."
+	selected := ""
+	for leaf, digest := range files {
+		matches := leaf == plain
+		if !matches && strings.HasPrefix(leaf, cached) && strings.HasSuffix(leaf, ".apk") {
+			suffix := strings.TrimSuffix(strings.TrimPrefix(leaf, cached), ".apk")
+			if len(suffix) != 8 || strings.Trim(suffix, "0123456789abcdef") != "" {
+				return "", errMaintenanceUnknown
+			}
+			matches = true
+		}
+		if !matches {
+			continue
+		}
+		if selected != "" || !maintenanceHash.MatchString(digest) {
+			return "", errMaintenanceUnknown
+		}
+		selected = leaf
+	}
+	if selected == "" {
+		return "", errMaintenanceUnknown
+	}
+	return selected, nil
+}
+
 func agentMaintenanceHash(receipt agentMaintenanceReceipt) string {
 	receipt.Phase, receipt.PrepareHash = "", ""
 	data, _ := json.Marshal(receipt)

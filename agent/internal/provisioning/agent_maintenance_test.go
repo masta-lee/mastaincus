@@ -40,6 +40,25 @@ func TestAgentWriterProductionConstructorForToolsAndPackages(t *testing.T) {
 	}
 }
 
+func TestAgentWriterSelectsOneOriginalSignedCacheArchive(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	plain, cached := "python3-ndbm-3.14.11-r0.apk", "python3-ndbm-3.14.11-r0.0abc12ef.apk"
+	for _, leaf := range []string{plain, cached} {
+		files := map[string]string{leaf: hash, "APKINDEX.0abc12ef.tar.gz": hash, "other-3.14.11-r0.apk": hash}
+		if got, err := agentPackageCacheArchive(files, "python3-ndbm", "3.14.11-r0"); err != nil || got != leaf {
+			t.Fatal("original signed archive unavailable", err)
+		}
+	}
+	for _, files := range []map[string]string{{}, {plain: hash, cached: hash}, {plain: "bad"},
+		{"python3-ndbm-3.14.11-r0.0abc12ef123.apk": hash}, {"python3-ndbm-3.14.11-r0.0ABC12EF.apk": hash},
+		{"../" + plain: hash}, {"python3-ndbm-3.14.12-r0.apk": hash}, {"python3-ndbm-3.14.11-r0.0abc12eg.apk": hash},
+		{plain: hash, "python3-ndbm-3.14.11-r0.0abc12ef123.apk": hash}} {
+		if _, err := agentPackageCacheArchive(files, "python3-ndbm", "3.14.11-r0"); err == nil {
+			t.Fatal("missing, ambiguous or unbound cache archive accepted")
+		}
+	}
+}
+
 func TestAgentWriterPersistsUntilProvenTerminalAndExactResume(t *testing.T) {
 	for _, phase := range []string{"applying", "verifying", "unknown", "blocked", "finished"} {
 		r := agentReceiptFixture(t, phase)

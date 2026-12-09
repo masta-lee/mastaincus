@@ -233,10 +233,11 @@ func verifyAgentPackagePayloads(ctx context.Context, plan agentPackagePlan) erro
 		if plan.Before[name] == version {
 			continue
 		}
-		path := filepath.Join(cache, name+"-"+version+".apk")
-		if plan.CacheFiles[filepath.Base(path)] == "" {
-			return errMaintenanceUnknown
+		leaf, err := agentPackageCacheArchive(plan.CacheFiles, name, version)
+		if err != nil {
+			return err
 		}
+		path := filepath.Join(cache, leaf)
 		if _, err := runSecurityPackageCommand(ctx, "original-payload-native-signature", "--no-network", "verify", path); err != nil {
 			return err
 		}
