@@ -218,6 +218,11 @@ func repairSecurityPackageTransaction(ctx context.Context, targets []string, aut
 }
 
 func repairSecurityPackageTransactionWithInstaller(ctx context.Context, targets []string, authorize func(context.Context) error, runtimeAuthority string, install func(context.Context, []string) error) error {
+	if runtimeAuthority == "" {
+		if err := resumeAgentPackageMaintenance(ctx); err != nil {
+			return err
+		}
+	}
 	if install == nil {
 		return fmt.Errorf("security package installer unavailable")
 	}
@@ -239,11 +244,38 @@ func repairSecurityPackageTransactionWithInstaller(ctx context.Context, targets 
 	if err != nil {
 		return err
 	}
-	unlock, err := lock()
+	// Plan/fetch in a private cache without holding the execution fence across
+	// network waits. Before any real installation/receipt mutation, enter root
+	// coordination -> existing tools -> APK, then repeat the original checks.
+	directory, err := openMaintenanceDirectory("/var/lib/incudal-agent", true, true)
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	directory.Close()
+	var saved *securityRuntimeReceipt
+	var unlock func()
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
+	enterMaintenance := func() error {
+		if unlock != nil {
+			return nil
+		}
+		current, release, err := lockMaintenanceTools(ctx)
+		if err != nil {
+			return err
+		}
+		ctx, unlock = current, release
+		if runtimeAuthority != "" {
+			latest, err := readSecurityRuntimeReceipt(securityRuntimeReceiptPath)
+			if err != nil || !reflect.DeepEqual(latest, saved) {
+				return fmt.Errorf("musl original receipt changed during planning")
+			}
+		}
+		return nil
+	}
 	if authorize != nil {
 		if err := authorize(ctx); err != nil {
 			return err
@@ -264,7 +296,6 @@ func repairSecurityPackageTransactionWithInstaller(ctx context.Context, targets 
 	if string(constraints[0].Data) != string(release) || string(constraints[1].Data) != string(repositories) {
 		return fmt.Errorf("security package administrator configuration changed")
 	}
-	var saved *securityRuntimeReceipt
 	var environment securityRuntimeEnvironment
 	loaderBefore := ""
 	if runtimeAuthority != "" {
@@ -288,6 +319,9 @@ func repairSecurityPackageTransactionWithInstaller(ctx context.Context, targets 
 			return nil
 		}
 		if saved != nil && saved.Phase == "prepared" {
+			if err := enterMaintenance(); err != nil {
+				return err
+			}
 			// An installed database entry does not prove all of that package's
 			// files survived a power loss. Repair only already registered original
 			// Expected packages before completing the remaining original upgrade.
@@ -361,6 +395,11 @@ func repairSecurityPackageTransactionWithInstaller(ctx context.Context, targets 
 	}
 	defer func() {
 		if !keepCache {
+			if owner, ok := ctx.Value(maintenanceResumeKey{}).(*agentMaintenanceReceipt); ok && owner.Kind == "services" {
+				if original, err := readSecurityRuntimeReceipt(securityRuntimeReceiptPath); err == nil && original != nil && original.CacheID == filepath.Base(cache) {
+					return
+				}
+			}
 			_ = os.RemoveAll(cache)
 		}
 	}()
@@ -427,6 +466,9 @@ func repairSecurityPackageTransactionWithInstaller(ctx context.Context, targets 
 	}
 	if len(pinned) == 0 {
 		if transaction != nil {
+			if err := enterMaintenance(); err != nil {
+				return err
+			}
 			if err := authorize(ctx); err != nil {
 				return err
 			}
@@ -438,16 +480,21 @@ func repairSecurityPackageTransactionWithInstaller(ctx context.Context, targets 
 		}
 		return nil
 	}
-	if transaction != nil && !resuming {
+	if !resuming {
 		if err := cacheSecurityRuntimePlan(ctx, base, before, expected); err != nil {
 			return err
 		}
+		base = append(base, "--no-network")
+	}
+	if transaction != nil && !resuming {
 		transaction.CacheID = filepath.Base(cache)
 		transaction.CacheFiles, err = securityRuntimeCacheSnapshot(ctx, cache)
 		if err != nil {
 			return err
 		}
-		base = append(base, "--no-network")
+	}
+	if err := enterMaintenance(); err != nil {
+		return err
 	}
 	// Exact add atoms would persist in /etc/apk/world and block the next patch.
 	// upgrade accepts package names. The same verified cached index and complete
@@ -516,6 +563,16 @@ func repairSecurityPackageTransactionWithInstaller(ctx context.Context, targets 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var writer *agentMaintenanceReceipt
+	if runtimeAuthority == "" {
+		writer, err = startAgentPackageMaintenance(ctx, before, expected, constraints, cache, targets)
+		if err != nil {
+			return err
+		}
+		if writer != nil {
+			keepCache = true
+		}
+	}
 	if err = install(ctx, append(append([]string{}, base...), append([]string{"upgrade"}, pinned...)...)); err != nil {
 		return err
 	}
@@ -536,6 +593,12 @@ func repairSecurityPackageTransactionWithInstaller(ctx context.Context, targets 
 			keepCache = false
 		}
 		return err
+	}
+	if writer != nil {
+		if err := confirmAgentPackageMaintenance(ctx, writer); err != nil {
+			return err
+		}
+		keepCache = false
 	}
 	return nil
 }

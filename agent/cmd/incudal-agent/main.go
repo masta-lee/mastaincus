@@ -86,6 +86,18 @@ func main() {
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}
+	if cfg.HeartbeatFallbackURL == "" {
+		if _, err := os.Lstat(config.HeartbeatFallbackState); err == nil {
+			if prepared, err := config.LoadPreparedHeartbeatFallback(cfg); err == nil {
+				cfg = prepared
+			} else {
+				log.Printf("HEARTBEAT_FALLBACK_TRUST_UNCONFIRMED")
+			}
+		}
+	}
+	if previous, err := panel.LoadHeartbeatDiagnostics(); err == nil {
+		lastHeartbeatDiagnostics = previous
+	}
 	// Enrolled hosts need fresh security receipts even when an older config
 	// requested sparse monitoring. Report the interval actually used.
 	if _, enrolled := os.Stat("/etc/incudal-onboarding-id"); enrolled == nil && cfg.HeartbeatInterval > time.Minute {
@@ -219,12 +231,17 @@ func reconcileAbuse(ctx context.Context) {
 	}
 }
 
+var lastHeartbeatDiagnostics *panel.HeartbeatDiagnosticsSnapshot
+
 func sendHeartbeat(ctx context.Context, client *panel.Client, heartbeatIntervalSeconds int) (panel.HeartbeatResult, error) {
 	payload := report.HeartbeatPayload(ctx, version, heartbeatIntervalSeconds)
 	payload["guestProtectionStatus"] = guestProtection.Status()
 	payload["runtime"].(map[string]any)["bbr"] = tcpPerformance.Status()
 	payload["runtime"].(map[string]any)["agentUpgradeSupervisor"] = upgrade.InstalledSupervisorCapability()
 	payload["hostProvisioningStatus"] = provisioningTools.Status()
+	if lastHeartbeatDiagnostics != nil {
+		payload["heartbeatDiagnostics"] = lastHeartbeatDiagnostics
+	}
 	if status := abusePolicy.Sync(ctx, nil); status != nil {
 		payload["abusePolicyStatus"] = *status
 	}
@@ -232,10 +249,25 @@ func sendHeartbeat(ctx context.Context, client *panel.Client, heartbeatIntervalS
 		payload["portProtocolStatus"] = *lastPortProtocolStatus
 	}
 	result, err := client.Heartbeat(ctx, payload)
+	if snapshot, advanceErr := panel.AdvanceHeartbeatDiagnostics(lastHeartbeatDiagnostics, result); advanceErr == nil {
+		lastHeartbeatDiagnostics = snapshot
+		if panel.SaveHeartbeatDiagnostics(snapshot) != nil {
+			log.Printf("HEARTBEAT_DIAGNOSTICS_UNAVAILABLE")
+		}
+	}
 	if err != nil {
+		if result.Diagnostics.FailureStage == panel.HeartbeatStageTLS || result.Diagnostics.FailureStage == panel.HeartbeatStageAuthentication || result.Diagnostics.FailureStage == panel.HeartbeatStageResponseMAC {
+			provisioningTools.InvalidateMaintenancePermits()
+		}
 		return result, err
 	}
+	if result.HeartbeatFallback != nil {
+		if client.AdoptHeartbeatFallback(result) != nil || config.SavePreparedHeartbeatFallback(result.HeartbeatFallback, result.HeartbeatFallback.AgentID) != nil {
+			log.Printf("HEARTBEAT_FALLBACK_TRUST_UNCONFIRMED")
+		}
+	}
 	if result.PoolHostBBR != nil {
+		provisioningTools.SetMaintenanceCoordination(result.MaintenanceCoordination != nil && result.MaintenanceCoordination.Version == 2)
 		tcpPerformance.SetPoolHost(*result.PoolHostBBR)
 		provisioningTools.SetPoolHost(*result.PoolHostBBR)
 		provisioningTools.SetGuests(result.ResourceGuests)

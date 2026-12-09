@@ -37,8 +37,11 @@ import { acceptPortProtocolReport } from '../services/host-port-protocol.js'
 import { processAgentInstanceReport } from '../services/agent-instance-report.js'
 import { shouldUpgradeAgent } from '../lib/agent-version.js'
 import { poolResourceGuestInstructions } from '../services/pool-resource-reconciliation.js'
-import { incusCompatibilityPermit } from '../services/incus-compatibility.js'
+import { enqueueHostMaintenanceInstruction, readHostMaintenanceInstruction } from '../services/host-maintenance-instruction-queue.js'
 import { legacyApkWorldPermit } from '../services/legacy-apk-world.js'
+import { hostHeartbeatFallback } from '../services/host-heartbeat-fallback.js'
+import { currentHostMaintenanceCoordination } from '../services/host-maintenance-coordination.js'
+import { acceptHeartbeatDiagnostics, beginHeartbeatTrace, markHeartbeatPhase, heartbeatServerDiagnostics, finishHeartbeatTrace } from '../lib/agent-heartbeat-diagnostics.js'
 
 interface AgentCredentialsParams {
   hostId: string
@@ -56,6 +59,7 @@ interface AgentInstallCommandBody {
 }
 
 interface AgentHeartbeatBody {
+  heartbeatDiagnostics?: Record<string, unknown>
   hostProvisioningStatus?: Record<string, unknown>
   portProtocolStatus?: Record<string, unknown>
   guestProtectionStatus?: Record<string, unknown>
@@ -1141,6 +1145,7 @@ function buildHeartbeatReport(body: AgentHeartbeatBody, signedAt: number, receiv
     signedAt: Math.abs(signedAt - receivedAt) <= GUEST_CLOCK_SKEW_MS ? signedAt : null,
     guestProtectionStatus: acceptGuestProtectionStatus(body.guestProtectionStatus, signedAt, receivedAt),
     hostProvisioningStatus: acceptHostProvisioningStatus(body.hostProvisioningStatus, signedAt, receivedAt),
+    heartbeatDiagnostics: acceptHeartbeatDiagnostics(body.heartbeatDiagnostics, signedAt, receivedAt),
     abusePolicyStatus: normalizeAbuseStatus(body.abusePolicyStatus),
     runtime: body.runtime ?? {},
     incus: body.incus ?? {},
@@ -1203,6 +1208,7 @@ async function authenticateAgentRequest(
     reply.code(401).send({ error: 'Agent signature verification failed', code: 'AGENT_SIGNATURE_INVALID' })
     return null
   }
+  markHeartbeatPhase(request, 'signature', { hostId: agent.hostId, requestId: createHash('sha256').update(headers.nonce).digest('hex').slice(0, 16) })
 
   try {
     await prisma.$transaction([
@@ -1227,10 +1233,12 @@ async function authenticateAgentRequest(
     throw error
   }
   responseAuthorities.set(request, { agentId: agent.agentId, secretEncrypted: agent.secretEncrypted, nonce: headers.nonce })
+  markHeartbeatPhase(request, 'nonce')
   return agent
 }
 
 export default async function agentRoutes(fastify: FastifyInstance) {
+  fastify.addHook('onResponse', async (request, reply) => { finishHeartbeatTrace(request, reply.statusCode) })
   fastify.addHook('onSend', async (request, reply, payload) => {
     if (reply.statusCode !== 200 || !responseAuthorities.has(request)) return payload
     if (typeof payload !== 'string' && !Buffer.isBuffer(payload)) throw new Error('AGENT_RESPONSE_FORMAT_UNAVAILABLE')
@@ -1746,6 +1754,7 @@ export default async function agentRoutes(fastify: FastifyInstance) {
       }
     }
   }, async (request: FastifyRequest<{ Body: AgentHeartbeatBody }>, reply: FastifyReply) => {
+    beginHeartbeatTrace(request)
     const agent = await authenticateAgentRequest(request, reply)
     if (!agent) {
       return
@@ -1761,6 +1770,7 @@ export default async function agentRoutes(fastify: FastifyInstance) {
       throw error
     }
     let instanceReport: Awaited<ReturnType<typeof processAgentInstanceReport>> | null = null
+    markHeartbeatPhase(request, 'protocolReport')
     try {
       instanceReport = await processAgentInstanceReport(agent.hostId, request.body.instances, agent)
     } catch (error) {
@@ -1773,6 +1783,7 @@ export default async function agentRoutes(fastify: FastifyInstance) {
       )
     }
 
+    markHeartbeatPhase(request, 'instanceReport')
     try {
       await prisma.$transaction(async tx => {
         await lockCurrentHostAgent(tx, agent, 'agent')
@@ -1810,6 +1821,7 @@ export default async function agentRoutes(fastify: FastifyInstance) {
     }
 
     let abusePolicy: Awaited<ReturnType<typeof abuseInstruction>> = null
+    markHeartbeatPhase(request, 'heartbeatCommit')
     if (normalizeCapabilities(request.body.capabilities).includes(ABUSE_CAPABILITY)) {
       try { abusePolicy = await abuseInstruction(agent.hostId, normalizeCapabilities(request.body.capabilities)) }
       catch (error) {
@@ -1817,11 +1829,21 @@ export default async function agentRoutes(fastify: FastifyInstance) {
         request.log.warn({ hostId: agent.hostId, code: error.code }, 'Host abuse policy is invalid; retaining existing host protection')
       }
     }
+    const currentHeartbeat = await prisma.hostAgent.findUniqueOrThrow({ where: { id: agent.id } })
+    if (!currentHeartbeat.enabled || currentHeartbeat.status === 'disabled' || currentHeartbeat.agentId !== agent.agentId ||
+        currentHeartbeat.secretHash !== agent.secretHash || currentHeartbeat.secretEncrypted !== agent.secretEncrypted) {
+      return reply.code(401).send({ code: 'AGENT_DISABLED', error: 'Agent credential authority changed' })
+    }
+    await enqueueHostMaintenanceInstruction(currentHeartbeat).catch(() => {
+      request.log.warn({ hostId: agent.hostId, code: 'HOST_MAINTENANCE_INSTRUCTION_RETRY' }, 'Background maintenance instruction admission failed')
+    })
     const hostProtocol = await prisma.host.findUniqueOrThrow({ where: { id: agent.hostId }, select: { portProtocol: true, portProtocolRevision: true, singleTenant: true } })
-    return {
+    const instructions = {
       poolHostBbr: hostProtocol.singleTenant,
+      maintenanceCoordination: currentHostMaintenanceCoordination() ? { version: 2 } : null,
       legacyWorld: await legacyApkWorldPermit(agent, normalizeCapabilities(request.body.capabilities)).catch(() => null),
-      incusCompat: await incusCompatibilityPermit({...agent,capabilities:normalizeCapabilities(request.body.capabilities),lastReport:buildHeartbeatReport(request.body,Number(readAgentAuthHeaders(request.headers)!.timestamp),now.getTime())}).catch(()=>null),
+      incusCompat: await readHostMaintenanceInstruction(currentHeartbeat).catch(()=>null),
+      heartbeatFallback: await hostHeartbeatFallback(currentHeartbeat).catch(()=>null),
       resourceGuests: await poolResourceGuestInstructions(agent.hostId),
       portProtocol: { mode: hostProtocol.portProtocol, revision: hostProtocol.portProtocolRevision },
       abusePolicy,
@@ -1831,5 +1853,7 @@ export default async function agentRoutes(fastify: FastifyInstance) {
       instanceReport,
       upgrade: await getHeartbeatUpgradeInstruction(request, request.body)
     }
+    markHeartbeatPhase(request, 'optionalInstructions')
+    return { ...instructions, heartbeatServerDiagnostics: heartbeatServerDiagnostics(request) }
   })
 }

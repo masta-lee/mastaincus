@@ -1,0 +1,149 @@
+package provisioning
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+func agentReceiptFixture(t *testing.T, phase string) agentMaintenanceReceipt {
+	t.Helper()
+	plan, _ := json.Marshal(map[string]any{"observationHash": strings.Repeat("a", 64), "pending": []string{"clock"}})
+	r := agentMaintenanceReceipt{Version: 2, Kind: "services", RequestID: maintenanceTestRequest, IdentityHash: strings.Repeat("c", 64), BootID: maintenanceTestBoot,
+		NodeID: maintenanceTestNode, Architecture: "amd64", Phase: phase, Plan: plan}
+	r.PrepareHash = agentMaintenanceHash(r)
+	return r
+}
+
+func TestAgentWriterPersistsUntilProvenTerminalAndExactResume(t *testing.T) {
+	for _, phase := range []string{"applying", "verifying", "unknown", "blocked", "finished"} {
+		r := agentReceiptFixture(t, phase)
+		data := maintenanceTestJSON(t, r)
+		parsed, err := parseAgentMaintenanceReceipt(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = agentMaintenanceAllows(data, nil)
+		if phase == "finished" {
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else if !errors.Is(err, errMaintenancePending) {
+			t.Fatal("nonterminal writer was released", phase, err)
+		}
+		if err := agentMaintenanceAllows(data, parsed); err != nil {
+			t.Fatal("exact original resume denied", err)
+		}
+		foreign := *parsed
+		foreign.RequestID = maintenanceTestBoot
+		if phase != "finished" && !errors.Is(agentMaintenanceAllows(data, &foreign), errMaintenancePending) {
+			t.Fatal("other writer bypassed journal")
+		}
+	}
+	if err := agentMaintenanceAllows(nil, nil); err != nil {
+		t.Fatal("proven absence refused", err)
+	}
+	if _, err := parseAgentMaintenanceReceipt([]byte{}); !errors.Is(err, errMaintenanceUnknown) {
+		t.Fatal("empty file became absence")
+	}
+}
+
+func TestAgentWriterRejectsVersionHashPathsAndUnknownMetadata(t *testing.T) {
+	r := agentReceiptFixture(t, "applying")
+	for _, change := range []func(*agentMaintenanceReceipt){func(r *agentMaintenanceReceipt) { r.Version = 1 }, func(r *agentMaintenanceReceipt) { r.Kind = "kernel" }, func(r *agentMaintenanceReceipt) { r.Phase = "verified" }, func(r *agentMaintenanceReceipt) { r.NodeID = "unknown" }, func(r *agentMaintenanceReceipt) { r.PrepareHash = strings.Repeat("d", 64) }, func(r *agentMaintenanceReceipt) {
+		r.Plan = json.RawMessage(`{"observationHash":"bad","pending":["clock"]}`)
+	}} {
+		copy := r
+		change(&copy)
+		if _, err := parseAgentMaintenanceReceipt(maintenanceTestJSON(t, copy)); !errors.Is(err, errMaintenanceUnknown) {
+			t.Fatal("unsafe writer accepted", err)
+		}
+	}
+	data := string(maintenanceTestJSON(t, r))
+	for _, raw := range []string{strings.Replace(data, `"version":2`, `"version":2,"version":2`, 1), strings.TrimSuffix(data, "}") + `,"secret":"private-sentinel"}`, strings.Replace(data, `"version":2`, `"version":true`, 1)} {
+		if _, err := parseAgentMaintenanceReceipt([]byte(raw)); !errors.Is(err, errMaintenanceUnknown) {
+			t.Fatal("unknown/duplicate field accepted", err)
+		}
+	}
+	constraints := []agentPackageConstraint{{Path: "/etc/alpine-release", Hash: strings.Repeat("a", 64), Mode: 0644}, {Path: "/etc/apk/repositories", Hash: strings.Repeat("b", 64), Mode: 0644}, {Path: "/etc/apk/world", Hash: strings.Repeat("c", 64), Mode: 0644}}
+	plan := agentPackagePlan{Before: map[string]string{"libseccomp": "2.6.1-r0"}, Expected: map[string]string{"libseccomp": "2.6.2-r0"}, Constraints: constraints,
+		CacheID: ".security-packages-123", CacheFiles: map[string]string{"repositories": strings.Repeat("a", 64), "libseccomp-2.6.2-r0.apk": strings.Repeat("b", 64)}, Targets: []string{"libseccomp"}}
+	for _, unsafe := range []bool{false, true} {
+		copy := r
+		copy.Kind = "packages"
+		if unsafe {
+			plan.CacheID = "../escape"
+		}
+		copy.Plan = maintenanceTestJSON(t, plan)
+		copy.PrepareHash = agentMaintenanceHash(copy)
+		_, err := parseAgentMaintenanceReceipt(maintenanceTestJSON(t, copy))
+		if !unsafe && err != nil || unsafe && !errors.Is(err, errMaintenanceUnknown) {
+			t.Fatal("package plan/cache validation", unsafe, err)
+		}
+	}
+}
+
+func TestServiceCrashRecoveryKeepsOriginalAuthorityAndNeverReapplies(t *testing.T) {
+	schedule, actions, _, _, applied := serviceCycleFixture(t)
+	observations := 0
+	actions.observe = func(context.Context) ([]string, string, error) {
+		observations++
+		if observations == 1 {
+			return []string{"clock"}, strings.Repeat("a", 64), nil
+		}
+		return nil, "", errors.New("reply lost after activation")
+	}
+	permit := &CompatPermit{RequestID: maintenanceTestRequest, HostIdentity: strings.Repeat("c", 64), Purpose: "host-service-security", ObservationHash: strings.Repeat("a", 64)}
+	if err := advanceServiceSecurityWith(context.Background(), &schedule, nil, permit, "verified", actions); err != nil {
+		t.Fatal(err)
+	}
+	if schedule.ServiceIntent == nil || schedule.ServiceSecurity.AppliedObservationHash != "" || *applied != 1 {
+		t.Fatal("unknown completion association or barrier lost")
+	}
+	// Reload the original durable checkpoint. No renewed write permit is needed
+	// to read back and close an already completed original operation.
+	restarted, err := parseMaintenanceCheckSchedule(maintenanceTestJSON(t, schedule))
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions.observe = func(context.Context) ([]string, string, error) { return []string{}, strings.Repeat("b", 64), nil }
+	completed := 0
+	actions.complete = func(_ context.Context, intent *agentServiceIntent, current string) error {
+		completed++
+		if intent.RequestID != maintenanceTestRequest || intent.HostIdentity != permit.HostIdentity || intent.ObservationHash != permit.ObservationHash || current != strings.Repeat("b", 64) {
+			t.Fatal("completion replaced original authority")
+		}
+		return nil
+	}
+	if err := advanceServiceSecurityWith(context.Background(), &restarted, nil, nil, "verified", actions); err != nil {
+		t.Fatal(err)
+	}
+	if *applied != 1 || completed != 1 || restarted.ServiceIntent != nil || restarted.ServiceSecurity.AppliedObservationHash != permit.ObservationHash || restarted.ServiceSecurity.State != "checked" {
+		t.Fatal("crash completion re-applied or lost original link")
+	}
+}
+
+func TestServiceUnknownCrashCannotResetAttemptsOrForgeCompletion(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		schedule, actions, _, _, applied := serviceCycleFixture(t)
+		schedule.ServiceAttempts = 2
+		schedule.ServiceIntent = &agentServiceIntent{RequestID: maintenanceTestRequest, HostIdentity: strings.Repeat("c", 64), ObservationHash: strings.Repeat("a", 64)}
+		schedule.ServiceSecurity.NextCheckAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+		actions.observe = func(context.Context) ([]string, string, error) {
+			if pending {
+				return []string{"clock"}, strings.Repeat("b", 64), nil
+			}
+			return []string{}, strings.Repeat("b", 64), nil
+		}
+		actions.complete = func(context.Context, *agentServiceIntent, string) error { return errMaintenanceConflict }
+		if err := advanceServiceSecurityWith(context.Background(), &schedule, nil, &CompatPermit{RequestID: maintenanceTestRequest, HostIdentity: strings.Repeat("c", 64), Purpose: "host-service-security", ObservationHash: strings.Repeat("b", 64)}, "verified", actions); err != nil {
+			t.Fatal(err)
+		}
+		if *applied != 0 || schedule.ServiceIntent == nil || schedule.ServiceAttempts != 2 || schedule.ServiceSecurity.State == "checked" || schedule.ServiceSecurity.AppliedObservationHash != "" {
+			t.Fatal("unknown original completion became new authority", pending)
+		}
+	}
+}

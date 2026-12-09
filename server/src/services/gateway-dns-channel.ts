@@ -6,7 +6,7 @@ import type { Prisma } from '@prisma/client'
 import { authorizeUserWrite, type WriteActor } from '../db/user-write-authorization.js'
 import { OnboardingError } from '../lib/host-onboarding.js'
 import { connectOnboardingSsh, gatewayCommand, gatewayConfigured, readGatewayMaintenanceCapability, sshExec,
-  type GatewayMaintenanceModuleHashes, type OnboardingGateway } from './onboarding-ssh.js'
+  readGatewayKernelReconciliationCapability, type GatewayMaintenanceModuleHashes, type OnboardingGateway } from './onboarding-ssh.js'
 
 const local = () => ['127.0.0.1', 'localhost', '::1'].includes(process.env.ONBOARDING_GATEWAY_HOST || '')
 export async function expectedGatewayMaintenanceModuleHashes(): Promise<GatewayMaintenanceModuleHashes> {
@@ -27,6 +27,16 @@ export async function gatewayMaintenanceChannelCurrent(gateway: OnboardingGatewa
   const hashes = expected ?? await expectedGatewayMaintenanceModuleHashes()
   readGatewayMaintenanceCapability({ maintenanceProtocolVersion: 2, maintenanceModuleHashes: hashes })
   return Object.entries(hashes).every(([name, hash]) => capability.maintenanceModuleHashes[name as keyof GatewayMaintenanceModuleHashes] === hash)
+}
+export async function expectedKernelReconciliationModuleHash(): Promise<string> {
+  const source = await readFile(fileURLToPath(new URL('../../templates/host-kernel-reconciliation.py', import.meta.url)))
+  if (!source.length || source.length > 65536) throw new OnboardingError('GATEWAY_DNS_UPGRADE_FAILED')
+  return createHash('sha256').update(source).digest('hex')
+}
+export async function gatewayKernelReconciliationCurrent(gateway: OnboardingGateway): Promise<boolean> {
+  const capability = readGatewayKernelReconciliationCapability(gateway as unknown as Record<string, unknown>)
+  return !!capability && await gatewayMaintenanceChannelCurrent(gateway) &&
+    capability.kernelReconciliationModuleHash === await expectedKernelReconciliationModuleHash()
 }
 export const gatewayDnsChannelDependencies = { configured: gatewayConfigured, command: gatewayCommand, capable: gatewayMaintenanceChannelCurrent }
 export async function gatewayDnsChannelStatus(deps = gatewayDnsChannelDependencies) {
@@ -98,9 +108,9 @@ export async function refreshPinnedGatewayHelpers(gateway: OnboardingGateway, pa
   if (local()) throw new OnboardingError('GATEWAY_DNS_LOCAL_HELPER_OUTDATED')
   if (typeof password !== 'string' || !password || password.length > 1024) throw new OnboardingError('GATEWAY_DNS_HELPER_UPGRADE_REQUIRED')
   const sources: Record<string, string> = {}
-  for (const name of ['onboarding-gateway.py', 'refresh-host-gateway-endpoint.py', 'install-host-gateway-dns.sh', 'alpine-ssh-security.sh', 'host-security-maintenance.py', 'host-kernel-maintenance.py']) {
-    const source = await readFile(fileURLToPath(new URL(['alpine-ssh-security.sh','host-security-maintenance.py','host-kernel-maintenance.py'].includes(name) ? '../../templates/' + name : '../../../scripts/' + name, import.meta.url)))
-    if (source.length > (name==='host-kernel-maintenance.py'?128*1024:131072) || source.length === 0) throw new OnboardingError('GATEWAY_DNS_UPGRADE_FAILED')
+  for (const name of ['onboarding-gateway.py', 'refresh-host-gateway-endpoint.py', 'install-host-gateway-dns.sh', 'alpine-ssh-security.sh', 'host-security-maintenance.py', 'host-kernel-maintenance.py', 'host-kernel-reconciliation.py']) {
+    const source = await readFile(fileURLToPath(new URL(['alpine-ssh-security.sh','host-security-maintenance.py','host-kernel-maintenance.py','host-kernel-reconciliation.py'].includes(name) ? '../../templates/' + name : '../../../scripts/' + name, import.meta.url)))
+    if (source.length > (name==='host-kernel-maintenance.py'?128*1024:name==='host-kernel-reconciliation.py'?65536:131072) || source.length === 0) throw new OnboardingError('GATEWAY_DNS_UPGRADE_FAILED')
     sources[name] = source.toString('base64')
   }
   const executor = await readFile(fileURLToPath(new URL('../../../scripts/upgrade-onboarding-gateway.py', import.meta.url)), 'utf8')
@@ -110,8 +120,8 @@ export async function refreshPinnedGatewayHelpers(gateway: OnboardingGateway, pa
     async fingerprint => fingerprint === process.env.ONBOARDING_GATEWAY_FINGERPRINT)
   try {
       const result = JSON.parse(await sshExec(client, '/usr/bin/python3 -I -B -', script, 45000, 8192)) as Record<string, unknown>
-      if (!result || Object.keys(result).sort().join(',') !== 'dnsProtocolVersion,keysAndRoutesPreserved,maintenanceModuleHashes,maintenanceProtocolVersion' ||
+      if (!result || Object.keys(result).sort().join(',') !== 'dnsProtocolVersion,kernelReconciliationModuleHash,kernelReconciliationVersion,keysAndRoutesPreserved,maintenanceModuleHashes,maintenanceProtocolVersion' ||
           result.dnsProtocolVersion !== 2 || result.keysAndRoutesPreserved !== true ||
-          !await gatewayMaintenanceChannelCurrent(result as unknown as OnboardingGateway)) throw new OnboardingError('GATEWAY_DNS_UPGRADE_FAILED')
+          !await gatewayKernelReconciliationCurrent(result as unknown as OnboardingGateway)) throw new OnboardingError('GATEWAY_DNS_UPGRADE_FAILED')
   } finally { client.end() }
 }

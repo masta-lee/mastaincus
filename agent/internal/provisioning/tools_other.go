@@ -8,6 +8,7 @@ import (
 )
 
 func repair(context.Context) error                                        { return fmt.Errorf("Linux host required") }
+func check(context.Context) error                                         { return fmt.Errorf("Linux host required") }
 func ensureDiskSupport(context.Context) error                             { return fmt.Errorf("Linux host required") }
 func ensureResourceVisibility(context.Context) error                      { return fmt.Errorf("Linux host required") }
 func repairGuestVisibility(context.Context, []Guest) error                { return fmt.Errorf("Linux host required") }

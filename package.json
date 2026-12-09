@@ -1,6 +1,6 @@
 {
   "name": "payincus",
-  "version": "1.8.16",
+  "version": "1.8.17",
   "description": "PayIncus commercial Incus platform",
   "type": "module",
   "private": true,
@@ -49,6 +49,8 @@
     "pnpm --filter server test:time-sync",
     "pnpm --filter server test:security-hardening-guards",
     "pnpm --filter server test:host-kernel-maintenance-plan",
+    "pnpm --filter server test:maintenance-recovery-protocol",
+    "pnpm --filter server test:maintenance-diagnostics",
     "pnpm --filter server test:onboarding-bootstrap-guards",
     "pnpm --filter server test:host-provisioning-tools",
     "pnpm --filter server test:pool-disk-isolation",

@@ -173,7 +173,7 @@ func writeLegacyWorldFile(path string, data []byte, mode os.FileMode, expected [
 	return dir.Sync()
 }
 
-func migrateLegacyWorldFiles(ctx context.Context, world, receiptPath, node, branch string, inventory func() (map[string]string, error)) error {
+func migrateLegacyWorldFiles(ctx context.Context, world, receiptPath, node, branch string, inventory func() (map[string]string, error), coordinate ...func(string) error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -242,6 +242,11 @@ func migrateLegacyWorldFiles(ctx context.Context, world, receiptPath, node, bran
 		if err != nil || string(current) != receipt.Before || uint32(currentMode) != receipt.Mode || ctx.Err() != nil {
 			return fmt.Errorf("legacy package publication changed")
 		}
+		if len(coordinate) == 1 {
+			if err := coordinate[0](receipt.BeforeHash); err != nil {
+				return err
+			}
+		}
 		if err := writeLegacyWorldFile(world, []byte(receipt.After), mode, []byte(receipt.Before)); err != nil {
 			return err
 		}
@@ -283,18 +288,25 @@ func migrateLegacyAlpineWorld(ctx context.Context, permit *LegacyWorldPermit) er
 	if _, err := reviewedSecurityRepositories(string(release), string(repositories)); err != nil {
 		return err // custom/tagged sources never acquire historical ownership
 	}
-	maintenance, _, readErr := readLegacyWorldFile("/var/lib/incudal-hardening/maintenance.json", false)
-	if readErr == nil {
-		var state struct {
-			Phase string `json:"phase"`
-		}
-		if json.Unmarshal(maintenance, &state) != nil || (state.Phase != "customers-restored" && state.Phase != "rolled-back") {
-			return fmt.Errorf("legacy package migration waits for previous maintenance")
-		}
-	} else if !os.IsNotExist(readErr) {
-		return readErr
+	// Read both root journals and their strict persistent owner under the shared
+	// flock before the existing tools/APK locks. A terminal phase alone is not
+	// proof of a complete old journal, and a reboot never releases an unknown one.
+	writer, err := readAgentMaintenanceReceipt()
+	if err != nil {
+		return err
 	}
-	unlock, err := lock()
+	if writer != nil && writer.Phase != "finished" {
+		var plan struct {
+			Operation string `json:"operation"`
+		}
+		if writer.Kind != "tools" || json.Unmarshal(writer.Plan, &plan) != nil || plan.Operation != "legacy-world" {
+			return errMaintenancePending
+		}
+		ctx = context.WithValue(ctx, maintenanceResumeKey{}, writer)
+	} else {
+		writer = nil
+	}
+	ctx, unlock, err := lockMaintenanceTools(ctx)
 	if err != nil {
 		return err
 	}
@@ -328,7 +340,7 @@ func migrateLegacyAlpineWorld(ctx context.Context, permit *LegacyWorldPermit) er
 	if strings.TrimSpace(string(node)) != permit.Node || !validLegacyWorldPermit(permit) {
 		return fmt.Errorf("legacy package enrollment changed")
 	}
-	return migrateLegacyWorldFiles(ctx, "/etc/apk/world", "/var/lib/incudal-agent/legacy-apk-world-v1.json", strings.TrimSpace(string(node)), "3.24", func() (map[string]string, error) {
+	err = migrateLegacyWorldFiles(ctx, "/etc/apk/world", "/var/lib/incudal-agent/legacy-apk-world-v1.json", strings.TrimSpace(string(node)), "3.24", func() (map[string]string, error) {
 		if !validLegacyWorldPermit(permit) {
 			return nil, fmt.Errorf("legacy package authority expired")
 		}
@@ -337,5 +349,30 @@ func migrateLegacyAlpineWorld(ctx context.Context, permit *LegacyWorldPermit) er
 			return nil, err
 		}
 		return securityInstalledPackages(string(output))
+	}, func(baseline string) error {
+		if writer != nil {
+			return nil
+		}
+		var err error
+		writer, err = startAgentToolsMaintenance(ctx, "legacy-world", baseline, []string{"apk-world"})
+		return err
 	})
+	if err != nil {
+		return err
+	}
+	if writer != nil {
+		data, _, err := readLegacyWorldFile("/var/lib/incudal-agent/legacy-apk-world-v1.json", true)
+		if err != nil {
+			return err
+		}
+		var original legacyWorldReceipt
+		var plan struct {
+			BaselineHash string `json:"baselineHash"`
+		}
+		if json.Unmarshal(data, &original) != nil || json.Unmarshal(writer.Plan, &plan) != nil || original.BeforeHash != plan.BaselineHash || original.Node != writer.NodeID || original.Phase != "completed" && original.Phase != "preserved" {
+			return errMaintenanceConflict
+		}
+		return finishAgentToolsMaintenance(ctx, writer)
+	}
+	return nil
 }

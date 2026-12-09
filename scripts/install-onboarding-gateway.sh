@@ -26,6 +26,8 @@ install -o root -g root -m 0644 "$script_dir/../server/templates/alpine-ssh-secu
 install -o root -g root -m 0644 "$script_dir/../server/templates/host-security-maintenance.py" /usr/local/libexec/incudal-onboarding-dns/host-security-maintenance.py
 [[ -f "$script_dir/../server/templates/host-kernel-maintenance.py" && ! -L "$script_dir/../server/templates/host-kernel-maintenance.py" ]] || exit 1
 install -o root -g root -m 0644 "$script_dir/../server/templates/host-kernel-maintenance.py" /usr/local/libexec/incudal-onboarding-dns/host-kernel-maintenance.py
+[[ -f "$script_dir/../server/templates/host-kernel-reconciliation.py" && ! -L "$script_dir/../server/templates/host-kernel-reconciliation.py" ]] || exit 1
+install -o root -g root -m 0644 "$script_dir/../server/templates/host-kernel-reconciliation.py" /usr/local/libexec/incudal-onboarding-dns/host-kernel-reconciliation.py
 install -o root -g root -m 0755 "$script_dir/onboarding-gateway.py" /usr/local/sbin/incudal-onboarding-gateway
 
 if [[ ! -f /root/.ssh/incudal-host-management ]]; then
@@ -56,6 +58,9 @@ if ! grep -Fxq "$authorized_line" /root/.ssh/authorized_keys; then
   printf '\n%s\n' "$authorized_line" >> /root/.ssh/authorized_keys
 fi
 SSH_ORIGINAL_COMMAND=status /usr/local/sbin/incudal-onboarding-gateway
+if ! /usr/bin/python3 -I -B /usr/local/sbin/incudal-onboarding-gateway --prepare-heartbeat-relay; then
+  echo 'HEARTBEAT_RELAY_WAITING_CHANNEL: trusted standby heartbeat preparation did not complete.' >&2
+fi
 printf '\nGateway SSH host fingerprint:\n'
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256
 printf '\nSet ONBOARDING_GATEWAY_HOST, ONBOARDING_GATEWAY_KEY_PATH, ONBOARDING_GATEWAY_FINGERPRINT, ONBOARDING_WG_ENDPOINT and ONBOARDING_SSH_JUMP_HOST in the panel environment, then restart the single backend process.\n'

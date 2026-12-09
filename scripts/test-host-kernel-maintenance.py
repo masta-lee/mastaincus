@@ -678,14 +678,14 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
         source = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
         body = source.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
         names = {'native_module_path', 'native_module_proof', 'diagnose_kernel_refusal',
-                 'diagnose_signed_output_metadata', 'diagnose_kernel_cache_replica'}
+                 'diagnose_signed_output_metadata', 'diagnose_kernel_cache_replica', 'native_signed_module_failure_line'}
         constants = {'MODULE_DIAGNOSTIC_NAMES', 'MODULE_DIAGNOSTIC_FIELDS'}
         selected = [item for item in ast.parse(body).body if isinstance(item, ast.FunctionDef) and item.name in names or
                     isinstance(item, ast.Assign) and any(isinstance(target, ast.Name) and target.id in constants for target in item.targets)]
         self.assertEqual({item.name for item in selected if isinstance(item, ast.FunctionDef)}, names)
         namespace = {'module': module, 'original_fail': module.fail, 'original_signed_output_metadata': module.signed_output_metadata,
                      'original_kernel_cache_replica': module.kernel_cache_replica, 'sys': sys, 'json': json,
-                     're': __import__('re'), 'time': time}
+                     're': __import__('re'), 'time': time, 'ast': ast, 'Path': Path}
         exec(compile(ast.Module(body=selected, type_ignores=[]), '<native-metadata-observer-test>', 'exec'), namespace)
         return namespace
 
@@ -733,7 +733,7 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
                 mismatch = rows[1]['moduleMismatch']
                 self.assertEqual(mismatch, {'relativePath': path, 'differences': {key: {'signed': expected[key], 'actual': actual[key]}}})
                 self.assertEqual(self.lab.native_diagnostic_summary(rows[1]), rows[1])
-                self.assertEqual(rows[1]['line'], 1672); self.assertEqual(error.args, ('HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE',))
+                self.assertEqual(rows[1]['line'], namespace['native_signed_module_failure_line']()); self.assertEqual(error.args, ('HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE',))
 
     def test_native_signed_module_mismatch_public_paths_and_types_are_bounded(self):
         namespace = self.metadata_native_namespace(); path = namespace['native_module_path']; proof = namespace['native_module_proof']
@@ -788,7 +788,7 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
                 self.assertNotIn('PRIVATE', output.getvalue()); self.assertNotIn('target', output.getvalue())
 
     def test_public_module_mismatch_rejects_unknown_or_malformed_fields(self):
-        base = {'reason': 'HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE', 'function': 'signed_output_metadata', 'line': 1672,
+        base = {'reason': 'HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE', 'function': 'signed_output_metadata', 'line': self.lab.native_signed_module_failure_line(),
                 'moduleMismatch': {'relativePath': 'modules.dep', 'differences': {'sha256': {'signed': 'a'*64, 'actual': 'b'*64}}}}
         self.assertEqual(self.lab.native_diagnostic_summary(base), base)
         invalid = [{**base, 'private': 'PRIVATE'}, {**base, 'reason': 'HARDENING_REQUEST_EXPIRED'}, {**base, 'function': 'stage_boot'},

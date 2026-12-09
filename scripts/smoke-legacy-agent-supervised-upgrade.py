@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real published Agent17 -> signed Agent18, only on an empty hosted Linux VM.
+"""Real retained published Agent -> same-source signed candidate on an empty VM.
 
 The panel transport is an isolated TLS/HMAC fixture. Agents, supervisor,
 filesystem, process identities and systemd are real; no production host is used.
@@ -104,17 +104,17 @@ class Receiver(BaseHTTPRequestHandler):
                  and hmac.compare_digest(self.headers.get('x-incudal-signature', ''),
                     hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdigest()))
         version = json.loads(body).get('version') if valid else None
-        if valid and version in ['v1.0.17', 'v1.0.18']:
+        if valid and version in [verified['oldVersion'], verified['version']]:
             with observation_lock:
                 observations.append({'version': version, 'at': time.monotonic()})
-            (old_seen if version == 'v1.0.17' else new_seen).set()
+            (old_seen if version == verified['oldVersion'] else new_seen).set()
         response = b'{"ok":true}'
         self.send_response(200 if valid else 401)
         self.send_header('Content-Type', 'application/json')
         nonce = self.headers.get('x-incudal-nonce', '')
         mac = hmac.new(secret.encode(), b'payincus/agent-response/v1\n' + nonce.encode() + b'\n' + response,
                        hashlib.sha256).hexdigest()
-        if args.case == 'bad-response-mac' and version == 'v1.0.18':
+        if args.case == 'bad-response-mac' and version == verified['version']:
             mac = '0' * 64
         self.send_header('x-incudal-response-signature', mac)
         self.end_headers()

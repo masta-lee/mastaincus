@@ -6,20 +6,23 @@ if [[ "${PAYINCUS_HOST_KERNEL_NATIVE:-}" != "1" || "${PAYINCUS_HOST_KERNEL_DISPO
   exit 1
 fi
 phase="${1:-}"
-case "$phase" in prepare|status|reboot|verify|rollback|qualify-sha|summary) ;; *) printf '%s\n' 'HARDENING_KERNEL_NATIVE_PHASE_UNKNOWN' >&2; exit 1 ;; esac
+case "$phase" in prepare|status|reboot|verify|reconcile|complete|rollback|qualify-sha|summary) ;; *) printf '%s\n' 'HARDENING_KERNEL_NATIVE_PHASE_UNKNOWN' >&2; exit 1 ;; esac
 script_root="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 kernel_module="${script_root}/../server/templates/host-kernel-maintenance.py"
 if [[ ! -f "$kernel_module" ]]; then kernel_module="${script_root}/host-kernel-maintenance.py"; fi
 apparmor_module="${script_root}/../server/templates/host-security-maintenance.py"
 if [[ ! -f "$apparmor_module" ]]; then apparmor_module="${script_root}/host-security-maintenance.py"; fi
+reconciliation_module="${script_root}/../server/templates/host-kernel-reconciliation.py"
+if [[ ! -f "$reconciliation_module" ]]; then reconciliation_module="${script_root}/host-kernel-reconciliation.py"; fi
 kernel_python=(python3 -I -B)
 # Only the authenticated disposable ARM/TCG lab can request the measured
 # dispatch. The Python driver checks its private qualification before any wire.
 if [[ "${PAYINCUS_E04_ARM_TCG_SHA:-}" == "1" && "$phase" != "qualify-sha" ]]; then
   kernel_python=(env OPENSSL_armcap=0 python3 -I -B)
 fi
-"${kernel_python[@]}" - "$phase" "$kernel_module" "$apparmor_module" <<'PY'
+"${kernel_python[@]}" - "$phase" "$kernel_module" "$apparmor_module" "$reconciliation_module" <<'PY'
 import base64
+import ast
 import fcntl
 import json
 import os
@@ -32,7 +35,7 @@ import time
 import types
 import uuid
 
-phase, source, apparmor_source = sys.argv[1:]
+phase, source, apparmor_source, reconciliation_source = sys.argv[1:]
 def fixed_module(name, source, limit):
     path = Path(source)
     for parent in [path, *path.parents]:
@@ -65,6 +68,7 @@ def fixed_module(name, source, limit):
 # A bare kernel module cannot declare an existing AppArmor journal idle.
 module = fixed_module('native_host_kernel', source, 128 * 1024)
 apparmor = fixed_module('native_host_apparmor', apparmor_source, 64 * 1024)
+reconciliation = fixed_module('native_host_kernel_reconciliation', reconciliation_source, 64 * 1024)
 if not callable(getattr(apparmor, 'assert_apparmor_idle', None)) or not callable(module.assert_kernel_idle):
     module.fail('HARDENING_KERNEL_OTHER_JOURNAL_UNKNOWN')
 module.APPARMOR_JOURNAL_GUARD = apparmor.assert_apparmor_idle
@@ -234,6 +238,12 @@ def diagnose_kernel_command(args, timeout=8, value=None, *, stdout_only=False):
         module.subprocess.Popen = original_popen
 module.command = diagnose_kernel_command
 
+def native_signed_module_failure_line():
+    tree = ast.parse(Path(module.__file__).read_text())
+    function, = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'signed_output_metadata']
+    loop, = [node for node in function.body if isinstance(node, ast.For) and ast.unparse(node.iter) == 'signed.items()']
+    call, = [node for node in ast.walk(loop) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'fail' and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == 'HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE']
+    return call.lineno
 original_signed_output_metadata = module.signed_output_metadata
 def diagnose_signed_output_metadata(transaction):
     try:
@@ -244,7 +254,7 @@ def diagnose_signed_output_metadata(transaction):
                 trace = error.__traceback__
                 while trace is not None:
                     frame = trace.tb_frame
-                    if frame.f_code is original_signed_output_metadata.__code__ and frame.f_code.co_filename == module.__file__ and trace.tb_lineno == 1672:
+                    if frame.f_code is original_signed_output_metadata.__code__ and frame.f_code.co_filename == module.__file__ and trace.tb_lineno == native_signed_module_failure_line():
                         path, proof = frame.f_locals.get('path'), frame.f_locals.get('proof')
                         signed, modules = frame.f_locals.get('signed'), frame.f_locals.get('modules')
                         actual_proof = modules.get(path) if type(modules) is dict and type(path) is str else None
@@ -662,10 +672,10 @@ try:
         # lost SSH reply cannot cause this harness to invent a new request.
         if phase == 'reboot':
             module.atomic(state_path, module.encoded(state))
-        reply = execute_owned_rollback(wire) if phase == 'rollback' else module.execute(wire)
+        reply = reconciliation.execute(module.__dict__, wire)['kernel'] if phase in {'reconcile','complete'} else execute_owned_rollback(wire) if phase == 'rollback' else module.execute(wire)
         state['receipt'] = reply
         module.atomic(state_path, module.encoded(state))
-        if phase == 'verify':
+        if phase in {'verify','reconcile','complete'}:
             if reply['phase'] != 'activated' or reply['bootId'] == wire['bootId'] or os.uname().release != reply['plan']['candidateRelease'] or \
                     module.runtime_identity() != state['identity']:
                 module.fail('HARDENING_KERNEL_NATIVE_BOOT_UNCONFIRMED')

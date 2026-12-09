@@ -32,7 +32,8 @@ let policy: { value: string } | null = null, policyChanged = false
 let admin: { id: number } | null = null, batch: { id: string } | null = null
 const hosts: number[] = [], orders: string[] = [], storage: number[] = []
 type Remote = { boot: string; originalBoot: string; phase: HostKernelPhase; requestId?: string; reboots: number; rollbacks: number;
-  installed: string; candidate: string; plan: HostKernelInspection | null; failDispatch: boolean; loseReboot: boolean; loseVerify: boolean; wrongKernel: boolean }
+  installed: string; candidate: string; plan: HostKernelInspection | null; failDispatch: boolean; loseReboot: boolean; loseVerify: boolean; wrongKernel: boolean;
+  drift?: boolean; failFinalInspection?: boolean; failComplete?: boolean }
 const remotes = new Map<number, Remote>()
 const calls: { id: number; action: string; requestId: string }[] = []
 let held = false, foreignInventory = false, foreignOperation = false, apparmor = true
@@ -82,10 +83,10 @@ async function create(architecture: 'x86_64' | 'aarch64') {
     identityHash: hardeningIdentityHash(host), environment: report(architecture, boot), host: { preflight: { status: 'verified' },
       ssh: { status: 'verified' }, apparmor: { status: 'verified' } }, marker: 'keep original healthy receipt' } } })
   await prisma.hostAgent.create({ data: { hostId: host.id, agentId: randomUUID(), secretHash: 'fixture', secretEncrypted: 'fixture',
-    enabled: true, lastSeenAt: new Date(), lastReport: { metrics: { bootId: boot } } } })
+    enabled: true, capabilities: ['maintenance-coordination-v2'], lastSeenAt: new Date(), lastReport: { metrics: { bootId: boot } } } })
   return host
 }
-const deps: typeof hostKernelMaintenanceDependencies = { ...hostKernelMaintenanceDependencies, held: () => held, accepted: () => true, invalidate: async () => {},
+const deps: typeof hostKernelMaintenanceDependencies = { ...hostKernelMaintenanceDependencies, coordination: async () => true, held: () => held, accepted: () => true, invalidate: async () => {},
   connect: async () => ({ request: async (method: string, path: string) => {
     assert.equal(method, 'GET', 'kernel maintenance cannot stop, delete or restart any customer')
     if (path.startsWith('/1.0/operations')) {
@@ -98,6 +99,7 @@ const deps: typeof hostKernelMaintenanceDependencies = { ...hostKernelMaintenanc
   inspect: async (host: any, guests: any[], update: boolean, allowed: () => Promise<void>) => {
     assert.deepEqual(guests, []); assert.equal(update, false); await allowed()
     const remote = remotes.get(host.id)!
+    if (remote.phase === 'activated' && remote.failFinalInspection) throw Error('HARDENING_KERNEL_DNS_UNREADY')
     const architecture = (await state(host.id)).maintenance.architecture
     return { preflight: report(architecture, remote.boot), apparmor, alpine: true, fixed: true, branch: '3.22', guests: [], hostSshUpdated: false }
   },
@@ -132,6 +134,7 @@ const deps: typeof hostKernelMaintenanceDependencies = { ...hostKernelMaintenanc
     } else if (wire.action === 'verify') {
       assert.notEqual(remote.boot, wire.bootId)
       if (remote.wrongKernel) throw Error('HARDENING_KERNEL_BOOT_MISMATCH')
+      if (remote.drift) throw Error('HARDENING_KERNEL_PACKAGE_INVENTORY_CHANGED')
       remote.phase = 'activated'; phase = remote.phase; hash = preparedHash
       if (remote.loseVerify) { remote.loseVerify = false; throw Error('fixture lost completion reply') }
     } else if (wire.action === 'rollback') {
@@ -140,6 +143,21 @@ const deps: typeof hostKernelMaintenanceDependencies = { ...hostKernelMaintenanc
     }
     return { version: 1, nodeId: wire.nodeId, requestId: wire.requestId, identityHash: wire.identityHash, originalBootId: wire.bootId,
       bootId: remote.boot, architecture: wire.architecture, recipe: wire.recipe, prepareHash: hash, phase, plan }
+  },
+  recoveryCommand: async (host: any, operation: any) => {
+    const wire = hostKernelWireOperation(operation, host.onboardingNode.id, hostKernelWireExpiry(operation))
+    assert.ok(['reconcile', 'complete'].includes(wire.action))
+    const remote = remotes.get(host.id)!
+    assert.equal(wire.requestId, remote.requestId)
+    assert.equal(wire.prepareHash, preparedHash)
+    assert.notEqual(remote.boot, wire.bootId)
+    calls.push({ id: host.id, action: wire.action, requestId: wire.requestId })
+    if (wire.action === 'complete' && remote.failComplete) throw Error('HARDENING_KERNEL_RECONCILIATION_INVALID')
+    if (wire.action === 'complete') assert.equal(remote.phase, 'activated')
+    else remote.phase = 'activated'
+    return { version: 1, proofHash: 'c'.repeat(64), kernel: { version: 1, nodeId: wire.nodeId, requestId: wire.requestId,
+      identityHash: wire.identityHash, originalBootId: wire.bootId, bootId: remote.boot, architecture: wire.architecture,
+      recipe: wire.recipe, prepareHash: preparedHash, phase: 'activated', plan: remote.plan } } as any
   } }
 async function customer(hostId: number, status: 'running' | 'stopped' | 'suspended' | 'deleted', cleanup = false, billing = false) {
   assert.ok(admin)
@@ -340,6 +358,41 @@ try {
   assert.ok((await state(amd.id)).maintenance.history.some((event: any) => event.phase === 'reboot-intent'))
   assert.equal(hostMaintenanceBlocked(await state(amd.id)), false)
 
+  const reconcileHost = await create('x86_64')
+  await throughPrepared(reconcileHost.id)
+  await resumeAutomaticHostKernelMaintenance(reconcileHost.id, deps)
+  await arrive(reconcileHost.id)
+  const reconcileRemote = remotes.get(reconcileHost.id)!
+  reconcileRemote.drift = true; reconcileRemote.failFinalInspection = true
+  const originalReconciliation = (await state(reconcileHost.id)).maintenance
+  await resumeAutomaticHostKernelMaintenance(reconcileHost.id, deps)
+  assert.equal(reconcileRemote.phase, 'activated', 'root proof is retained after final readiness failure')
+  assert.equal((await state(reconcileHost.id)).maintenance.phase, 'restoring')
+  assert.equal(hostMaintenanceBlocked(await state(reconcileHost.id)), true)
+  assert.equal((await state(reconcileHost.id)).maintenance.error, 'HARDENING_KERNEL_DNS_UNREADY')
+  assert.equal(calls.filter(call => call.id === reconcileHost.id && call.action === 'complete').length, 0)
+  reconcileRemote.failFinalInspection = false; reconcileRemote.failComplete = true
+  await resumeAutomaticHostKernelMaintenance(reconcileHost.id, deps)
+  assert.equal((await state(reconcileHost.id)).maintenance.finalization.status, 'pending')
+  assert.equal((await state(reconcileHost.id)).maintenance.phase, 'restoring', 'old controllers must also retain the unfinished fence')
+  assert.equal(hostMaintenanceBlocked(await state(reconcileHost.id)), true, 'unknown root-owner release retains the stock fence')
+  reconcileRemote.failComplete = false
+  await resumeAutomaticHostKernelMaintenance(reconcileHost.id, deps)
+  const reconciliationComplete = (await state(reconcileHost.id)).maintenance
+  assert.equal(reconciliationComplete.finalization.status, 'released')
+  assert.equal(hostMaintenanceBlocked(await state(reconcileHost.id)), false)
+  for (const field of ['requestId','identityHash','bootId','prepareHash','expectedPlanHash','startedAt','deadline'])
+    assert.equal(reconciliationComplete[field], originalReconciliation[field], 'original evidence must remain unchanged: ' + field)
+  assert.equal(reconcileRemote.reboots, 1)
+  assert.equal(reconcileRemote.rollbacks, 0)
+
+  const oldAgent = await create('x86_64')
+  await prisma.hostAgent.update({ where: { hostId: oldAgent.id }, data: { capabilities: [] } })
+  await prepareAutomaticHostKernelMaintenance(oldAgent.id, deps)
+  assert.equal((await state(oldAgent.id)).maintenance, undefined)
+  assert.equal((await state(oldAgent.id)).kernel.status, 'waiting-channel')
+  assert.equal(remotes.get(oldAgent.id)!.reboots, 0)
+
   const unaccepted = await create('x86_64')
   await inspectAutomaticHostKernelMaintenance(unaccepted.id, { ...deps, accepted: () => false })
   const unacceptedState = await state(unaccepted.id), unacceptedBoot = remotes.get(unaccepted.id)!.boot
@@ -441,7 +494,7 @@ try {
   const heartbeatHost = await create('x86_64'), preparing = deferred(), releasePrepare = deferred()
   const secret = generateAgentSecret()
   const heartbeatAgent = await prisma.hostAgent.update({ where: { hostId: heartbeatHost.id }, data: {
-    agentId: generateAgentId(), secretHash: hashAgentSecret(secret), secretEncrypted: encryptSensitiveData(secret), lastSeenAt: null,
+    agentId: generateAgentId(), secretHash: hashAgentSecret(secret), secretEncrypted: encryptSensitiveData(secret), lastSeenAt: new Date(Date.now()-30000),
   } })
   for (const name of ['authenticate', 'authenticateAdmin']) app.decorate(name, async (request: any) => {
     request.user = { id: admin!.id, sid: prefix, iat: Math.floor(Date.now() / 1000) + 1 }
@@ -459,7 +512,7 @@ try {
   let heartbeat: Promise<unknown> | undefined, heartbeatTimer: ReturnType<typeof setTimeout> | undefined
   try {
     await enteredInspection(preparing, waitingPrepare)
-    const payload = { version: 'kernel-lock-fixture', runtime: { goos: 'linux', goarch: 'amd64' },
+    const payload = { version: 'kernel-lock-fixture', capabilities: ['maintenance-coordination-v2'], runtime: { goos: 'linux', goarch: 'amd64' },
       metrics: { heartbeatIntervalSeconds: 30, bootId: remotes.get(heartbeatHost.id)!.boot } }
     const timestamp = String(Date.now()), nonce = randomUUID(), bodyHash = createAgentBodyHash(payload)
     heartbeat = app.inject({ method: 'POST', url: '/agent/heartbeat', payload, headers: {
@@ -478,6 +531,7 @@ try {
     const live = await prisma.hostAgent.findUniqueOrThrow({ where: { hostId: heartbeatHost.id } })
     assert.equal(live.id, heartbeatAgent.id); assert.equal(live.agentId, heartbeatAgent.agentId)
     assert.equal(live.secretHash, heartbeatAgent.secretHash); assert.ok(live.lastSeenAt)
+    assert.ok(live.lastSeenAt > heartbeatAgent.lastSeenAt!)
     assert.equal(remotes.get(heartbeatHost.id)!.reboots, 0)
   } finally {
     clearTimeout(heartbeatTimer); releasePrepare.resolve()

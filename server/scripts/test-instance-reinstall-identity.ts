@@ -45,7 +45,7 @@ const remote = createServer({ key: await readFile(keyPath), cert, ca: cert, requ
     let raw = ''; for await (const chunk of req) raw += chunk
     const body = raw ? JSON.parse(raw) : {}
     if (path === '/1.0') return ok({ api_version: '1.0' })
-    if (path === '/1.0/operations?recursion=1') return ok(mode === 'expired-busy' ? { running: [{ id: randomUUID(), status: 'Running', resources: { instances: [`/1.0/instances/${originalName}`] } }] } : mode === 'expired-malformed' ? { running: ['unreadable'] } : {})
+    if (path === '/1.0/operations?recursion=1' || path === '/1.0/operations?recursion=1&all-projects=true') return ok(mode === 'expired-busy' ? { running: [{ id: randomUUID(), status: 'Running', resources: { instances: [`/1.0/instances/${originalName}`] } }] } : mode === 'expired-malformed' ? { running: ['unreadable'] } : {})
     if (path.startsWith(rebuildOperation + '/wait')) {
       if (mode === 'failed-operation') return ok({ status: 'Failure', status_code: 400, err: 'image download failed' })
       return fail(500, 'fixture lost operation waiter')

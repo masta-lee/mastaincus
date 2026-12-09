@@ -359,7 +359,7 @@ jobs:
           retention-days: 30
 
   legacy-agent-upgrade:
-    name: 原Agent首升 (${{ matrix.arch }}, ${{ matrix.scenario }})
+    name: 原Agent首升 (${{ matrix.baseline_version }}, ${{ matrix.arch }}, ${{ matrix.scenario }})
     needs: [build, preview-agent]
     if: always() && needs.build.result == 'success' && (github.ref_type == 'tag' || needs.preview-agent.result == 'success')
     runs-on: ${{ matrix.runner }}
@@ -367,25 +367,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        baseline_version: [v1.0.17, v1.0.18]
+        arch: [amd64, arm64]
+        scenario: [normal, empty-lock, bad-response-mac]
+        exclude:
+          - baseline_version: v1.0.18
+            scenario: empty-lock
         include:
           - arch: amd64
             runner: ubuntu-24.04
-            scenario: normal
           - arch: arm64
             runner: ubuntu-24.04-arm
-            scenario: normal
-          - arch: amd64
-            runner: ubuntu-24.04
-            scenario: empty-lock
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-            scenario: empty-lock
-          - arch: amd64
-            runner: ubuntu-24.04
-            scenario: bad-response-mac
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-            scenario: bad-response-mac
     permissions:
       contents: read
     steps:
@@ -398,30 +390,33 @@ jobs:
         with:
           name: incudal-preview-agent
           path: preview-agent
-      - name: Read immutable formal Agent17 baseline
+      - name: Read immutable formal Agent baseline
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -- old-agent
           release_arch=x86_64; if [[ '${{ matrix.arch }}' == arm64 ]]; then release_arch=aarch64; fi
-          gh release download agent-v1.0.17 --repo "$GITHUB_REPOSITORY" --pattern "incudal-agent-${release_arch}-v1.0.17" --pattern publisher-manifest.json --dir old-agent
+          baseline_version='${{ matrix.baseline_version }}'
+          case "$baseline_version" in v1.0.17|v1.0.18) ;; *) exit 1 ;; esac
+          gh release download "agent-${baseline_version}" --repo "$GITHUB_REPOSITORY" --pattern "incudal-agent-${release_arch}-${baseline_version}" --pattern publisher-manifest.json --dir old-agent
       - name: Verify formal target when running the final tag
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -- formal-agent
-          gh release download agent-v1.0.18 --repo "$GITHUB_REPOSITORY" --pattern 'incudal-agent-*' --pattern publisher-manifest.json --dir formal-agent
+          target_version=$(cat agent/VERSION)
+          gh release download "agent-${target_version}" --repo "$GITHUB_REPOSITORY" --pattern 'incudal-agent-*' --pattern publisher-manifest.json --dir formal-agent
           node scripts/prepare-formal-agent-preview.mjs formal-agent preview-agent
       - name: Run real old ELF, signed supervisor, systemd and authenticated health
         run: |
           node_bin=$(command -v node)
           release_arch=x86_64; if [[ '${{ matrix.arch }}' == arm64 ]]; then release_arch=aarch64; fi
-          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted python3 -I scripts/smoke-legacy-agent-supervised-upgrade.py --old-elf "$PWD/old-agent/incudal-agent-${release_arch}-v1.0.17" --old-publisher "$PWD/old-agent/publisher-manifest.json" --preview "$PWD/preview-agent" --source-commit '${{ github.sha }}' --architecture '${{ matrix.arch }}' --case '${{ matrix.scenario }}' --node "$node_bin" --proof "$PWD/native-agent-proof.json"
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted python3 -I scripts/smoke-legacy-agent-supervised-upgrade.py --old-elf "$PWD/old-agent/incudal-agent-${release_arch}-${{ matrix.baseline_version }}" --old-publisher "$PWD/old-agent/publisher-manifest.json" --preview "$PWD/preview-agent" --source-commit '${{ github.sha }}' --architecture '${{ matrix.arch }}' --case '${{ matrix.scenario }}' --node "$node_bin" --proof "$PWD/native-agent-proof.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: native-agent-upgrade-${{ matrix.arch }}-${{ matrix.scenario }}
+          name: native-agent-upgrade-${{ matrix.baseline_version }}-${{ matrix.arch }}-${{ matrix.scenario }}
           path: native-agent-proof.json
 
   fresh-install:
@@ -541,6 +536,30 @@ jobs:
             runner: ubuntu-24.04-arm
             baseline_version: v1.8.15
             scenario: rollback
+          - arch: amd64
+            runner: ubuntu-latest
+            baseline_version: v1.8.16
+            scenario: clean
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.16
+            scenario: clean
+          - arch: amd64
+            runner: ubuntu-latest
+            baseline_version: v1.8.16
+            scenario: migrated-atomic
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.16
+            scenario: migrated-atomic
+          - arch: amd64
+            runner: ubuntu-latest
+            baseline_version: v1.8.16
+            scenario: rollback
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.16
+            scenario: rollback
     permissions:
       contents: read
     steps:
@@ -560,10 +579,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           baseline_version='${{ matrix.baseline_version }}'
-          case "$baseline_version" in v1.8.14|v1.8.15) ;; *) exit 1 ;; esac
+          case "$baseline_version" in v1.8.14|v1.8.15|v1.8.16) ;; *) exit 1 ;; esac
           legacy_archive="incudal-${baseline_version}-linux-${{ matrix.arch }}.tar.gz"
           legacy_patterns=(--pattern "$legacy_archive" --pattern "$legacy_archive.sha256")
-          if [[ "$baseline_version" == v1.8.15 ]]; then legacy_patterns+=(--pattern "$legacy_archive.sig"); fi
+          if [[ "$baseline_version" != v1.8.14 ]]; then legacy_patterns+=(--pattern "$legacy_archive.sig"); fi
           legacy_download_root="$(mktemp -d "$RUNNER_TEMP/incudal-legacy-download.XXXXXXXX")"
           trap 'rm -rf -- "$legacy_download_root"' EXIT
           legacy_download_succeeded=false
@@ -584,10 +603,10 @@ jobs:
             exit 1
           fi
           (cd "$legacy_attempt_dir" && sha256sum --check "$legacy_archive.sha256")
-          if [[ "$baseline_version" == v1.8.15 ]]; then test -s "$legacy_attempt_dir/$legacy_archive.sig"; fi
+          if [[ "$baseline_version" != v1.8.14 ]]; then test -s "$legacy_attempt_dir/$legacy_archive.sig"; fi
           mkdir -- old-artifact
           mv -- "$legacy_attempt_dir/$legacy_archive" "$legacy_attempt_dir/$legacy_archive.sha256" old-artifact/
-          if [[ "$baseline_version" == v1.8.15 ]]; then mv -- "$legacy_attempt_dir/$legacy_archive.sig" old-artifact/; fi
+          if [[ "$baseline_version" != v1.8.14 ]]; then mv -- "$legacy_attempt_dir/$legacy_archive.sig" old-artifact/; fi
       - name: 原worker升级至新包并核身份和校时
         run: |
           package=$(find "$PWD/upgrade-artifact" -maxdepth 1 -name '*.tar.gz' -type f)

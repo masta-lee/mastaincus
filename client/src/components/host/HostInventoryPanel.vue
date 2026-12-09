@@ -90,6 +90,10 @@ const removeHost = ref<ManagedHost | null>(null)
 const replacement = ref<{ id: number; name: string } | null>(null)
 const recoveryHost = ref<ManagedHost | null>(null)
 const hardeningHost = ref<ManagedHost | null>(null)
+const inventoryObservedAt=ref(''),hardeningObservedAt=ref('')
+watch(hardeningHost,()=>{hardeningObservedAt.value=inventoryObservedAt.value})
+const hardeningHeartbeat=computed(()=>hardeningHost.value?{lastSeenAt:hardeningHost.value.agentLastSeenAt,status:hardeningHost.value.status,observedAt:failed.value?'':hardeningObservedAt.value}:undefined)
+const hardeningReadiness=computed(()=>hardeningHost.value?{stock:hardeningHost.value.stock,observedAt:failed.value?'':hardeningObservedAt.value}:undefined)
 const recoveryTargets = ref<ManagedHost[]>([])
 function openBatchRecovery(targets: ManagedHost[]) { recoveryTargets.value = targets.filter(host => host.poolFaulted) }
 const publicIpHost = ref<ManagedHost | null>(null)
@@ -260,6 +264,8 @@ async function refresh() {
       regionGroupId: regionGroup.value === '' ? undefined : regionGroup.value, stock: stock.value || undefined })
     if (disposed || !specActive.value || current !== sequence || !authentication.current()) return
     hosts.value = result.hosts; total.value = result.total
+    inventoryObservedAt.value=new Date().toISOString()
+    if(hardeningHost.value){const latest=result.hosts.find(host=>host.id===hardeningHost.value?.id);if(latest)hardeningHost.value=latest}
     for (const host of result.hosts) {
       if (!host.portProtocol || protocolRequests.get(host.id) !== host.portProtocol.requested) continue
       if (host.portProtocol.status === 'applied') {
@@ -505,7 +511,7 @@ defineExpose({ refresh, findHost })
     </div>
 
     <HostReplacementModal v-if="replacement" :instance-id="replacement.id" :instance-name="replacement.name" @close="replacement = null" @changed="refresh" />
-    <HostHardeningDetails v-if="hardeningHost" :host-id="hardeningHost.id" :host-name="hardeningHost.name" :initial="hardeningHost.securityHardening" @close="hardeningHost = null" />
+    <HostHardeningDetails v-if="hardeningHost" :host-id="hardeningHost.id" :host-name="hardeningHost.name" :initial="hardeningHost.securityHardening" :heartbeat="hardeningHeartbeat" :readiness="hardeningReadiness" @close="hardeningHost = null" />
     <HostPublicIpModal v-if="publicIpHost" :host-id="publicIpHost.id" :host-name="publicIpHost.name" @close="publicIpHost = null" @changed="refresh" />
     <HostProtocolBatchModal v-if="protocolTargets.length" :hosts="protocolTargets" @close="protocolTargets = []" @submitted="protocolsSubmitted" />
     <HostRecoveryModal v-if="recoveryHost" :host-id="recoveryHost.id" :host-name="recoveryHost.name" @close="recoveryHost = null" @changed="refresh" />

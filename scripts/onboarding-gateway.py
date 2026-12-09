@@ -19,6 +19,11 @@ import hashlib
 import base64
 import sys
 import stat
+import ssl
+import http.client
+import http.server
+import socketserver
+import threading
 
 INTERFACE = "incudal-mgmt"
 CONFIG = pathlib.Path("/etc/wireguard") / (INTERFACE + ".conf")
@@ -26,6 +31,8 @@ STATE = pathlib.Path("/var/lib/incudal-onboarding")
 MANAGEMENT_PUBLIC_KEY = pathlib.Path("/root/.ssh/incudal-host-management.pub")
 DNS_TOOLS = pathlib.Path('/usr/local/libexec/incudal-onboarding-dns')
 MAINTENANCE_MODULE_LIMITS = {'host-security-maintenance.py': 65536, 'host-kernel-maintenance.py': 128 * 1024}
+KERNEL_RECONCILIATION_MODULE = 'host-kernel-reconciliation.py'
+KERNEL_RECONCILIATION_LIMIT = 65536
 
 
 def harden_host(job, control):
@@ -376,7 +383,7 @@ def maintain_host(job, control):
     fields={'action','nodeId','requestId','identityHash','bootId','prepareHash','recipe','architecture','expiresAt','customers'}
     if set(operation)!=fields|({'expectedPlanHash'} if kernel else set()):raise ValueError('invalid operation')
     recipes=['alpine-kernel-patch-v1'] if kernel else ['alpine-apparmor-extlinux-v1','alpine-apparmor-grub-v1']
-    actions=['inspect','prepare','status','reboot','rollback','verify'] if kernel else ['prepare','status','reboot','rollback','restore-customers']
+    actions=['inspect','prepare','status','reboot','rollback','verify','reconcile','complete'] if kernel else ['prepare','status','reboot','rollback','restore-customers']
     if operation['nodeId']!=job or operation['recipe'] not in recipes or operation['action'] not in actions:raise ValueError('invalid operation')
     if type(operation['expiresAt']) is not int or not time.time()*1000<operation['expiresAt']<=time.time()*1000+60000:raise ValueError('expired maintenance')
     if any(not isinstance(operation[key],str) or not re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}',operation[key]) for key in ['nodeId','requestId','bootId']):raise ValueError('invalid identity')
@@ -400,6 +407,11 @@ def maintain_host(job, control):
     if allowed.get(peer)!=str(address)+'/32':raise ValueError('route mismatch')
     source=read_protected_state(DNS_TOOLS/'host-security-maintenance.py',65536,complete=True)
     kernel_source=read_protected_state(DNS_TOOLS/'host-kernel-maintenance.py',MAINTENANCE_MODULE_LIMITS['host-kernel-maintenance.py'],complete=True)
+    reconciliation_source=None
+    if b'MAINTENANCE_COORDINATION' in kernel_source:
+        try: reconciliation_source=read_protected_state(DNS_TOOLS/KERNEL_RECONCILIATION_MODULE,KERNEL_RECONCILIATION_LIMIT,complete=True)
+        except FileNotFoundError: pass
+    if kernel and operation['action'] in ['reconcile','complete'] and not reconciliation_source: raise GatewayOperationError('HARDENING_KERNEL_CHANNEL_UPGRADE_REQUIRED')
     scan=subprocess.run(['ssh-keyscan','-T','5','-p',str(request['sshPort']),'-t','ed25519,rsa,ecdsa',str(address)],capture_output=True,timeout=15,check=False)
     known=verified_host_scan(scan,request['sshFingerprint'])
     with tempfile.TemporaryDirectory(prefix='incudal-maintenance-',dir='/root') as directory:
@@ -411,6 +423,7 @@ def maintain_host(job, control):
         # Execute the fixed packaged module, not a caller-provided script.
         apparmor_encoded=base64.b64encode(source).decode()
         kernel_encoded=base64.b64encode(kernel_source).decode()
+        reconciliation_encoded=base64.b64encode(reconciliation_source).decode() if reconciliation_source else ''
         script=("import base64,json,re\nREQUEST=json.loads(base64.b64decode("+repr(encoded)+"))\n"
           "try:\n kernel_scope={'__name__':'incudal_kernel_fixed'}\n"
           " exec(compile(base64.b64decode("+repr(kernel_encoded)+"),'incudal-host-kernel-maintenance.py','exec'),kernel_scope)\n"
@@ -420,8 +433,17 @@ def maintain_host(job, control):
           " kernel_scope['APPARMOR_JOURNAL_GUARD']=apparmor_scope['assert_apparmor_idle']\n"
           " if callable(apparmor_scope.get('kernel_prefix_sources')):kernel_scope['SOURCE_PLANNER']=lambda *args:apparmor_scope['kernel_prefix_sources'](kernel_scope,*args)\n"
           " if callable(apparmor_scope.get('kernel_prefix_bind')):apparmor_scope['kernel_prefix_bind'](kernel_scope)\n"
-          " scope=kernel_scope if REQUEST['recipe']=='alpine-kernel-patch-v1' else apparmor_scope\n"
-          " print(json.dumps(scope['execute'](REQUEST)))\n"
+          " recovery_scope={'__name__':'incudal_kernel_reconciliation_fixed'}\n"
+          " RECOVERY_SOURCE=base64.b64decode("+repr(reconciliation_encoded)+")\n"
+          " if RECOVERY_SOURCE:exec(compile(RECOVERY_SOURCE,'incudal-host-kernel-reconciliation.py','exec'),recovery_scope)\n"
+          " if RECOVERY_SOURCE:\n"
+          "  original_guard=apparmor_scope['KERNEL_JOURNAL_GUARD']\n"
+          "  apparmor_scope['KERNEL_JOURNAL_GUARD']=lambda value:(recovery_scope['agent_owner_allowed'](kernel_scope,value),original_guard(value))[-1]\n"
+          " if REQUEST['recipe']=='alpine-kernel-patch-v1' and RECOVERY_SOURCE:result=recovery_scope['execute'](kernel_scope,REQUEST)\n"
+          " else:\n"
+          "  scope=kernel_scope if REQUEST['recipe']=='alpine-kernel-patch-v1' else apparmor_scope\n"
+          "  result=scope['execute'](REQUEST)\n"
+          " print(json.dumps(result))\n"
           "except Exception as error:\n code=str(error);print(json.dumps({'error':code if re.fullmatch('HARDENING_[A-Z_]{1,90}',code) else 'HARDENING_PREPARE_FAILED'}));raise SystemExit(1)\n")
         result=subprocess.run(command,input=script.encode(),capture_output=True,timeout=55000/1000,check=False)
         if len(result.stdout)>8192:raise GatewayOperationError('HARDENING_PREPARE_FAILED')
@@ -441,7 +463,7 @@ def maintain_host(job, control):
               'HARDENING_KERNEL_HOST_OCCUPIED','HARDENING_KERNEL_HOST_BUSY','HARDENING_KERNEL_PACKAGE_PLAN_CHANGED',
               'HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN','HARDENING_KERNEL_PACKAGE_POLICY_UNKNOWN','HARDENING_KERNEL_WORLD_CONSTRAINT',
               'HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE','HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED','HARDENING_KERNEL_TOOLS_REQUIRED',
-              'HARDENING_KERNEL_PREPARE_INCOMPLETE','HARDENING_KERNEL_PREPARE_CHANGED','HARDENING_KERNEL_BOOT_UNCONFIRMED',
+              'HARDENING_KERNEL_PREPARE_INCOMPLETE','HARDENING_KERNEL_PREPARE_CHANGED','HARDENING_KERNEL_PACKAGE_INVENTORY_CHANGED','HARDENING_KERNEL_RECONCILIATION_REQUIRED','HARDENING_KERNEL_RECONCILIATION_INVALID','HARDENING_MAINTENANCE_OWNER_CONFLICT','HARDENING_KERNEL_CHANNEL_UPGRADE_REQUIRED','HARDENING_KERNEL_BOOT_UNCONFIRMED',
               'HARDENING_KERNEL_REBOOT_UNCONFIRMED','HARDENING_KERNEL_ROLLBACK_INCOMPLETE','HARDENING_KERNEL_ROLLBACK_BOOT_UNCONFIRMED',
               'HARDENING_KERNEL_CLOCK_UNREADY','HARDENING_KERNEL_DNS_UNREADY','HARDENING_KERNEL_INCUS_UNREADY',
               'HARDENING_ADMIN_REQUIRED','HARDENING_IDENTITY_MISSING','HARDENING_KERNEL_ARCHIVE_CONFLICT',
@@ -526,6 +548,22 @@ def maintenance_capability():
         # A missing/unsafe module must not break legacy DNS or gateway status.
         return {}
     return {'maintenanceProtocolVersion': 2, 'maintenanceModuleHashes': hashes}
+
+
+def kernel_reconciliation_capability():
+    try:
+        source = read_protected_state(DNS_TOOLS / KERNEL_RECONCILIATION_MODULE, KERNEL_RECONCILIATION_LIMIT, complete=True)
+        if not source: return {}
+        return {'kernelReconciliationVersion': 1, 'kernelReconciliationModuleHash': hashlib.sha256(source).hexdigest()}
+    except (OSError, ValueError): return {}
+
+
+def maintenance_coordination_capability():
+    try:
+        source = read_protected_state(pathlib.Path(__file__), 131072, complete=True)
+        if not source: return {}
+        return {'maintenanceCoordinationVersion': 2, 'maintenanceCoordinatorHash': hashlib.sha256(source).hexdigest()}
+    except (OSError, ValueError): return {}
 
 
 def install_host_dns(job, control, gateway_public):
@@ -1141,6 +1179,198 @@ def peer_status(control):
     return result
 
 
+HEARTBEAT_CERTS = pathlib.Path('/opt/incudal/server/certs')
+HEARTBEAT_PORT = 9444
+HEARTBEAT_PATH = '/api/agent/heartbeat'
+HEARTBEAT_HEADERS = frozenset(('x-incudal-agent-id', 'x-incudal-timestamp', 'x-incudal-nonce', 'x-incudal-body-sha256', 'x-incudal-signature'))
+
+
+def heartbeat_material(control=None, gateway_public=None):
+    value = json.loads(read_protected_state(HEARTBEAT_CERTS / 'heartbeat-relay.pub', 16384, complete=True), object_pairs_hook=strict_json)
+    if type(value) is not dict or set(value) != {'version', 'platformId', 'url', 'certificate', 'certificateSha256', 'network', 'gatewayPublicKey'} or \
+            type(value['version']) is not int or value['version'] != 1 or type(value['platformId']) is not str or \
+            not re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}', value['platformId']) or \
+            type(value['url']) is not str or not re.fullmatch(r'https://10\.[0-9.]+:9444', value['url']) or \
+            type(value['certificate']) is not str or type(value['certificateSha256']) is not str or \
+            not re.fullmatch(r'[a-f0-9]{64}', value['certificateSha256']) or type(value['gatewayPublicKey']) is not str or \
+            not re.fullmatch(r'[A-Za-z0-9+/]{43}=', value['gatewayPublicKey']) or not any(base64.b64decode(value['gatewayPublicKey'], validate=True)) or type(value['network']) is not str:
+        raise ValueError('invalid heartbeat material')
+    address = ipaddress.IPv4Address(value['url'][8:-5])
+    network = ipaddress.IPv4Network(value['network'], strict=True)
+    if not address in network or not 16 <= network.prefixlen <= 30 or not network.subnet_of(ipaddress.IPv4Network('10.0.0.0/8')) or \
+            control is not None and (address != control.ip or network != control.network) or gateway_public is not None and gateway_public != value['gatewayPublicKey']:
+        raise ValueError('heartbeat gateway changed')
+    certificate = read_protected_state(HEARTBEAT_CERTS / 'heartbeat-relay.crt', 8192, complete=True).decode('ascii')
+    if certificate != value['certificate'] or hashlib.sha256(ssl.PEM_cert_to_DER_cert(certificate)).hexdigest() != value['certificateSha256']:
+        raise ValueError('heartbeat certificate changed')
+    decoded = ssl._ssl._test_decode_cert(str(HEARTBEAT_CERTS / 'heartbeat-relay.crt'))
+    if ('IP Address', str(address)) not in decoded.get('subjectAltName', ()) or ssl.cert_time_to_seconds(decoded['notBefore']) > time.time() or ssl.cert_time_to_seconds(decoded['notAfter']) <= time.time() + 60:
+        raise ValueError('heartbeat certificate unavailable')
+    return value
+
+
+def prepare_heartbeat_relay():
+    import grp
+    # Only the controller that owns the sole loopback backend prepares this
+    # listener. An independent gateway without that backend advertises nothing.
+    environment_path = pathlib.Path('/opt/incudal/.env')
+    if not environment_path.exists(): return {'status': 'waiting-channel', 'code': 'HEARTBEAT_RELAY_CONTROLLER_REQUIRED'}
+    raw = read_protected_state(environment_path, 1024 * 1024, complete=True).decode()
+    environment = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line and not line.startswith('#'))
+    platform = environment.get('GATEWAY_PLATFORM_ID', '')
+    if environment.get('HOST', '127.0.0.1') != '127.0.0.1' or environment.get('PORT', '3001') != '3001' or \
+            not re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}', platform):
+        return {'status': 'waiting-channel', 'code': 'HEARTBEAT_RELAY_CONTROLLER_REQUIRED'}
+    addresses = json.loads(run('ip', '-j', '-4', 'addr', 'show', 'dev', INTERFACE))[0]['addr_info']
+    address = next(a for a in addresses if a['family'] == 'inet')
+    control = ipaddress.ip_interface(str(address['local']) + '/' + str(address['prefixlen']))
+    if not control.network.subnet_of(ipaddress.IPv4Network('10.0.0.0/8')) or not 16 <= control.network.prefixlen <= 30:
+        raise ValueError('unsupported heartbeat network')
+    gateway_public = run('wg', 'show', INTERFACE, 'public-key')
+    certificate_path, key_path = HEARTBEAT_CERTS / 'heartbeat-relay.crt', HEARTBEAT_CERTS / 'heartbeat-relay.key'
+    # The existing certs backup/restore path preserves this independent TLS
+    # identity. Partial or different identities are never overwritten.
+    present = [path.exists() or path.is_symlink() for path in [certificate_path, key_path]]
+    if any(present) and not all(present): raise ValueError('partial heartbeat identity')
+    if not any(present):
+        read_protected_state(environment_path, 1024 * 1024)
+        with tempfile.TemporaryDirectory(prefix='.heartbeat-', dir=str(HEARTBEAT_CERTS)) as directory:
+            candidate = pathlib.Path(directory)
+            process = subprocess.run(['/usr/bin/openssl', 'req', '-x509', '-newkey', 'ed25519', '-nodes', '-days', '365',
+                '-subj', '/CN=Incudal heartbeat relay', '-addext', 'subjectAltName=IP:' + str(control.ip),
+                '-addext', 'extendedKeyUsage=serverAuth', '-keyout', str(candidate / 'key'), '-out', str(candidate / 'cert')],
+                capture_output=True, timeout=10, check=False)
+            if process.returncode: raise ValueError('heartbeat certificate preparation failed')
+            atomic_write(key_path, (candidate / 'key').read_text())
+            atomic_write(certificate_path, (candidate / 'cert').read_text())
+    read_protected_state(key_path, 8192, complete=True)
+    descriptor = os.open(key_path, os.O_RDONLY | os.O_NOFOLLOW)
+    try: os.fchmod(descriptor, 0o600); os.fsync(descriptor)
+    finally: os.close(descriptor)
+    certificate = read_protected_state(certificate_path, 8192, complete=True).decode('ascii')
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(str(certificate_path), str(key_path))
+    material = {'version': 1, 'platformId': platform, 'url': 'https://' + str(control.ip) + ':' + str(HEARTBEAT_PORT),
+        'certificate': certificate, 'certificateSha256': hashlib.sha256(ssl.PEM_cert_to_DER_cert(certificate)).hexdigest(),
+        'network': str(control.network), 'gatewayPublicKey': gateway_public}
+    metadata_path = HEARTBEAT_CERTS / 'heartbeat-relay.pub'
+    if metadata_path.exists() or metadata_path.is_symlink():
+        if heartbeat_material(control, gateway_public) != material: raise ValueError('heartbeat identity conflict')
+    else: atomic_write(metadata_path, json.dumps(material, separators=(',', ':')))
+    gid = grp.getgrnam('incudal').gr_gid
+    for path in [metadata_path, certificate_path]:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try: os.fchown(descriptor, 0, gid); os.fchmod(descriptor, 0o640); os.fsync(descriptor)
+        finally: os.close(descriptor)
+    heartbeat_material(control, gateway_public)
+    unit_path = pathlib.Path('/etc/systemd/system/incudal-heartbeat-relay.service')
+    unit = ('# payincus-heartbeat-relay-v1\n[Unit]\nDescription=Incudal restricted management heartbeat relay\n'
+        'After=network.target wg-quick@incudal-mgmt.service\n[Service]\nType=simple\n'
+        'ExecStart=/usr/bin/python3 -I -B /usr/local/sbin/incudal-onboarding-gateway --heartbeat-relay\n'
+        'Restart=on-failure\nRestartSec=5\nTimeoutStopSec=8\nNoNewPrivileges=true\nProtectSystem=strict\n'
+        'ProtectHome=true\nPrivateTmp=true\nPrivateDevices=true\nProtectKernelTunables=true\nProtectKernelModules=true\n'
+        'RestrictAddressFamilies=AF_INET AF_UNIX\nCapabilityBoundingSet=\nLimitNOFILE=256\nTasksMax=40\nMemoryMax=96M\n'
+        '[Install]\nWantedBy=multi-user.target\n')
+    if unit_path.exists() or unit_path.is_symlink():
+        previous = read_protected_state(unit_path, 8192, complete=True).decode()
+        if not previous.startswith('# payincus-heartbeat-relay-v1\n'): raise ValueError('unrelated heartbeat service')
+    atomic_write(unit_path, unit)
+    run('systemctl', 'daemon-reload')
+    run('systemctl', 'enable', 'incudal-heartbeat-relay.service')
+    run('systemctl', 'restart', 'incudal-heartbeat-relay.service')
+    run('systemctl', 'is-active', 'incudal-heartbeat-relay.service')
+    return {'status': 'prepared', 'version': 1, 'url': material['url'], 'certificateSha256': material['certificateSha256']}
+
+
+class HeartbeatRelayHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def log_message(self, *_): pass  # Never log signed headers or request bodies.
+    def reject(self, status):
+        self.close_connection = True
+        self.send_response(status); self.send_header('Content-Length', '0'); self.send_header('Connection', 'close'); self.end_headers()
+    def do_POST(self):
+        self.close_connection = True
+        if self.path != HEARTBEAT_PATH: return self.reject(404)
+        if not ipaddress.ip_address(self.client_address[0]) in self.server.management_network: return self.reject(403)
+        if len(self.headers) > 20 or sum(len(k) + len(v) for k, v in self.headers.items()) > 8192 or self.headers.get('Transfer-Encoding') is not None:
+            return self.reject(400)
+        length = self.headers.get_all('Content-Length', [])
+        if len(length) != 1 or not re.fullmatch(r'[0-9]{1,7}', length[0]) or not 0 < int(length[0]) <= 1024 * 1024:
+            return self.reject(413)
+        headers = {'Content-Type': 'application/json', 'Host': '127.0.0.1:3001'}
+        for name in HEARTBEAT_HEADERS:
+            values = self.headers.get_all(name, [])
+            if len(values) != 1 or len(values[0]) > 256: return self.reject(400)
+            headers[name] = values[0]
+        body = self.rfile.read(int(length[0]))
+        if len(body) != int(length[0]): return self.reject(400)
+        # A fixed loopback destination and unchanged bytes preserve the normal
+        # Fastify HMAC, nonce, credential status, ordering and response MAC.
+        remaining = self.connection.heartbeat_expires_at - time.monotonic()
+        if remaining <= 0: return self.reject(503)
+        upstream = http.client.HTTPConnection('127.0.0.1', 3001, timeout=remaining)
+        try:
+            upstream.request('POST', HEARTBEAT_PATH, body=body, headers=headers)
+            self.connection.heartbeat_upstream = upstream.sock
+            remaining = self.connection.heartbeat_expires_at - time.monotonic()
+            if remaining <= 0: return self.reject(503)
+            if upstream.sock is not None: upstream.sock.settimeout(remaining)
+            response = upstream.getresponse(); output = response.read(1024 * 1024 + 1)
+            if len(output) > 1024 * 1024: return self.reject(502)
+            self.send_response(response.status)
+            for name in ['Content-Type', 'x-incudal-response-signature', 'Retry-After']:
+                value = response.getheader(name)
+                if value is not None and len(value) <= 256: self.send_header(name, value)
+            self.send_header('Content-Length', str(len(output))); self.send_header('Connection', 'close'); self.end_headers()
+            self.wfile.write(output)
+        except (OSError, http.client.HTTPException): self.reject(503)
+        finally: upstream.close()
+    def do_GET(self): self.reject(404)
+    def do_HEAD(self): self.reject(404)
+    def do_PUT(self): self.reject(405)
+    def do_DELETE(self): self.reject(405)
+    def do_CONNECT(self): self.reject(405)
+
+
+class HeartbeatRelayServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = False
+    request_queue_size = 32
+    def __init__(self, address, network, tls):
+        self.management_network, self.tls, self.slots = network, tls, threading.BoundedSemaphore(32)
+        super().__init__(address, HeartbeatRelayHandler)
+    def get_request(self):
+        connection, address = super().get_request(); connection.settimeout(4)
+        return self.tls.wrap_socket(connection, server_side=True, do_handshake_on_connect=False), address
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False): self.shutdown_request(request); return
+        # A lifetime deadline also bounds clients that trickle individual bytes.
+        def expire():
+            for connection in [request, getattr(request, 'heartbeat_upstream', None)]:
+                if connection is None: continue
+                try: connection.shutdown(2)
+                except OSError: pass
+                connection.close()
+        request.heartbeat_expires_at = time.monotonic() + 4
+        request.heartbeat_deadline = threading.Timer(4, expire); request.heartbeat_deadline.daemon = True
+        request.heartbeat_deadline.start()
+        try: super().process_request(request, address)
+        except Exception: request.heartbeat_deadline.cancel(); self.slots.release(); raise
+    def process_request_thread(self, request, address):
+        try: super().process_request_thread(request, address)
+        finally: request.heartbeat_deadline.cancel(); self.slots.release()
+    def handle_error(self, *_): pass
+
+
+def serve_heartbeat_relay():
+    material = heartbeat_material()
+    read_protected_state(HEARTBEAT_CERTS / 'heartbeat-relay.key', 8192, complete=True)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls.load_cert_chain(str(HEARTBEAT_CERTS / 'heartbeat-relay.crt'), str(HEARTBEAT_CERTS / 'heartbeat-relay.key'))
+    address = str(ipaddress.IPv4Address(material['url'][8:-5]))
+    with HeartbeatRelayServer((address, HEARTBEAT_PORT), ipaddress.ip_network(material['network']), tls) as server:
+        server.serve_forever(poll_interval=0.5)
+
+
 def main():
     os.umask(0o077)
     args = shlex.split(os.environ.get("SSH_ORIGINAL_COMMAND", ""))
@@ -1198,7 +1428,10 @@ def main():
         if route_request:
             print(json.dumps(restore_saved_peer(args[1], control, result['publicKey']))); return
         if args in (["status"], ["peers"], ["recovery-state"]):
-            result.update(maintenance_capability())
+            capability = maintenance_capability()
+            result.update(capability)
+            if capability: result.update(kernel_reconciliation_capability())
+            if capability: result.update(maintenance_coordination_capability())
         if args[0] == "recovery-state":
             result['recovery'] = read_recovery_state(control)
         if args[0] == "peers":
@@ -1216,7 +1449,11 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        if os.geteuid() != 0: raise ValueError('root required')
+        if sys.argv[1:] == ['--prepare-heartbeat-relay']: print(json.dumps(prepare_heartbeat_relay()))
+        elif sys.argv[1:] == ['--heartbeat-relay']: serve_heartbeat_relay()
+        elif sys.argv[1:]: raise ValueError('unsupported local operation')
+        else: main()
     except Exception as error:
         # Fixed codes expose the failed step without keys or raw SSH output.
         code = error.code if isinstance(error, GatewayOperationError) else 'GATEWAY_OPERATION_FAILED'

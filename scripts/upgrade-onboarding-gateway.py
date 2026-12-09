@@ -19,7 +19,7 @@ import time
 STATE = Path('/var/lib/incudal-onboarding')
 HELPER = Path('/usr/local/sbin/incudal-onboarding-gateway')
 TOOLS = Path('/usr/local/libexec/incudal-onboarding-dns')
-NAMES = {'onboarding-gateway.py', 'refresh-host-gateway-endpoint.py', 'install-host-gateway-dns.sh', 'alpine-ssh-security.sh', 'host-security-maintenance.py', 'host-kernel-maintenance.py'}
+NAMES = {'onboarding-gateway.py', 'refresh-host-gateway-endpoint.py', 'install-host-gateway-dns.sh', 'alpine-ssh-security.sh', 'host-security-maintenance.py', 'host-kernel-maintenance.py', 'host-kernel-reconciliation.py'}
 IDENTITY = {'publicKey', 'controlIp', 'network', 'managementSshPublicKey'}
 MAINTENANCE_MODULES = {'host-security-maintenance.py', 'host-kernel-maintenance.py'}
 DEADLINE = None
@@ -122,7 +122,7 @@ def upgrade(request):
         raw = base64.b64decode(value, validate=True)
         # Python accepts CRLF during compilation, but a Linux shebang does not.
         # Reject noncanonical scripts before any identity reads or publication.
-        limit=128*1024 if name=='host-kernel-maintenance.py' else 131072
+        limit=128*1024 if name=='host-kernel-maintenance.py' else 65536 if name=='host-kernel-reconciliation.py' else 131072
         require(0 < len(raw) <= limit and b'\0' not in raw and b'\r' not in raw)
         if name.endswith('.py'):
             compile(raw, name, 'exec')
@@ -145,7 +145,7 @@ def upgrade(request):
         directories(TOOLS)
         # Publish the protocol-advertising entry point last. Interrupted copies
         # leave the old protocol visible and can be resumed with the same pin.
-        for name in ['refresh-host-gateway-endpoint.py', 'install-host-gateway-dns.sh', 'alpine-ssh-security.sh', 'host-kernel-maintenance.py', 'host-security-maintenance.py', 'onboarding-gateway.py']:
+        for name in ['refresh-host-gateway-endpoint.py', 'install-host-gateway-dns.sh', 'alpine-ssh-security.sh', 'host-kernel-maintenance.py', 'host-security-maintenance.py', 'host-kernel-reconciliation.py', 'onboarding-gateway.py']:
             checkpoint()
             target = HELPER if name == 'onboarding-gateway.py' else TOOLS / name
             publish(target, sources[name], 0o755 if target == HELPER else 0o644)
@@ -162,5 +162,7 @@ def upgrade(request):
     require(type(status.get('dnsProtocolVersion')) is int and status['dnsProtocolVersion'] == 2 and
             type(status.get('maintenanceProtocolVersion')) is int and status['maintenanceProtocolVersion'] == 2 and
             type(status.get('maintenanceModuleHashes')) is dict and status['maintenanceModuleHashes'] == hashes)
+    recovery_hash = hashlib.sha256(sources['host-kernel-reconciliation.py']).hexdigest()
+    require(type(status.get('kernelReconciliationVersion')) is int and status['kernelReconciliationVersion'] == 1 and status.get('kernelReconciliationModuleHash') == recovery_hash)
     return {'dnsProtocolVersion': 2, 'maintenanceProtocolVersion': 2, 'maintenanceModuleHashes': hashes,
-            'keysAndRoutesPreserved': True}
+            'kernelReconciliationVersion': 1, 'kernelReconciliationModuleHash': recovery_hash, 'keysAndRoutesPreserved': True}

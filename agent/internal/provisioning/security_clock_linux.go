@@ -265,6 +265,29 @@ func managedHostClockProcess(ctx context.Context) (clockSecurityProcess, error) 
 	return result, nil
 }
 
+func observeHostClockSecurity(ctx context.Context) (bool, string, error) {
+	if _, err := os.Lstat("/etc/chrony/incudal-clock.conf"); os.IsNotExist(err) {
+		return false, "not-managed", nil
+	} else if err != nil {
+		return false, "", err
+	}
+	process, err := managedHostClockProcess(ctx)
+	if errors.Is(err, errManagedClockStopped) {
+		return true, "managed-clock-stopped", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	hash, err := hashCompatFile(ctx, process.binary)
+	if err != nil {
+		return false, "", err
+	}
+	if process.pending {
+		return true, hash + "/activation-required", nil
+	}
+	return false, hash + "/loaded", nil
+}
+
 func repairHostClockSecurity(ctx context.Context, permit *CompatPermit) error {
 	if _, err := os.Stat("/etc/alpine-release"); os.IsNotExist(err) {
 		return nil
@@ -282,7 +305,7 @@ func repairHostClockSecurity(ctx context.Context, permit *CompatPermit) error {
 	if err := repairSecurityPackageSet(ctx, targets, func(ctx context.Context) error { return authorizeEmptySecurityHost(ctx, permit) }); err != nil {
 		return fmt.Errorf("host clock signed package stage: %w", err)
 	}
-	unlocked, err := lock()
+	ctx, unlocked, err := lockMaintenanceTools(ctx)
 	if err != nil {
 		return err
 	}

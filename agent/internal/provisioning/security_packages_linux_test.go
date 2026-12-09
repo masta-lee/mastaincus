@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ func TestNativeSecurityPackageInventoryAndUpdate(t *testing.T) {
 	if os.Getenv("INCUDAL_SYSINFO_COMPAT_TEST") != "disposable" {
 		t.Skip("disposable Alpine root only")
 	}
+	nativePackageMaintenanceEnrollment(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	world, err := os.ReadFile("/etc/apk/world")
@@ -148,6 +150,7 @@ func TestNativeSecurityOldPythonSplit(t *testing.T) {
 	if os.Getenv("INCUDAL_SECURITY_OLD_PYTHON_TEST") != "disposable" {
 		t.Skip("official old Alpine cloud root only")
 	}
+	nativePackageMaintenanceEnrollment(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	output, err := run(ctx, "apk", "info", "-v")
@@ -205,6 +208,22 @@ func nativeSecurityPackagePass(ctx context.Context) error {
 	return repairSecurityPackages(pass)
 }
 
+func nativePackageMaintenanceEnrollment(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		t.Fatal("native package fixture requires disposable root")
+	}
+	for _, path := range []string{"/opt/incudal", maintenanceRoot, "/etc/incudal-onboarding-id"} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatal("native package fixture contains existing management state")
+		}
+	}
+	if err := os.WriteFile("/etc/incudal-onboarding-id", []byte(maintenanceTestNode+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove("/etc/incudal-onboarding-id"); _ = os.RemoveAll(filepath.Clean(maintenanceRoot)) })
+}
+
 func TestSecurityPythonSplitOnlyAdoptsMatchingReviewedCompanion(t *testing.T) {
 	before := map[string]string{"python3": "3.14.10-r2", "openssl": "3.5.7-r0", "linux-virt": "6.12.1-r0"}
 	plan := "(1/2) Upgrading openssl (3.5.7-r0 -> 3.5.9-r0)\n(2/2) Installing python3-ndbm (3.14.10-r2)\nOK: 220 packages"
@@ -234,6 +253,7 @@ func TestNativeSecurityPythonSplitRecovery(t *testing.T) {
 	if os.Getenv("INCUDAL_SYSINFO_COMPAT_TEST") != "disposable" {
 		t.Skip("disposable Alpine root only")
 	}
+	nativePackageMaintenanceEnrollment(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	output, err := run(ctx, "apk", "info", "-v")

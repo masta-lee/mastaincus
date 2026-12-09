@@ -8,14 +8,14 @@ on:
         type: choice
         required: true
         default: kernel
-        options: [kernel, backup-isolation, all]
+        options: [kernel, maintenance, backup-isolation, all]
 
 permissions:
   contents: read
 
 jobs:
   kernel:
-    if: github.repository == 'masta-lee/mastaincus' && github.ref == 'refs/heads/main' && (inputs.validation == 'kernel' || inputs.validation == 'all')
+    if: github.repository == 'masta-lee/mastaincus' && ((github.ref == 'refs/heads/main' && (inputs.validation == 'kernel' || inputs.validation == 'all')) || (inputs.validation == 'maintenance' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/'))))
     name: Full kernel boot and rollback (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -49,6 +49,7 @@ jobs:
       - name: Run original and candidate boots, both rollbacks and subsequent patch
         env:
           TEST_ARCH: ${{ matrix.arch }}
+          PAYINCUS_HOST_MAINTENANCE_VALIDATION: ${{ inputs.validation == 'maintenance' && '1' || '0' }}
         run: python3 -I -B scripts/host-kernel-lab.py "$TEST_ARCH"
       - name: Save the exact native acceptance tuple
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

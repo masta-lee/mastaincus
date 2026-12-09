@@ -15,13 +15,14 @@ export function verifyLegacyUpgradeInputs(oldBinaryPath, oldPublisherPath, previ
   }
   const hash = bytes => createHash('sha256').update(bytes).digest('hex')
   const oldPublisher = JSON.parse(read(oldPublisherPath, 256 * 1024))
-  assert.equal(oldPublisher.version, 'v1.0.17')
-  assert.equal(oldPublisher.sourceCommit, 'f2e0f1837e774164d6ec031ab9709d109d87a127')
+  const originalSources = { 'v1.0.17': 'f2e0f1837e774164d6ec031ab9709d109d87a127', 'v1.0.18': 'fbe4d68acccea5b2ab9494de313a47b2385345ea' }
+  assert.ok(Object.hasOwn(originalSources, oldPublisher.version))
+  assert.equal(oldPublisher.sourceCommit, originalSources[oldPublisher.version])
   const oldBinary = read(oldBinaryPath), old = oldPublisher.files?.['linux-' + architecture]
   assert.ok(old && old.binarySha256 === hash(oldBinary))
-  assert.ok(verifyAgentPackage(oldBinary, 'v1.0.17', architecture, old.signature), 'original published Agent signature required')
+  assert.ok(verifyAgentPackage(oldBinary, oldPublisher.version, architecture, old.signature), 'original published Agent signature required')
   const preview = JSON.parse(read(resolve(previewDirectory, 'manifest.json'), 256 * 1024))
-  assert.equal(preview.version, 'v1.0.18')
+  assert.equal(preview.version, readFileSync(new URL('../agent/VERSION', import.meta.url), 'utf8').trim())
   assert.equal(preview.sourceCommit, sourceCommit)
   assert.deepEqual(Object.keys(preview.files).sort(), ['linux-amd64', 'linux-arm64', 'supervisor-linux-amd64', 'supervisor-linux-arm64'])
   for (const arch of ['amd64', 'arm64']) for (const supervisor of [false, true]) {

@@ -8,9 +8,12 @@ import { execFileSync } from 'node:child_process'
 import { lstatSync, mkdirSync, openSync, closeSync, fstatSync, readFileSync, rmSync, writeSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { verifyAgentPackage } from './agent-package-signature.mjs'
 
 export const EMPTY_LOCK_PROOF_PROTOCOL = 'payincus/agent-empty-upgrade-lock/v1'
 export function buildBootstrapPreparePayload(input) {
+  const currentVersion = input.currentVersion || 'v1.0.17'
+  if (!['v1.0.17','v1.0.18'].includes(currentVersion)) throw new Error('BOOTSTRAP_REQUEST_INVALID')
   if (!/^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/.test(input.targetVersion || '') ||
     !/^https:\/\/[^/@\s]+(?:\/[^\s]*)?$/.test(input.url || '') || !/^[a-f0-9]{64}$/.test(input.expectedCurrentSha256 || '') ||
     !/^[a-f0-9]{64}$/.test(input.targetSha256 || '') || !['amd64', 'arm64'].includes(input.architecture) ||
@@ -18,7 +21,7 @@ export function buildBootstrapPreparePayload(input) {
     throw new Error('BOOTSTRAP_REQUEST_INVALID')
   }
   const payload = {
-    currentVersion: 'v1.0.17',
+    currentVersion,
     expectedCurrentSha256: input.expectedCurrentSha256,
     instruction: {
       available: true, version: input.targetVersion, architecture: input.architecture, url: input.url,
@@ -27,6 +30,7 @@ export function buildBootstrapPreparePayload(input) {
     }
   }
   if (input.emptyLockProof) {
+    if (currentVersion !== 'v1.0.17') throw new Error('EMPTY_LOCK_PROOF_UNSUPPORTED_VERSION')
     const p = input.emptyLockProof
     if (p.protocol !== EMPTY_LOCK_PROOF_PROTOCOL || !Number.isSafeInteger(p.inode) || p.inode <= 0 ||
       !Number.isSafeInteger(p.mode) || (p.mode & 0o600) !== 0o600 || (p.mode & 0o022) !== 0 ||
@@ -69,6 +73,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const file = manifest.files?.[`linux-${arch}`], helper = manifest.files?.[`supervisor-linux-${arch}`]
   if (!file || !helper || helper.sha256 !== probe.sha256) throw new Error('TARGET_SUPERVISOR_MISMATCH')
   const currentProcess = readRunningAgentIdentity('/usr/local/bin/incudal-agent')
+  let currentVersion = 'v1.0.17'
+  if (currentPublisherPath && currentPublisherPath !== 'none') {
+    const publisherFile = lstatSync(currentPublisherPath)
+    if (!publisherFile.isFile() || publisherFile.isSymbolicLink() || publisherFile.nlink !== 1 || publisherFile.uid !== 0 ||
+        publisherFile.mode & 0o022 || publisherFile.size > 256*1024) throw new Error('ORIGINAL_PUBLISHER_UNTRUSTED')
+    const publisher = JSON.parse(readFileSync(currentPublisherPath,'utf8'))
+    const sources = {'v1.0.17':'f2e0f1837e774164d6ec031ab9709d109d87a127','v1.0.18':'fbe4d68acccea5b2ab9494de313a47b2385345ea'}
+    const original = publisher.files?.[`linux-${arch}`]
+    if (!Object.hasOwn(sources,publisher.version) || publisher.sourceCommit !== sources[publisher.version] || !original ||
+        original.binarySha256 !== currentProcess.sha256 || !verifyAgentPackage(readFileSync(`/proc/${currentProcess.pid}/exe`),publisher.version,arch,original.signature))
+      throw new Error('ORIGINAL_PUBLISHER_IDENTITY_MISMATCH')
+    currentVersion = publisher.version
+  }
   const lockPath = '/run/incudal-agent-upgrade.lock'
   let emptyLockProof
   try {
@@ -82,6 +99,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     }
   } catch (error) { if (error?.code !== 'ENOENT') throw error }
   const payload = buildBootstrapPreparePayload({
+    currentVersion,
     targetVersion: manifest.version, architecture: arch, expectedCurrentSha256: currentProcess.sha256,
     url: `${panelUrl.replace(/\/+$/, '')}/api/agent/binary/${encodeURIComponent(file.name)}?v=${encodeURIComponent(manifest.version)}&sha256=${encodeURIComponent(file.sha256)}`,
     targetSha256: file.sha256, targetSignature: file.signature, gzip: file.gzip, size: file.size, emptyLockProof

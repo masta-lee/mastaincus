@@ -88,6 +88,9 @@ const retryNode = ref<OnboardingNode | null>(null)
 const deleteNode = ref<OnboardingNode | null>(null)
 const sshNode = ref<OnboardingNode | null>(null)
 const hardeningNode = ref<OnboardingNode | null>(null)
+const batchesObservedAt=ref(''),hardeningObservedAt=ref('')
+watch(hardeningNode,()=>{hardeningObservedAt.value=batchesObservedAt.value})
+const hardeningHeartbeat=computed(()=>hardeningNode.value?.host?{lastSeenAt:hardeningNode.value.host.agent?.lastSeenAt??null,status:hardeningNode.value.host.status,observedAt:loadFailed.value?'':hardeningObservedAt.value}:undefined)
 const requestId = ref(crypto.randomUUID())
 const batchName = ref('')
 const accountLabel = ref('')
@@ -152,6 +155,8 @@ async function loadBatches() {
     const result = await api.hostOnboarding.list({ page: page.value, search: search.value.trim() })
     if (disposed || sequence !== loadSequence) return
     batches.value = result.batches
+    batchesObservedAt.value=new Date().toISOString()
+    if(hardeningNode.value){const latest=result.batches.flatMap(batch=>batch.nodes).find(node=>node.id===hardeningNode.value?.id);if(latest)hardeningNode.value=latest}
     retirements.value = result.retirements || []; retirementTotal.value = result.retirementTotal || 0
     total.value = result.total
     if (page.value > pageCount.value) { page.value = pageCount.value; void loadBatches(); return }
@@ -388,7 +393,7 @@ onUnmounted(() => { disposed = true; ++addressSequence; clearTimeout(addressTime
         </div>
       </div>
     </div>
-    <HostHardeningDetails v-if="hardeningNode?.hostId" :host-id="hardeningNode.hostId" :host-name="hardeningNode.name" :initial="hardeningNode.host?.securityHardening" @close="hardeningNode = null" />
+    <HostHardeningDetails v-if="hardeningNode?.hostId" :host-id="hardeningNode.hostId" :host-name="hardeningNode.name" :initial="hardeningNode.host?.securityHardening" :heartbeat="hardeningHeartbeat" :readiness="hardeningNode.host?.securityHardening?.readiness" @close="hardeningNode = null" />
     <Teleport to="body">
       <div v-if="showCreate" class="modal-overlay" @keydown.esc="closeCreate">
         <div class="modal-backdrop" @click="closeCreate"></div>

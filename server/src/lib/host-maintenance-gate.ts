@@ -11,8 +11,11 @@ export function hostRebootMaintenanceBlocked(value: unknown): boolean {
   try {
     const recipe = object(maintenance).recipe
     if (recipe !== HOST_KERNEL_MAINTENANCE_RECIPE && !['alpine-apparmor-extlinux-v1', 'alpine-apparmor-grub-v1'].includes(String(recipe))) return true
-    const intent = recipe === HOST_KERNEL_MAINTENANCE_RECIPE ? readHostKernelIntent(maintenance) : readHostMaintenanceIntent(maintenance)
-    return !['verified', 'aborted'].includes(intent.phase)
+    if (recipe === HOST_KERNEL_MAINTENANCE_RECIPE) {
+      const intent = readHostKernelIntent(maintenance)
+      return intent.finalization?.status === 'pending' || !['verified', 'aborted'].includes(intent.phase)
+    }
+    return !['verified', 'aborted'].includes(readHostMaintenanceIntent(maintenance).phase)
   } catch { return true }
 }
 export function hostMaintenanceBlocked(value: unknown): boolean {

@@ -26,7 +26,8 @@ class UpgradeTests(unittest.TestCase):
         self.request = {'identity': self.identity, 'sources': {name: base64.b64encode(raw).decode() for name, raw in self.source.items()}}
         self.files = {upgrade.HELPER: b'# old helper\n'}; self.writes = []
         self.capability = {'maintenanceProtocolVersion': 2,
-                          'maintenanceModuleHashes': {name: hashlib.sha256(self.source[name]).hexdigest() for name in upgrade.MAINTENANCE_MODULES}}
+                          'maintenanceModuleHashes': {name: hashlib.sha256(self.source[name]).hexdigest() for name in upgrade.MAINTENANCE_MODULES},
+                          'kernelReconciliationVersion': 1, 'kernelReconciliationModuleHash': hashlib.sha256(self.source['host-kernel-reconciliation.py']).hexdigest()}
         def publish(path, raw, mode):
             self.writes.append((path, mode)); self.files[path] = raw
         for mock in [patch.object(upgrade, 'directories'), patch.object(upgrade, 'read', side_effect=lambda path, *_: self.files[path]),
@@ -43,7 +44,7 @@ class UpgradeTests(unittest.TestCase):
         result = upgrade.upgrade(self.request)
         self.assertEqual(result, {'dnsProtocolVersion': 2, 'keysAndRoutesPreserved': True, **self.capability})
         self.assertEqual([path for path, _ in self.writes], [upgrade.TOOLS / 'refresh-host-gateway-endpoint.py',
-                         upgrade.TOOLS / 'install-host-gateway-dns.sh', upgrade.TOOLS / 'alpine-ssh-security.sh', upgrade.TOOLS / 'host-kernel-maintenance.py', upgrade.TOOLS / 'host-security-maintenance.py', upgrade.HELPER])
+                         upgrade.TOOLS / 'install-host-gateway-dns.sh', upgrade.TOOLS / 'alpine-ssh-security.sh', upgrade.TOOLS / 'host-kernel-maintenance.py', upgrade.TOOLS / 'host-security-maintenance.py', upgrade.TOOLS / 'host-kernel-reconciliation.py', upgrade.HELPER])
         self.assertEqual(upgrade.upgrade(self.request), result)
         self.assertTrue(all(path == upgrade.HELPER or path.parent == upgrade.TOOLS for path, _ in self.writes))
 
@@ -117,7 +118,9 @@ class UpgradeTests(unittest.TestCase):
                       {'maintenanceProtocolVersion': '2'}, {'maintenanceModuleHashes': False},
                       {'maintenanceModuleHashes': {'host-kernel-maintenance.py': 'a' * 64}},
                       {'maintenanceModuleHashes': {**self.capability['maintenanceModuleHashes'], 'extra.py': 'b' * 64}},
-                      {'maintenanceModuleHashes': {**self.capability['maintenanceModuleHashes'], 'host-kernel-maintenance.py': 'f' * 64}}]:
+                      {'maintenanceModuleHashes': {**self.capability['maintenanceModuleHashes'], 'host-kernel-maintenance.py': 'f' * 64}},
+                      {'kernelReconciliationVersion': None}, {'kernelReconciliationVersion': '1'},
+                      {'kernelReconciliationModuleHash': None}, {'kernelReconciliationModuleHash': 'f' * 64}]:
             with self.subTest(delta=delta), patch.object(upgrade, 'helper_status', return_value={**good, **delta}):
                 with self.assertRaisesRegex(ValueError, 'UPGRADE_FAILED'):
                     upgrade.upgrade(self.request)

@@ -8,16 +8,20 @@ export function sshFingerprint(key: Buffer): string {
   return 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '')
 }
 
-export async function connectOnboardingSsh(config: ConnectConfig, verify: (fingerprint: string) => Promise<boolean>): Promise<Client> {
+export async function connectOnboardingSsh(config: ConnectConfig, verify: (fingerprint: string) => Promise<boolean>, signal?: AbortSignal): Promise<Client> {
   return new Promise((resolve, reject) => {
     const client = new ssh2.Client()
+    const abort = () => { client.destroy(); reject(new OnboardingError('SSH_COMMAND_TIMEOUT')) }
+    signal?.addEventListener('abort', abort, { once: true })
+    client.once('close', () => signal?.removeEventListener('abort', abort))
+    if (signal?.aborted) { abort(); return }
     let ready = false, mismatch = false
     let verificationError: OnboardingError | null = null
     client.on('error', (error: { level?: string }) => {
       if (!ready) { client.destroy(); reject(verificationError || new OnboardingError(mismatch ? 'SSH_HOST_KEY_CHANGED' : error.level === 'client-authentication' ? 'SSH_AUTH_FAILED' : 'SSH_CONNECT_FAILED')) }
     })
     client.once('close', () => { if (!ready) reject(verificationError || new OnboardingError(mismatch ? 'SSH_HOST_KEY_CHANGED' : 'SSH_CONNECT_FAILED')) })
-    client.once('ready', () => { ready = true; resolve(client) })
+    client.once('ready', () => { signal?.removeEventListener('abort', abort); ready = true; resolve(client) })
     try { client.connect({ ...config, username: 'root', readyTimeout: 15000, keepaliveInterval: 15000, keepaliveCountMax: 3,
       hostVerifier: (key: Buffer, callback: (valid: boolean) => void) => {
         verify(sshFingerprint(key)).then(valid => { mismatch = !valid; callback(valid) }).catch(error => {
@@ -73,6 +77,10 @@ export interface OnboardingGateway {
   dnsProtocolVersion?: number
   maintenanceProtocolVersion?: number
   maintenanceModuleHashes?: GatewayMaintenanceModuleHashes
+  kernelReconciliationVersion?: 1
+  kernelReconciliationModuleHash?: string
+  maintenanceCoordinationVersion?: 2
+  maintenanceCoordinatorHash?: string
   recoveryProtocolVersion?: number
   retirementProtocolVersion?: number
 }
@@ -96,6 +104,14 @@ export function readGatewayMaintenanceCapability(raw: Record<string, unknown>):
   return { maintenanceProtocolVersion: 2, maintenanceModuleHashes: {
     'host-security-maintenance.py': hashes['host-security-maintenance.py'],
     'host-kernel-maintenance.py': hashes['host-kernel-maintenance.py'] } }
+}
+
+export function readGatewayKernelReconciliationCapability(raw: Record<string, unknown>):
+  { kernelReconciliationVersion: 1; kernelReconciliationModuleHash: string } | undefined {
+  if (raw.kernelReconciliationVersion === undefined && raw.kernelReconciliationModuleHash === undefined) return undefined
+  if (raw.kernelReconciliationVersion !== 1 || typeof raw.kernelReconciliationModuleHash !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(raw.kernelReconciliationModuleHash)) throw new OnboardingError('GATEWAY_MAINTENANCE_CAPABILITY_INVALID')
+  return { kernelReconciliationVersion: 1, kernelReconciliationModuleHash: raw.kernelReconciliationModuleHash }
 }
 
 export function validateGatewayResponse(raw: unknown, endpoint: string, sshHost: string): OnboardingGateway {
@@ -149,6 +165,9 @@ export function validateGatewayResponse(raw: unknown, endpoint: string, sshHost:
     managementIp: value.managementIp as string | undefined, managementSshPublicKey: value.managementSshPublicKey, endpoint, sshHost,
     ...(value.dnsProtocolVersion === 2 ? { dnsProtocolVersion: 2 } : {}),
     ...maintenance,
+    ...readGatewayKernelReconciliationCapability(value),
+    ...(value.maintenanceCoordinationVersion === 2 && typeof value.maintenanceCoordinatorHash === 'string' && /^[a-f0-9]{64}$/.test(value.maintenanceCoordinatorHash) ?
+      { maintenanceCoordinationVersion: 2 as const, maintenanceCoordinatorHash: value.maintenanceCoordinatorHash } : {}),
     ...(value.recoveryProtocolVersion === 1 ? { recoveryProtocolVersion: 1 } : {}),
     ...(value.retirementProtocolVersion === 1 ? { retirementProtocolVersion: 1 } : {}) }
 }
@@ -190,12 +209,15 @@ export function gatewaySshHost(endpoint: string, settings = {
   return settings.jumpHost || settings.gatewayHost
 }
 
-export async function gatewayCommand(command = 'status', resolvedEndpoint?: string): Promise<OnboardingGateway> {
+export async function gatewayCommand(command = 'status', resolvedEndpoint?: string, signal?: AbortSignal): Promise<OnboardingGateway> {
   if (!gatewayConfigured()) throw new OnboardingError('GATEWAY_NOT_CONFIGURED')
   const privateKey = await readFile(process.env.ONBOARDING_GATEWAY_KEY_PATH!)
   const client = await connectOnboardingSsh({ host: process.env.ONBOARDING_GATEWAY_HOST!, port: Number(process.env.ONBOARDING_GATEWAY_PORT || 22), privateKey },
-    async fingerprint => fingerprint === process.env.ONBOARDING_GATEWAY_FINGERPRINT)
+    async fingerprint => fingerprint === process.env.ONBOARDING_GATEWAY_FINGERPRINT, signal)
+  const abort = () => client.destroy()
+  signal?.addEventListener('abort', abort, { once: true })
   try {
+    if (signal?.aborted) throw new OnboardingError('SSH_COMMAND_TIMEOUT')
     let raw: unknown
     try { raw = JSON.parse(await sshExec(client, command, '', 30000, ['peers', 'recovery-state'].includes(command) ? 2 * 1024 * 1024 : 65536)) }
     catch (error) { if (error instanceof OnboardingError) throw error; throw new OnboardingError('GATEWAY_RESPONSE_INVALID') }
@@ -203,7 +225,7 @@ export async function gatewayCommand(command = 'status', resolvedEndpoint?: stri
     // Load database-backed endpoint settings only for an actual gateway command.
     const endpoint = resolvedEndpoint ?? await (await import('./onboarding-gateway-endpoint.js')).currentOnboardingGatewayEndpoint()
     return validateGatewayResponse(raw, endpoint, gatewaySshHost(endpoint))
-  } finally { client.end() }
+  } finally { signal?.removeEventListener('abort', abort); client.end() }
 }
 
 export async function restoreGatewayRuntimeRoute(nodeId:string,input:{nodePublicKey:string;managementIp:string;gatewayPublicKey:string;configHash:string;expiresAt:number}) {

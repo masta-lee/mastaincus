@@ -39,7 +39,7 @@ func validCompatPermit(p *CompatPermit) bool {
 		return false
 	}
 	at, e := time.Parse(time.RFC3339Nano, p.ExpiresAt)
-	if e != nil || !at.After(time.Now()) || !at.Before(time.Now().Add(5*time.Minute)) || !guestUUID.MatchString(p.RequestID) || len(p.HostIdentity) != 64 || len(p.Guests) > 1 {
+	if e != nil || !validCompatPermitPurpose(p) || !at.After(time.Now()) || !at.Before(time.Now().Add(5*time.Minute)) || !guestUUID.MatchString(p.RequestID) || len(p.HostIdentity) != 64 || len(p.Guests) > 1 {
 		return false
 	}
 	for _, g := range p.Guests {

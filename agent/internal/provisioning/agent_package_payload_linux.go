@@ -1,0 +1,262 @@
+//go:build linux
+
+package provisioning
+
+import (
+	"archive/tar"
+	"bufio"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"syscall"
+)
+
+type agentPackageFile struct {
+	Kind         byte
+	Mode         int64
+	Size         int64
+	Hash, Target string
+}
+
+func agentPackagePath(name string) (string, error) {
+	name = strings.TrimSuffix(strings.TrimPrefix(name, "./"), "/")
+	if name == "" || len(name) > 4096 || strings.ContainsAny(name, "\x00\r\n\\") || filepath.IsAbs(name) || filepath.Clean(name) != name || name == "." || strings.HasPrefix(name, "../") {
+		return "", errMaintenanceUnknown
+	}
+	path := "/" + name
+	for _, prefix := range []string{"/boot", "/lib/modules", "/etc/incudal-", "/var/lib/incudal-", "/root", "/proc", "/sys", "/dev"} {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") || strings.HasSuffix(prefix, "-") && strings.HasPrefix(path, prefix) {
+			return "", errMaintenanceConflict
+		}
+	}
+	return path, nil
+}
+
+// Read signed APK v2 members without extraction. Unknown formats, unbounded
+// manifests, path escapes and metadata ambiguity are explicit failures.
+func agentPackageManifest(ctx context.Context, source io.Reader, name, version, architecture string) (map[string]agentPackageFile, error) {
+	reader := bufio.NewReader(io.LimitReader(source, 64*1024*1024+1))
+	result, seen := map[string]agentPackageFile{}, map[string]bool{}
+	metadata, signed, members, entries := "", false, 0, 0
+	var total int64
+	for {
+		if _, err := reader.Peek(1); err == io.EOF {
+			break
+		} else if err != nil {
+			return nil, err
+		}
+		members++
+		if members > 4 || ctx.Err() != nil {
+			return nil, errMaintenanceUnknown
+		}
+		compressed, err := gzip.NewReader(reader)
+		if err != nil {
+			return nil, errMaintenanceUnknown
+		}
+		compressed.Multistream(false)
+		limited := &io.LimitedReader{R: compressed, N: 256*1024*1024 + 1 - total}
+		archive := tar.NewReader(limited)
+		for {
+			header, err := archive.Next()
+			if err == io.EOF {
+				break
+			}
+			entries++
+			if err != nil || entries > 20000 || header.Size < 0 || header.Size > 64*1024*1024 || ctx.Err() != nil {
+				compressed.Close()
+				return nil, errMaintenanceUnknown
+			}
+			entry := strings.TrimSuffix(strings.TrimPrefix(header.Name, "./"), "/")
+			if seen[entry] {
+				compressed.Close()
+				return nil, errMaintenanceUnknown
+			}
+			seen[entry] = true
+			regular := header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA
+			if strings.HasPrefix(entry, ".SIGN.") {
+				if signed || !regular || header.Size > 16384 {
+					compressed.Close()
+					return nil, errMaintenanceUnknown
+				}
+				signed = true
+				continue
+			}
+			if entry == ".PKGINFO" {
+				if metadata != "" || !regular || header.Size > 65536 {
+					compressed.Close()
+					return nil, errMaintenanceUnknown
+				}
+				data, err := io.ReadAll(archive)
+				if err != nil {
+					compressed.Close()
+					return nil, err
+				}
+				metadata = string(data)
+				continue
+			}
+			if strings.HasPrefix(entry, ".") {
+				if !strings.Contains(" .pre-install .post-install .pre-upgrade .post-upgrade .trigger ", " "+entry+" ") || !regular || header.Size > 65536 {
+					compressed.Close()
+					return nil, errMaintenanceUnknown
+				}
+				continue
+			}
+			path, err := agentPackagePath(entry)
+			if err != nil || header.Uid != 0 || header.Gid != 0 || header.Mode < 0 || header.Mode > 07777 || header.Typeflag != tar.TypeSymlink && header.Mode&0022 != 0 {
+				compressed.Close()
+				return nil, errMaintenanceUnknown
+			}
+			proof := agentPackageFile{Kind: header.Typeflag, Mode: header.Mode, Size: header.Size}
+			switch header.Typeflag {
+			case tar.TypeReg, tar.TypeRegA:
+				hash := sha256.New()
+				n, err := copyCompatBytes(ctx, hash, archive, header.Size)
+				if err != nil || n != header.Size {
+					compressed.Close()
+					return nil, errMaintenanceUnknown
+				}
+				proof.Hash = hex.EncodeToString(hash.Sum(nil))
+			case tar.TypeDir:
+				if header.Size != 0 {
+					compressed.Close()
+					return nil, errMaintenanceUnknown
+				}
+			case tar.TypeSymlink:
+				if header.Size != 0 || header.Linkname == "" || len(header.Linkname) > 4096 || strings.ContainsAny(header.Linkname, "\x00\r\n\\") {
+					compressed.Close()
+					return nil, errMaintenanceUnknown
+				}
+				proof.Target = header.Linkname
+			case tar.TypeLink:
+				proof.Target, err = agentPackagePath(header.Linkname)
+				if err != nil || header.Size != 0 {
+					compressed.Close()
+					return nil, errMaintenanceUnknown
+				}
+			default:
+				compressed.Close()
+				return nil, errMaintenanceUnknown
+			}
+			result[path] = proof
+		}
+		_, err = io.Copy(io.Discard, limited)
+		total += 256*1024*1024 + 1 - total - limited.N
+		closeErr := compressed.Close()
+		if err != nil || closeErr != nil || limited.N <= 0 || total > 256*1024*1024 {
+			return nil, errMaintenanceUnknown
+		}
+	}
+	fields := map[string]string{}
+	for _, line := range strings.Split(metadata, "\n") {
+		key, value, ok := strings.Cut(line, " = ")
+		if !ok || key != "pkgname" && key != "pkgver" && key != "arch" {
+			continue
+		}
+		if fields[key] != "" {
+			return nil, errMaintenanceUnknown
+		}
+		fields[key] = value
+	}
+	if !signed || len(result) == 0 || fields["pkgname"] != name || fields["pkgver"] != version || fields["arch"] != architecture && fields["arch"] != "noarch" {
+		return nil, errMaintenanceUnknown
+	}
+	return result, nil
+}
+
+func verifyAgentPackageManifest(ctx context.Context, manifest map[string]agentPackageFile) error {
+	for path, expected := range manifest {
+		parent, err := openMaintenanceDirectory(filepath.Dir(path), false, false)
+		if err != nil {
+			return err
+		}
+		parent.Close()
+		info, err := os.Lstat(path)
+		if err != nil {
+			return errMaintenanceUnknown
+		}
+		actual, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || actual.Uid != 0 || actual.Gid != 0 || int64(actual.Mode&07777) != expected.Mode {
+			return errMaintenanceConflict
+		}
+		switch expected.Kind {
+		case tar.TypeDir:
+			if !info.IsDir() {
+				return errMaintenanceConflict
+			}
+		case tar.TypeSymlink:
+			link, err := os.Readlink(path)
+			if err != nil || info.Mode()&os.ModeSymlink == 0 || actual.Nlink != 1 || link != expected.Target {
+				return errMaintenanceConflict
+			}
+		case tar.TypeLink:
+			target, err := os.Lstat(expected.Target)
+			if err != nil || !info.Mode().IsRegular() || !target.Mode().IsRegular() || !os.SameFile(info, target) {
+				return errMaintenanceConflict
+			}
+		default:
+			fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+			if err != nil {
+				return errMaintenanceUnknown
+			}
+			file := os.NewFile(uintptr(fd), "signed-package-current-file")
+			before, err := file.Stat()
+			if err != nil || !before.Mode().IsRegular() || !os.SameFile(info, before) || before.Size() != expected.Size {
+				file.Close()
+				return errMaintenanceConflict
+			}
+			hash := sha256.New()
+			n, err := copyCompatBytes(ctx, hash, file, expected.Size)
+			after, statErr := file.Stat()
+			file.Close()
+			if err != nil || statErr != nil || n != expected.Size || before.ModTime() != after.ModTime() || before.Sys().(*syscall.Stat_t).Ctim != after.Sys().(*syscall.Stat_t).Ctim || hex.EncodeToString(hash.Sum(nil)) != expected.Hash {
+				return errMaintenanceConflict
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func verifyAgentPackagePayloads(ctx context.Context, plan agentPackagePlan) error {
+	cache := filepath.Join("/var/lib/incudal-agent", plan.CacheID)
+	for name, version := range plan.Expected {
+		if plan.Before[name] == version {
+			continue
+		}
+		path := filepath.Join(cache, name+"-"+version+".apk")
+		if plan.CacheFiles[filepath.Base(path)] == "" {
+			return errMaintenanceUnknown
+		}
+		if _, err := runSecurityPackageCommand(ctx, "original-payload-native-signature", "--no-network", "verify", path); err != nil {
+			return err
+		}
+		fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+		if err != nil {
+			return errMaintenanceUnknown
+		}
+		file := os.NewFile(uintptr(fd), "original-signed-package")
+		manifest, err := agentPackageManifest(ctx, file, name, version, map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH])
+		file.Close()
+		if err != nil {
+			return err
+		}
+		if err := verifyAgentPackageManifest(ctx, manifest); err != nil {
+			return fmt.Errorf("HOST_MAINTENANCE_PACKAGE_PAYLOAD_UNCONFIRMED")
+		}
+	}
+	files, err := securityRuntimeCacheSnapshot(ctx, cache)
+	if err != nil || !reflect.DeepEqual(files, plan.CacheFiles) {
+		return errMaintenanceConflict
+	}
+	return nil
+}

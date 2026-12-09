@@ -9,7 +9,7 @@ import { preparePreviewAgent } from './prepare-preview-agent.mjs'
 const [input, output] = process.argv.slice(2)
 assert.ok(input && output)
 const version = (await readFile(new URL('../agent/VERSION', import.meta.url), 'utf8')).trim()
-assert.equal(version, 'v1.0.18')
+assert.match(version, /^v[0-9]+\.[0-9]+\.[0-9]+$/)
 const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
 const mapped = await mkdtemp(join(tmpdir(), 'formal-agent-preview-'))
 try {

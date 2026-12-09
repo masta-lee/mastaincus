@@ -28,6 +28,7 @@ import { startSecurityHardeningWorker, stopSecurityHardeningWorker } from './wor
 import { startHostPublicIpSync, stopHostPublicIpSync } from './services/host-public-ip-sync.js'
 import { startHostPublicIpv6Sync, stopHostPublicIpv6Sync } from './services/host-public-ipv6-sync.js'
 import { startHostOfflineAlertWorker, stopHostOfflineAlertWorker } from './workers/hostOfflineAlertWorker.js'
+import { startHostMaintenanceInstructionWorker, stopHostMaintenanceInstructionWorker } from './services/host-maintenance-instruction-queue.js'
 import { startSystemImageCacheWorker, stopSystemImageCacheWorker } from './workers/systemImageCacheWorker.js'
 import { startPoolResourceReconciliation, stopPoolResourceReconciliation } from './services/pool-resource-reconciliation.js'
 import { startPoolDiskPreparation, stopPoolDiskPreparation } from './services/pool-disk-preparation.js'
@@ -589,7 +590,7 @@ function beginBackgroundShutdown(): Promise<void> {
     stopTicketAutoCloseScheduler(), stopPlatformBackupScheduler(), stopHostNotificationEmailWorker(), stopProxySiteOperationWorker(),
     stopCheckoutWorker(), stopHostOnboardingWorker(), stopHostRepairWorker(), stopSecurityHardeningWorker(),
     stopSystemImageCacheWorker(), stopPoolResourceReconciliation(), stopPoolDiskPreparation(), stopUserCleanupWorker(),
-    stopHostPublicIpSync(), stopHostPublicIpv6Sync(), stopRecoveryReviewWorker(), stopHostOfflineAlertWorker()]).then(results => {
+    stopHostPublicIpSync(), stopHostPublicIpv6Sync(), stopRecoveryReviewWorker(), stopHostOfflineAlertWorker(), stopHostMaintenanceInstructionWorker()]).then(results => {
       const failed = results.find(result => result.status === 'rejected')
       if (failed?.status === 'rejected') throw failed.reason
     })
@@ -625,7 +626,7 @@ await fastify.register(checkoutRoutes)
 fastify.addHook('onClose', async () => { await stopHostOnboardingWorker() })
 fastify.addHook('onClose', stopHostRepairWorker)
 fastify.addHook('onClose', stopSecurityHardeningWorker)
-fastify.addHook('onClose', async () => { await stopHostOfflineAlertWorker() })
+fastify.addHook('onClose', async () => { await stopHostOfflineAlertWorker(); await stopHostMaintenanceInstructionWorker() })
 fastify.addHook('onClose', stopSystemImageCacheWorker)
 fastify.addHook('onClose', stopPoolResourceReconciliation)
 fastify.addHook('onClose', stopPoolDiskPreparation)
@@ -959,6 +960,7 @@ const start = async (): Promise<void> => {
     startHostRepairWorker()
     startSecurityHardeningWorker()
     startHostOfflineAlertWorker()
+    startHostMaintenanceInstructionWorker()
     startSystemImageCacheWorker()
     startPoolResourceReconciliation()
     startPoolDiskPreparation()

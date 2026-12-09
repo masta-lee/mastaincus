@@ -46,6 +46,8 @@ type TabType = 'info' | 'config' | 'images' | 'instances' | 'storage' | 'publicI
 const activeTab = ref<TabType>('info')
 
 interface Host {
+  agentLastSeenAt?:string|null
+  securityHardening?:import('@/types/security-hardening').HardeningView
   managementRepair?: ManagedHost['managementRepair']
   id: number
   name: string
@@ -83,6 +85,8 @@ interface Host {
 }
 
 const host = ref<Host | null>(null)
+const hostObservedAt=ref('')
+const hardeningHeartbeat=computed(()=>host.value?.agentLastSeenAt!==undefined?{lastSeenAt:host.value.agentLastSeenAt,status:host.value.status,observedAt:hostLoadError.value?'':hostObservedAt.value}:host.value?.securityHardening?.heartbeat)
 const loading = ref(true)
 const hostLoadError = ref('')
 let hostReadGeneration = 0, hostReadSequence = 0
@@ -189,6 +193,7 @@ async function loadHost() {
     const detail = res && typeof res === 'object' && 'host' in res ? res.host : res
     if (!isHostDetail(detail, hostId)) throw Error(t('admin.hosts.loadFailed'))
     host.value = detail
+    hostObservedAt.value=new Date().toISOString()
   } catch (err: any) {
     if (current()) hostLoadError.value = t('admin.hosts.loadFailed') + ': ' + (err?.message || String(err))
   } finally {
@@ -539,7 +544,7 @@ const tabs = [
       <!-- Tab Content -->
       <div>
         <HostInfoTab v-if="activeTab === 'info'" :host="host" @refresh="loadHost" />
-        <HostHardeningDetails v-if="isAdmin && showHardening && HostHardeningDetails" :host-id="host.id" :host-name="host.name" @close="showHardening = false" />
+        <HostHardeningDetails v-if="isAdmin && showHardening && HostHardeningDetails" :host-id="host.id" :host-name="host.name" :initial="host.securityHardening" :heartbeat="hardeningHeartbeat" :readiness="host.securityHardening?.readiness" @close="showHardening = false" />
         <MyHostConfigTab v-if="activeTab === 'config'" :host="host" @saved="onConfigSaved" />
         <HostImagesTab v-if="activeTab === 'images'" :host-id="host.id" :host-name="host.name" />
         <HostStorageTab v-if="activeTab === 'storage'" :host-id="host.id" />

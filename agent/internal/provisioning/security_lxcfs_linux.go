@@ -63,11 +63,42 @@ func authorizeEmptySecurityHost(ctx context.Context, permit *CompatPermit) error
 	return nil
 }
 
+func observeLxcfsSecurity(ctx context.Context) (bool, string, error) {
+	hash, err := hashCompatFile(ctx, "/usr/bin/lxcfs")
+	if err != nil {
+		return false, "", err
+	}
+	pid, err := compatStartingDaemon(ctx, "/run/lxcfs.pid", "/usr/bin/lxcfs", hash)
+	if err != nil {
+		pid, err = replacedLxcfsProcess(ctx, "/run/lxcfs.pid", "/usr/bin/lxcfs")
+	}
+	if err != nil {
+		return false, "", err
+	}
+	if pid == 0 {
+		return true, hash + "/stopped", nil
+	}
+	old, err := securityProcessLoaded(ctx, "/proc", pid)
+	if err != nil {
+		return false, "", err
+	}
+	if old {
+		return true, hash + "/activation-required", nil
+	}
+	if err := readProvisioningResourceVisibility(ctx); err != nil {
+		if os.IsNotExist(err) {
+			return true, hash + "/visibility-pending", nil
+		}
+		return false, "", err
+	}
+	return false, hash + "/loaded", nil
+}
+
 func repairLxcfsSecurity(ctx context.Context, permit *CompatPermit) error {
 	if err := repairEmptyRuntimeSecurityPackages(ctx, permit); err != nil {
 		return err
 	}
-	unlock, err := lock()
+	ctx, unlock, err := lockMaintenanceTools(ctx)
 	if err != nil {
 		return err
 	}
@@ -135,6 +166,26 @@ func repairEmptyHostServiceSecurity(ctx context.Context, permit *CompatPermit) e
 	return runEmptyHostSecurityStages(ctx, permit, repairLxcfsSecurity, repairHostClockSecurity, repairEmptyHostDNSSecurity)
 }
 
+func repairRequiredHostServiceSecurity(ctx context.Context, permit *CompatPermit, pending []string) error {
+	wanted := map[string]bool{}
+	for _, kind := range pending {
+		wanted[kind] = true
+	}
+	stages := []func(context.Context, *CompatPermit) error{}
+	// Package changes can invalidate any of these loaded services; the original
+	// recipes still check each process before activating it, under fresh authority.
+	if wanted["lxcfs"] || wanted["packages"] {
+		stages = append(stages, repairLxcfsSecurity)
+	}
+	if wanted["clock"] || wanted["packages"] {
+		stages = append(stages, repairHostClockSecurity)
+	}
+	if wanted["dns"] || wanted["packages"] {
+		stages = append(stages, repairEmptyHostDNSSecurity)
+	}
+	return runEmptyHostSecurityStages(ctx, permit, stages...)
+}
+
 func runEmptyHostSecurityStages(ctx context.Context, permit *CompatPermit, stages ...func(context.Context, *CompatPermit) error) error {
 	var failed []error
 	for _, stage := range stages {
@@ -165,7 +216,7 @@ func repairEmptyHostDNSSecurity(ctx context.Context, permit *CompatPermit) error
 	// Incus owns its DNS subprocess, leases and network configuration. Reuse
 	// its same-binary graceful reload under the exact empty-host fence instead
 	// of killing dnsmasq or constructing a replacement command from YAML.
-	unlock, err := lock()
+	ctx, unlock, err := lockMaintenanceTools(ctx)
 	if err != nil {
 		return err
 	}

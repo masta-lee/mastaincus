@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Fixed, empty-host Alpine kernel patch transaction.
-
-Only the authenticated onboarding gateway supplies this exact JSON protocol.
-Package names, paths, boot arguments and shell commands are never caller input.
-The kernel journal is separate from AppArmor; the root lock is shared. Native
-VM boot acceptance is a controller gate, not inferred from an install receipt.
+"""Fixed empty-host kernel transaction, authenticated gateway only.
+No caller paths/commands; shared root lock, separate immutable journal.
+Native boot acceptance remains a controller gate.
 """
 import fcntl
 import base64
@@ -41,6 +38,7 @@ MAX_TREE_FILES = 20000
 MAX_JOURNAL_BYTES = 32 * 1024 * 1024
 LOCK_FD = None
 APPARMOR_JOURNAL_GUARD = None; SOURCE_PLANNER = None; FETCH = None
+MAINTENANCE_COORDINATION = None; PACKAGE_DRIFT_PROOF = None
 
 
 def fail(code='HARDENING_KERNEL_JOURNAL_CONFLICT'):
@@ -1063,7 +1061,7 @@ def boot_baseline(flavor, running):
         result['deviceTree'] = dtb_tree(flavor)
     return result
 
-# Incus: local UNIX only; the CLI remote is mutable.
+# Incus uses local UNIX only.
 def local_incus(path, value=None, daemon=None):
     socket_path = Path('/var/lib/incus/unix.socket')
     protected(socket_path.parent, directory=True)
@@ -1930,6 +1928,7 @@ def save_journal(state, value):
     identity(value)
     validate_journal(state)
     atomic(ROOT / 'kernel-maintenance.json', encoded(state))
+    if callable(MAINTENANCE_COORDINATION): MAINTENANCE_COORDINATION(state, value, True)
 
 
 def verify_original_backups(state):
@@ -2200,8 +2199,7 @@ def runtime_services(state, value):
     offset = re.search(r'^System time\s*:\s*([0-9.]+) seconds (?:fast|slow) of NTP time\s*$', tracking, re.M)
     if not re.search(r'^Leap status\s*:\s*Normal\s*$', tracking, re.M) or not offset or abs(float(offset[1])) > 5:
         fail('HARDENING_KERNEL_CLOCK_UNREADY')
-    # The controller may be IPv4-only; host DNS check never assumes gateway
-    # IPv6. This probes the existing resolver without changing any network.
+    # IPv4-only controller supported; do not change the resolver.
     current_request(value)
     if not socket.getaddrinfo('dl-cdn.alpinelinux.org', 443, socket.AF_INET, socket.SOCK_STREAM):
         fail('HARDENING_KERNEL_DNS_UNREADY')
@@ -2214,10 +2212,14 @@ def verify_prepared(state, value):
         fail('HARDENING_KERNEL_PREPARE_CHANGED')
     check_fixed_baseline(transaction)
     check_original_cache(state, value)
-    if installed_packages(value) != transaction['expectedInstalled'] or \
-            {path: file_proof(Path(path)) for path in transaction['baseline']['artifacts']} != transaction['candidateArtifacts'] or \
-            module_manifest(Path('/lib/modules') / state['plan']['candidateRelease'], flavor=state['plan']['flavor']) != transaction['candidateModules']:
-        fail('HARDENING_KERNEL_PREPARE_CHANGED')
+    current = installed_packages(value)
+    if current != transaction['expectedInstalled']:
+        if not callable(PACKAGE_DRIFT_PROOF): fail('HARDENING_KERNEL_PACKAGE_INVENTORY_CHANGED')
+        PACKAGE_DRIFT_PROOF(state, value, current)
+    if {path: file_proof(Path(path)) for path in transaction['baseline']['artifacts']} != transaction['candidateArtifacts']:
+        fail('HARDENING_KERNEL_BOOT_FILES_CHANGED')
+    if module_manifest(Path('/lib/modules') / state['plan']['candidateRelease'], flavor=state['plan']['flavor']) != transaction['candidateModules']:
+        fail('HARDENING_KERNEL_MODULES_CHANGED')
     verify_package_metadata(transaction)
     verify_dtb_tree(transaction)
     runtime_services(state, value)
@@ -2378,7 +2380,7 @@ def archive_source_only(directory, value):
     target = ROOT / ('kernel-source-only-' + value['requestId'] + '-' + str(int(time.time() * 1000)))
     if target.exists() or target.is_symlink():
         fail('HARDENING_KERNEL_ARCHIVE_CONFLICT')
-    # Before preparation.json no package/boot write; preserve residue and the same signed plan.
+    # Preserve pre-write residue and the signed plan.
 
     os.rename(directory, target)
     sync_directory(ROOT)
@@ -2405,6 +2407,7 @@ def execute(raw):
         journal = ROOT / 'kernel-maintenance.json'
         state = validate_journal(strict_json(read(journal, private=True, limit=MAX_JOURNAL_BYTES))) if journal_present(journal) else None
         matching = state is not None and state['identity'] == identity_fields(value)
+        if callable(MAINTENANCE_COORDINATION): MAINTENANCE_COORDINATION(state, value)
         if value['action'] == 'inspect':
             if state and state['phase'] not in {'activated', 'rolled-back'}:
                 fail('HARDENING_KERNEL_OTHER_MAINTENANCE')
@@ -2464,7 +2467,7 @@ def execute(raw):
                 archive_terminal(state, value)
             current_request(value)
             empty_remote(value)
-            # Persist complete plan/before images before APK changes registered version or boot payload.
+            # Persist before images before any APK write.
 
             save_journal(new_state, value)
             return receipt(value, new_state)
@@ -2501,7 +2504,7 @@ def execute(raw):
             state['phase'] = 'activated'
             save_journal(state, value)
             return receipt(value, state)
-        # Original barrier survives transport loss; no caller/expiry/request can cause a second reboot.
+        # Transport loss never permits a second reboot.
 
         if state['phase'] in {'reboot-intent', 'activated'}:
             return receipt(value, state)

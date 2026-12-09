@@ -1461,6 +1461,33 @@ model AutoSnapshotOperation {
   @@map("auto_snapshot_operations")
 }
 
+// Derived maintenance instruction queue. No credential or secret is stored;
+// current identity/report are rechecked before claims, persistence and delivery.
+model HostMaintenanceInstructionTask {
+  hostId Int @id @map("host_id")
+  agentRecordId Int @map("agent_record_id")
+  credentialHash String @map("credential_hash")
+  workHash String @map("work_hash")
+  hostIdentity String @map("host_identity")
+  report Json
+  generation Int @default(1)
+  status String @default("pending")
+  nextAttemptAt DateTime @default(now()) @map("next_attempt_at")
+  startedAt DateTime? @map("started_at")
+  leaseToken String? @map("lease_token")
+  leaseUntil DateTime? @map("lease_until")
+  attempts Int @default(0)
+  requestedAt DateTime @map("requested_at")
+  instruction Json?
+  expiresAt DateTime? @map("expires_at")
+  error String?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([status, nextAttemptAt])
+  @@map("host_maintenance_instruction_tasks")
+}
+
 // ==================== 通知相关模型 ====================
 
 model NotificationChannel {

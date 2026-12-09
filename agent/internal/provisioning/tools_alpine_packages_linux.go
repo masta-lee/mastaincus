@@ -6,7 +6,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 )
 
@@ -82,6 +84,15 @@ func alpineToolWorldPreserved(before, after string, requested []string, adding b
 // blocking later security revisions. Bind the transaction to a single signed
 // cached index and two complete plans instead; retain administrator constraints.
 func repairAlpineTools(ctx context.Context, packages []string) error {
+	directory, err := openMaintenanceDirectory("/var/lib/incudal-agent", true, true)
+	if err != nil {
+		return err
+	}
+	directory.Close()
+	constraints, err := readSecurityPackageConstraints("/etc/alpine-release", "/etc/apk/repositories", "/etc/apk/world")
+	if err != nil {
+		return err
+	}
 	output, err := run(ctx, "apk", "info", "-v")
 	if err != nil {
 		return err
@@ -98,7 +109,12 @@ func repairAlpineTools(ctx context.Context, packages []string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(cache)
+	keepCache := false
+	defer func() {
+		if !keepCache {
+			_ = os.RemoveAll(cache)
+		}
+	}()
 	base := []string{"--cache-dir", cache, "--cache-max-age", "60", "--wait", "5", "--timeout", "15"}
 	if _, err := run(ctx, "apk", append(append([]string{}, base...), "update")...); err != nil {
 		return err
@@ -146,6 +162,35 @@ func repairAlpineTools(ctx context.Context, packages []string) error {
 			}
 		}
 	}
+	download := map[string]bool{}
+	for _, name := range requested {
+		if expected[name] == "" {
+			return errMaintenanceUnknown
+		}
+		download[name+"="+expected[name]] = true
+	}
+	for name, version := range expected {
+		if before[name] != version {
+			download[name+"="+version] = true
+		}
+	}
+	atoms := []string{}
+	for atom := range download {
+		atoms = append(atoms, atom)
+	}
+	sort.Strings(atoms)
+	if _, err := run(ctx, "apk", append(append([]string{}, base...), append([]string{"cache", "download"}, atoms...)...)...); err != nil {
+		return err
+	}
+	base = append(base, "--no-network")
+	ctx, unlock, err := lockMaintenanceTools(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := verifySecurityPackageConstraints(constraints); err != nil {
+		return err
+	}
 	current, err := run(ctx, "apk", "info", "-v")
 	if err != nil {
 		return err
@@ -162,6 +207,15 @@ func repairAlpineTools(ctx context.Context, packages []string) error {
 	if err != nil || !reflect.DeepEqual(expected, actualExpected) {
 		return fmt.Errorf("tool repair install plan changed")
 	}
+	cacheHash, err := toolPackageCacheEvidence(ctx, cache)
+	if err != nil {
+		return err
+	}
+	writer, err := startAgentToolsMaintenance(ctx, "provisioning-tools", maintenancePackageHash(before), packages, map[string]string{"cacheId": filepath.Base(cache), "cacheHash": cacheHash, "expectedHash": maintenancePackageHash(expected)})
+	if err != nil {
+		return err
+	}
+	keepCache = true
 	if _, err := run(ctx, "apk", append(append([]string{}, base...), append([]string{action}, requested...)...)...); err != nil {
 		return err
 	}
@@ -177,5 +231,15 @@ func repairAlpineTools(ctx context.Context, packages []string) error {
 	if err != nil || !alpineToolWorldPreserved(string(world), string(currentWorld), requested, action == "add") {
 		return fmt.Errorf("tool repair administrator package constraints changed")
 	}
+	if err := verifySecurityPackageConstraints(constraints[:2]); err != nil {
+		return err
+	}
+	if err := check(ctx); err != nil {
+		return err
+	}
+	if err := finishAgentToolsMaintenance(ctx, writer); err != nil {
+		return err
+	}
+	keepCache = false
 	return nil
 }

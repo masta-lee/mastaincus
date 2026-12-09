@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise a kernel update on a fresh Alpine VM and the same VM's original boot."""
 import base64
+import ast
 import hashlib
 import json
 import os
@@ -21,6 +22,7 @@ SOURCES = {
 }
 ROOT = Path('/root/incudal-kernel-lab')
 PRODUCTS = ['server/templates/host-kernel-maintenance.py', 'server/templates/host-security-maintenance.py',
+            'server/templates/host-kernel-reconciliation.py',
             'scripts/test-host-kernel-boot-native.sh', 'scripts/host-kernel-lab-guest.sh']
 
 
@@ -212,6 +214,16 @@ def native_inspection_summary(diagnostic):
     return {'reason': diagnostic['reason'], 'function': diagnostic['function'], 'line': diagnostic['line'], 'inspection': dict(row)}
 
 
+def native_signed_module_failure_line():
+    try:
+        source = Path(__file__).resolve().parents[1] / 'server/templates/host-kernel-maintenance.py'
+        function, = [node for node in ast.parse(source.read_text()).body if isinstance(node, ast.FunctionDef) and node.name == 'signed_output_metadata']
+        loop, = [node for node in function.body if isinstance(node, ast.For) and ast.unparse(node.iter) == 'signed.items()']
+        call, = [node for node in ast.walk(loop) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'fail' and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == 'HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE']
+        return call.lineno
+    except (OSError, ValueError, SyntaxError): return None
+
+
 def native_diagnostic_summary(diagnostic):
     if type(diagnostic) is dict and 'inspection' in diagnostic:
         return native_inspection_summary(diagnostic)
@@ -239,7 +251,7 @@ def native_diagnostic_summary(diagnostic):
             if set(diagnostic) not in (allowed, allowed | {'callerFunction', 'callerLine'}):
                 return None
             mismatch = native_module_mismatch_summary(diagnostic['moduleMismatch'])
-            if mismatch is None or diagnostic['reason'] != 'HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE' or diagnostic['function'] != 'signed_output_metadata' or diagnostic['line'] != 1672:
+            if mismatch is None or diagnostic['reason'] != 'HARDENING_KERNEL_PACKAGE_PAYLOAD_INCOMPLETE' or diagnostic['function'] != 'signed_output_metadata' or diagnostic['line'] != native_signed_module_failure_line():
                 return None
             summary['moduleMismatch'] = mismatch
         return summary
@@ -713,7 +725,9 @@ def main():
     require(os.geteuid() != 0 and os.environ.get('GITHUB_ACTIONS') == 'true'
             and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'
             and os.environ.get('GITHUB_REPOSITORY') == 'masta-lee/mastaincus'
-            and os.environ.get('GITHUB_REF') == 'refs/heads/main', 'Hosted native-architecture runner required')
+            and (os.environ.get('GITHUB_REF') == 'refs/heads/main' or
+                 os.environ.get('PAYINCUS_HOST_MAINTENANCE_VALIDATION') == '1' and os.environ.get('GITHUB_REF', '').startswith('refs/heads/codex/')),
+            'Hosted native-architecture runner required')
     if os.path.exists('/dev/kvm') or sys.argv[1] == 'x86_64':
         require(os.access('/dev/kvm', os.R_OK | os.W_OK), 'KVM present but inaccessible, or AMD64 runner missing KVM')
     repo = Path(__file__).resolve().parents[1]

@@ -43,6 +43,7 @@ export type HostKernelIntent = Omit<HostMaintenanceIntent, 'recipe' | 'customers
   recipe: typeof HOST_KERNEL_MAINTENANCE_RECIPE
   customers: []
   expectedPlanHash: string
+  finalization?: { version: 1; bootId: string; proofHash: string; checkedAt: string; status: 'pending' | 'released' }
 }
 export type HostKernelState = {
   revision: typeof HOST_KERNEL_STATE_REVISION
@@ -132,10 +133,19 @@ export function readHostKernelReceipt(value: unknown): HostKernelReceipt {
   return { ...row, plan } as HostKernelReceipt
 }
 
+export type HostKernelReconciliationReceipt = { version: 1; kernel: HostKernelReceipt; proofHash: string }
+export function readHostKernelReconciliationReceipt(value: unknown): HostKernelReconciliationReceipt {
+  const row = object(value)
+  if (!keys(row, ['version', 'kernel', 'proofHash']) || row.version !== 1 || typeof row.proofHash !== 'string' || !hash.test(row.proofHash)) return fail()
+  const kernel = readHostKernelReceipt(row.kernel)
+  if (kernel.phase !== 'activated') return fail()
+  return { version: 1, kernel, proofHash: row.proofHash }
+}
+
 export function readHostKernelIntent(value: unknown): HostKernelIntent {
   const row = object(value)
   const allowed = new Set(['revision', 'requestId', 'identityHash', 'bootId', 'prepareHash', 'recipe', 'architecture', 'phase',
-    'rebootIssued', 'startedAt', 'deadline', 'customers', 'expectedPlanHash', 'error', 'history', 'preparationRetries'])
+    'rebootIssued', 'startedAt', 'deadline', 'customers', 'expectedPlanHash', 'error', 'history', 'preparationRetries', 'finalization'])
   if (Object.keys(row).some(key => !allowed.has(key)) || row.recipe !== HOST_KERNEL_MAINTENANCE_RECIPE ||
     !Array.isArray(row.customers) || row.customers.length !== 0 || typeof row.expectedPlanHash !== 'string' || !hash.test(row.expectedPlanHash) ||
     ![row.identityHash, row.prepareHash].every(value => typeof value === 'string' && hash.test(value)) ||
@@ -148,8 +158,20 @@ export function readHostKernelIntent(value: unknown): HostKernelIntent {
         typeof event.at !== 'string' || !Number.isFinite(Date.parse(event.at)) ||
         event.reason !== undefined && (typeof event.reason !== 'string' || !code.test(event.reason))
     }))) return fail()
-  const intent = readHostMaintenanceIntent(row)
-  return { ...intent, recipe: HOST_KERNEL_MAINTENANCE_RECIPE, customers: [], expectedPlanHash: row.expectedPlanHash }
+  let finalization: HostKernelIntent['finalization']
+  if (row.finalization !== undefined) {
+    const final = object(row.finalization)
+    if (!keys(final, ['version', 'bootId', 'proofHash', 'checkedAt', 'status']) || final.version !== 1 ||
+        !['restoring','verified','blocked'].includes(row.phase as string) || row.rebootIssued !== true || final.status === 'released' && row.phase !== 'verified' ||
+        typeof final.bootId !== 'string' || !uuid.test(final.bootId) || final.bootId === row.bootId ||
+        typeof final.proofHash !== 'string' || !hash.test(final.proofHash) || typeof final.checkedAt !== 'string' ||
+        !Number.isFinite(Date.parse(final.checkedAt)) || typeof final.status !== 'string' || !['pending', 'released'].includes(final.status)) return fail()
+    finalization = final as HostKernelIntent['finalization']
+  }
+  const { finalization: _finalization, ...base } = row
+  const intent = readHostMaintenanceIntent(base)
+  return { ...intent, recipe: HOST_KERNEL_MAINTENANCE_RECIPE, customers: [], expectedPlanHash: row.expectedPlanHash,
+    ...(finalization ? { finalization } : {}) }
 }
 
 /** Exact tuples validated by real VM boot, both rollbacks and a subsequent patch.

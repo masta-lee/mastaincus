@@ -155,7 +155,7 @@ case "$1" in
     activated|subsequent-activated)
         [[ $(uname -r) == "$candidate" && -f "$root/reboot-request" ]]
         [[ $(cat /proc/sys/kernel/random/boot_id) != "$(cat "$root/baseline-boot")" ]]
-        host_ready; phase verify
+        host_ready; phase verify; phase complete
         cat /proc/sys/kernel/random/boot_id > "$root/candidate-boot"
         # Boot original bytes on separate read-only FAT media, on the same
         # root disk. GRUB still gives Linux the identical BOOT_IMAGE path.

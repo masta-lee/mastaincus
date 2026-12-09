@@ -181,6 +181,8 @@ jobs:
 
       - name: Administrator image downloads and responsive controls
         run: pnpm --filter server test:system-image-download-ui
+      - name: Actual maintenance diagnostics, three locales and retained reads
+        run: pnpm --filter server test:maintenance-diagnostics-ui
 
       - name: Preserve administrator image UI measurements and screenshots
         if: always()
@@ -980,6 +982,9 @@ jobs:
       - name: Heartbeat writes require the current enabled Agent identity after authentication
         if: matrix.shard == 5
         run: pnpm --filter server test:review-agent-heartbeat-current
+      - name: Durable maintenance queue, current authority, restricted TLS relay and 1000-host heartbeat latency
+        if: matrix.shard == 5
+        run: pnpm --filter server test:maintenance-queue-integration
       - name: Agent traffic retains the current instance owner and host across lifecycle changes
         if: matrix.shard == 0
         run: pnpm --filter server test:agent-report-identity
@@ -1276,6 +1281,13 @@ jobs:
       - name: Process audit exit races and redacted diagnostics
         working-directory: agent
         run: go test -count=20 -timeout=120s -run '^(TestProcess|TestReadProcessStat|TestReadActualProcAuditAndCancellation)' ./internal/controllerconfig
+      - name: Native root maintenance locks, durable writer process exits and heartbeat trust
+        run: |
+          test ! -e /opt/incudal
+          test ! -e /etc/incudal-onboarding-id
+          test ! -e /var/lib/incudal-hardening
+          cd agent
+          sudo env "PATH=$PATH" INCUDAL_MAINTENANCE_COORDINATION_TEST=disposable go test -count=1 -timeout=180s ./internal/provisioning ./internal/config ./internal/panel
       - name: Install build dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build and verify isolated package

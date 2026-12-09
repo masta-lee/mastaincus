@@ -1,6 +1,6 @@
 {
   "name": "server",
-  "version": "1.8.16",
+  "version": "1.8.17",
   "description": "PayIncus backend service",
   "type": "module",
   "main": "dist/app.js",
@@ -23,6 +23,10 @@
     "test:onboarding-hardening-continuation": "node --import tsx scripts/test-onboarding-hardening-continuation.ts",
     "test:host-security-maintenance": "node --import tsx scripts/test-host-security-maintenance.ts",
     "test:host-kernel-maintenance-plan": "node --import tsx scripts/test-host-kernel-maintenance-plan.ts",
+    "test:maintenance-recovery-protocol": "node --import tsx scripts/test-maintenance-recovery-protocol.ts",
+    "test:maintenance-diagnostics": "node --import tsx scripts/test-maintenance-diagnostics.ts",
+    "test:maintenance-queue-integration": "node --import tsx scripts/test-maintenance-queue-integration.ts",
+    "test:maintenance-diagnostics-ui": "node --import tsx scripts/test-maintenance-diagnostics-ui.ts",
     "test:host-kernel-maintenance": "node --import tsx scripts/test-host-kernel-maintenance.ts",
     "test:customer-boot-recovery": "node --import tsx scripts/test-customer-boot-recovery.ts",
     "test:customer-isolation": "node --import tsx scripts/test-customer-isolation.ts",

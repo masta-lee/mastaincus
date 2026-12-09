@@ -256,7 +256,16 @@ func ensureDiskSupport(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Legacy callers still enter the same root -> tools order. Context-aware
+// maintenance stages use lockMaintenanceTools so a private held root token can
+// cross an internal call without reacquiring the same flock.
 func lock() (func(), error) {
+	_, unlock, err := lockMaintenanceTools(context.Background())
+	return unlock, err
+}
+
+func lockTools() (func(), error) {
 	dir := "/var/lib/incudal-agent"
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
@@ -336,11 +345,6 @@ func repair(ctx context.Context) error {
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("tool repair requires root")
 	}
-	unlock, e := lock()
-	if e != nil {
-		return e
-	}
-	defer unlock()
 	release, e := releaseFile()
 	if e != nil {
 		return e
@@ -420,7 +424,15 @@ func repair(ctx context.Context) error {
 		if len(pinned) == 0 {
 			return fmt.Errorf("tool repair plan unavailable")
 		}
-		actualPlan, err := run(ctx, "apt-get", append(append([]string{}, prefix...), append([]string{"--simulate", "install", "--reinstall", "--no-remove", "--no-install-recommends"}, pinned...)...)...)
+		if _, err := run(ctx, "apt-get", append(append([]string{}, prefix...), append([]string{"install", "-y", "--download-only", "--reinstall", "--no-remove", "--no-install-recommends"}, pinned...)...)...); err != nil {
+			return err
+		}
+		ctx, unlock, err := lockMaintenanceTools(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		actualPlan, err := run(ctx, "apt-get", append(append([]string{}, prefix...), append([]string{"--simulate", "--no-download", "install", "--reinstall", "--no-remove", "--no-install-recommends"}, pinned...)...)...)
 		if err != nil {
 			return err
 		}
@@ -432,7 +444,11 @@ func repair(ctx context.Context) error {
 		if err != nil || !reflect.DeepEqual(current, before) {
 			return fmt.Errorf("tool package baseline changed")
 		}
-		args = append(append([]string{}, prefix...), "install", "-y", "--reinstall", "--no-remove", "--no-install-recommends")
+		writer, err := startAgentToolsMaintenance(ctx, "provisioning-tools", maintenancePackageHash(before), packages)
+		if err != nil {
+			return err
+		}
+		args = append(append([]string{}, prefix...), "install", "-y", "--no-download", "--reinstall", "--no-remove", "--no-install-recommends")
 		args = append(args, pinned...)
 		if _, e = run(ctx, "apt-get", args...); e != nil {
 			return e
@@ -440,6 +456,12 @@ func repair(ctx context.Context) error {
 		after, err := debianToolInventory(ctx)
 		if err != nil || !reflect.DeepEqual(after, expected) {
 			return fmt.Errorf("tool package complete installation not confirmed")
+		}
+		if err := check(ctx); err != nil {
+			return err
+		}
+		if err := finishAgentToolsMaintenance(ctx, writer); err != nil {
+			return err
 		}
 	}
 	return check(ctx)
