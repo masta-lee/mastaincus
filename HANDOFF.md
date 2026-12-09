@@ -1,5 +1,11 @@
 # MastaIncus 当前交接
 
+2026-12-09本轮源码交付已完成：鉴权/OAuth修复、宿主TG汇总/可靠补发及CI夹具修正已进入main；源码验收锚d2f2b6e67180c7d34611c199e4a0afe6c2bc5ead的[工作分支CI48229607754](https://github.com/masta-lee/mastaincus/actions/runs/48229607754)与[main CI48233348825](https://github.com/masta-lee/mastaincus/actions/runs/48233348825)均completed/success、各30/30任务全部success。已用两个终态回执、主线新GitHub查询及本地/远端分支核实，完整证据在logs/source-delivery-20261209/verified-delivery.json。原af798117失败run/日志保留；唯一后续封账为本交接事实文档，不改业务源码，文档提交使用skip-ci不重复验证同源码，也不把源码CI成绩移记为新文档SHA的运行。固定交付授权已保存AGENTS §7.1，后续不逐步反复询问。正式tag/Release/OTA、生产/客户/SSH/DNS仍未操作，本地清理/凭据/缓存及B1/ARM/失败/hold/72h/OCIWorker保护保持；下列在途或未同步main均为此前阶段事实。
+
+2026-12-09源码交付继续自动执行：d2f2b6e67180c7d34611c199e4a0afe6c2bc5ead的工作分支CI48229607754已completed/success、30/30全部success，已新查询核实。按owner固定授权安全快进main原3d48dedc→d2f2b6e6，并同步本地main原a2d1f843→同SHA；无force/切换当前工作分支/覆盖本地清理，main本地远端SHA相同，完整回执在logs/source-delivery-20261209/main-sync-receipt.json。main自动push触发[CI48233348825](https://github.com/masta-lee/mastaincus/actions/runs/48233348825)，实际headSha/main/event=push已核，当前仍排队/运行，继续监控并按授权处理真实失败，不提前称主线CI已完成。正式tag/Release/OTA和生产/客户仍未操作，原失败/恢复保护保持；下面未同步main为此前阶段事实。
+
+2026-12-09固定授权已保存推送：四份统一要求/规则/操作/交接文档提交d2f2b6e67180c7d34611c199e4a0afe6c2bc5ead，包含此前未推送2cb6文档，远端工作分支SHA相同。[同源CI48229607754](https://github.com/masta-lee/mastaincus/actions/runs/48229607754)已核SHA/工作分支/workflow_dispatch/CI一致，当前24/30成功无失败，正在只读持续观察；必要CI全绿后按owner固定授权自动安全快进main、推送并核main同源CI，不再等重复指示。已准备只更新main引用的fast-forward执行器，保持当前工作区及本地清理，不force/切走工作分支；main原3d48dedc。此阶段尚未完成main同步或新CI终态，不提前记通过，不发正式tag/Release/OTA或动生产。接续状态在logs/source-delivery-20261209/state.json及同run目录。
+
 2026-12-09 owner最新要求默认完成已验证源码的提交/推送/同源CI跟踪与失败修正/全绿后main同步，不再逐步重复询问，已写入OWNER_REQUIREMENTS与统一AGENTS §7.1。当前main远端3d48dedc是工作分支的祖先，无覆盖别人提交需求；将保存规则与未推送文档、核新SHA必要CI后安全快进main。正式tag/发行/Release/OTA和生产授权不包含在内；本地清理/凭据/缓存及原恢复失败保护继续保持。下面此前只提交/不合main限制由本次源码Git固定授权更新，不扩展为正式发行或生产动作。
 
 2026-12-09 owner要求本地保存新CI成功的收口记录，本次只提交交接/要求/验证文档；源码验证锚仍6dadf9be及CI48204884349的30/30 success，不自动推送文档、重跑CI、合main或发行/生产操作，本机清理段仍仅本地。
