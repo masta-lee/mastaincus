@@ -61,6 +61,22 @@ func agentMaintenanceHash(receipt agentMaintenanceReceipt) string {
 	return maintenanceJSONHash(value, true)
 }
 
+// The same constructor used after protected Linux identity reads is testable
+// independently of a root filesystem. No wire input can call this function.
+func buildAgentMaintenanceReceipt(kind, requestID, identity, node, boot, architecture string, plan any) (agentMaintenanceReceipt, error) {
+	data, err := json.Marshal(plan)
+	if err != nil {
+		return agentMaintenanceReceipt{}, fmt.Errorf("maintenance writer plan encoding: %w", errMaintenanceUnknown)
+	}
+	r := agentMaintenanceReceipt{Version: 2, Kind: kind, RequestID: requestID, IdentityHash: identity, BootID: boot, NodeID: node, Architecture: architecture, Phase: "applying", Plan: data}
+	r.PrepareHash = agentMaintenanceHash(r)
+	body, _ := json.Marshal(r)
+	if _, err := parseAgentMaintenanceReceipt(body); err != nil {
+		return agentMaintenanceReceipt{}, fmt.Errorf("maintenance writer schema: %w", err)
+	}
+	return r, nil
+}
+
 func parseAgentMaintenanceReceipt(data []byte) (*agentMaintenanceReceipt, error) {
 	if len(data) > 2*1024*1024 {
 		return nil, errMaintenanceUnknown
@@ -110,7 +126,7 @@ func parseAgentMaintenanceReceipt(data []byte) (*agentMaintenanceReceipt, error)
 			seen[name] = true
 		}
 		if len(plan) != 3 && (len(plan) != 6 || !regexp.MustCompile(`^\.tool-packages-[0-9]+$`).MatchString(maintenanceString(plan["cacheId"])) || !maintenanceHash.MatchString(maintenanceString(plan["cacheHash"])) || !maintenanceHash.MatchString(maintenanceString(plan["expectedHash"]))) {
-			return nil, errMaintenanceUnknown
+			return nil, fmt.Errorf("maintenance tools cache binding: %w", errMaintenanceUnknown)
 		}
 	} else {
 		plan, ok := maintenanceObject(r["plan"], "before expected constraints cacheId cacheFiles targets", "")
@@ -120,11 +136,11 @@ func parseAgentMaintenanceReceipt(data []byte) (*agentMaintenanceReceipt, error)
 		for _, key := range []string{"before", "expected"} {
 			packages, valid := plan[key].(map[string]any)
 			if !valid || len(packages) == 0 || len(packages) > 4096 {
-				return nil, errMaintenanceUnknown
+				return nil, fmt.Errorf("maintenance package inventory shape: %w", errMaintenanceUnknown)
 			}
 			for name, version := range packages {
 				if !regexpMaintenancePackage.MatchString(name) || !regexpMaintenanceVersion.MatchString(maintenanceString(version)) {
-					return nil, errMaintenanceUnknown
+					return nil, fmt.Errorf("maintenance package inventory values: %w", errMaintenanceUnknown)
 				}
 			}
 		}
@@ -136,19 +152,19 @@ func parseAgentMaintenanceReceipt(data []byte) (*agentMaintenanceReceipt, error)
 			constraint, valid := maintenanceObject(raw, "path hash mode", "")
 			mode, integer := maintenanceInteger(constraint["mode"])
 			if !valid || constraint["path"] != []string{"/etc/alpine-release", "/etc/apk/repositories", "/etc/apk/world"}[i] || !maintenanceHash.MatchString(maintenanceString(constraint["hash"])) || !integer || mode < 0 || mode > 0777 || mode&0022 != 0 {
-				return nil, errMaintenanceUnknown
+				return nil, fmt.Errorf("maintenance package constraints: %w", errMaintenanceUnknown)
 			}
 		}
 		if !regexpMaintenanceCache.MatchString(maintenanceString(plan["cacheId"])) {
-			return nil, errMaintenanceUnknown
+			return nil, fmt.Errorf("maintenance package cache binding: %w", errMaintenanceUnknown)
 		}
 		files, valid := plan["cacheFiles"].(map[string]any)
 		if !valid || len(files) < 2 || len(files) > 256 || !maintenanceHash.MatchString(maintenanceString(files["repositories"])) {
-			return nil, errMaintenanceUnknown
+			return nil, fmt.Errorf("maintenance package cache shape: %w", errMaintenanceUnknown)
 		}
 		for name, digest := range files {
 			if !regexpMaintenanceCacheFile.MatchString(name) || !maintenanceHash.MatchString(maintenanceString(digest)) {
-				return nil, errMaintenanceUnknown
+				return nil, fmt.Errorf("maintenance package cache entries: %w", errMaintenanceUnknown)
 			}
 		}
 		targets, valid := plan["targets"].([]any)

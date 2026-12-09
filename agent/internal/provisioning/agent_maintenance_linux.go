@@ -104,23 +104,13 @@ func saveAgentMaintenanceReceipt(ctx context.Context, receipt agentMaintenanceRe
 func newAgentMaintenanceReceipt(kind, requestID, identity string, plan any) (agentMaintenanceReceipt, error) {
 	node, _, err := readLegacyWorldFile("/etc/incudal-onboarding-id", false)
 	if err != nil {
-		return agentMaintenanceReceipt{}, errMaintenanceUnknown
+		return agentMaintenanceReceipt{}, fmt.Errorf("maintenance writer node read: %w", errMaintenanceUnknown)
 	}
 	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
-		return agentMaintenanceReceipt{}, errMaintenanceUnknown
+		return agentMaintenanceReceipt{}, fmt.Errorf("maintenance writer boot read: %w", errMaintenanceUnknown)
 	}
-	data, err := json.Marshal(plan)
-	if err != nil {
-		return agentMaintenanceReceipt{}, errMaintenanceUnknown
-	}
-	r := agentMaintenanceReceipt{Version: 2, Kind: kind, RequestID: requestID, IdentityHash: identity, BootID: strings.TrimSpace(string(boot)), NodeID: strings.TrimSpace(string(node)), Architecture: runtime.GOARCH, Phase: "applying", Plan: data}
-	r.PrepareHash = agentMaintenanceHash(r)
-	body, _ := json.Marshal(r)
-	if _, err := parseAgentMaintenanceReceipt(body); err != nil {
-		return agentMaintenanceReceipt{}, err
-	}
-	return r, nil
+	return buildAgentMaintenanceReceipt(kind, requestID, identity, strings.TrimSpace(string(node)), strings.TrimSpace(string(boot)), runtime.GOARCH, plan)
 }
 
 func agentPackageConstraints(constraints []securityPackageConstraint) []agentPackageConstraint {

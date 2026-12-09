@@ -581,7 +581,7 @@ func repairSecurityPackageTransactionWithInstaller(ctx context.Context, targets 
 	if runtimeAuthority == "" {
 		writer, err = startAgentPackageMaintenance(ctx, before, expected, constraints, cache, targets)
 		if err != nil {
-			return err
+			return fmt.Errorf("maintenance package writer creation: %w", err)
 		}
 		if writer != nil {
 			keepCache = true

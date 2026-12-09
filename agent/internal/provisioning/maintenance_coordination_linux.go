@@ -206,7 +206,7 @@ func acquireMaintenance(ctx context.Context) (context.Context, func(), error) {
 func lockMaintenanceTools(ctx context.Context) (context.Context, func(), error) {
 	current, release, err := acquireMaintenance(ctx)
 	if err != nil {
-		return ctx, nil, err
+		return ctx, nil, fmt.Errorf("maintenance root acquisition: %w", err)
 	}
 	unlock, err := lockTools()
 	if err != nil {

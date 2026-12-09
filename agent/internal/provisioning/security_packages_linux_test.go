@@ -222,6 +222,29 @@ func nativePackageMaintenanceEnrollment(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove("/etc/incudal-onboarding-id"); _ = os.RemoveAll(filepath.Clean(maintenanceRoot)) })
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		node, _, nodeErr := readLegacyWorldFile("/etc/incudal-onboarding-id", false)
+		boot, bootErr := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		t.Log("native writer identity facts", "nodeReadable", nodeErr == nil, "nodeUUID", maintenanceUUID.MatchString(strings.TrimSpace(string(node))),
+			"bootReadable", bootErr == nil, "bootUUID", maintenanceUUID.MatchString(strings.TrimSpace(string(boot))))
+		_, constructorErr := newAgentMaintenanceReceipt("tools", maintenanceTestRequest, strings.Repeat("a", 64),
+			map[string]any{"operation": "provisioning-tools", "baselineHash": strings.Repeat("b", 64), "targets": []string{"tar"}})
+		t.Log("native independent constructor", constructorErr)
+		_, release, acquisitionErr := acquireMaintenance(context.Background())
+		if release != nil {
+			release()
+		}
+		t.Log("native independent root acquisition", acquisitionErr)
+		for _, path := range []string{"/var", "/var/lib", "/var/lib/incudal-agent", maintenanceRoot} {
+			info, err := os.Lstat(path)
+			if err == nil {
+				t.Log("native protected directory", path, info.Mode().String())
+			}
+		}
+	})
 }
 
 func TestSecurityPythonSplitOnlyAdoptsMatchingReviewedCompanion(t *testing.T) {

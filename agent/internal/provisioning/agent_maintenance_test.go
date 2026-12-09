@@ -18,6 +18,28 @@ func agentReceiptFixture(t *testing.T, phase string) agentMaintenanceReceipt {
 	return r
 }
 
+func TestAgentWriterProductionConstructorForToolsAndPackages(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	tools := map[string]any{"operation": "provisioning-tools", "baselineHash": hash, "targets": []string{"apparmor-utils", "tar", "lxcfs"},
+		"cacheId": ".tool-packages-123", "cacheHash": hash, "expectedHash": hash}
+	packages := agentPackagePlan{Before: map[string]string{"python3": "3.14.11-r0", "gdbm": "1.26-r0"},
+		Expected:    map[string]string{"python3": "3.14.11-r0", "gdbm": "1.26-r0", "python3-ndbm": "3.14.11-r0"},
+		Constraints: []agentPackageConstraint{{"/etc/alpine-release", hash, 0644}, {"/etc/apk/repositories", hash, 0644}, {"/etc/apk/world", hash, 0644}},
+		CacheID:     ".security-packages-123", CacheFiles: map[string]string{"repositories": hash, "APKINDEX.a123.tar.gz": hash, "python3-ndbm-3.14.11-r0.abcdef.apk": hash}, Targets: []string{"openssl"}}
+	for kind, plan := range map[string]any{"tools": tools, "packages": packages} {
+		for _, architecture := range []string{"amd64", "arm64"} {
+			receipt, err := buildAgentMaintenanceReceipt(kind, maintenanceTestRequest, hash, maintenanceTestNode, maintenanceTestBoot, architecture, plan)
+			if err != nil {
+				t.Fatal("production writer constructor rejected a complete plan", kind, architecture, err)
+			}
+			data, _ := json.Marshal(receipt)
+			if _, err := parseAgentMaintenanceReceipt(data); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func TestAgentWriterPersistsUntilProvenTerminalAndExactResume(t *testing.T) {
 	for _, phase := range []string{"applying", "verifying", "unknown", "blocked", "finished"} {
 		r := agentReceiptFixture(t, phase)

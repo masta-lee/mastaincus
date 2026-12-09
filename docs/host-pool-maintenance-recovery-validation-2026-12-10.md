@@ -19,7 +19,7 @@
 - 新维护协议、诊断、Python补验/受限TLS relay与原维护守卫已通过。真实PostgreSQL16.14隔离实例完成原内核、服务维护、实例身份/当前心跳及新队列测试，原测试库关闭回执保留。
 - 最新队列集成22项通过，包含能力撤销、凭据/身份/占用/hold/取消/旧租约、三消费者公平推进、真实Incus mTLS、固定TLS转发、HMAC和跨路径nonce重放负控。1000个宿主、24并发心跳：P95=1303.5ms，P99=1414.2ms，总50987ms，全部200且响应MAC通过；仅证明本机回环夹具负载。
 - 原管理端18组Chrome流程通过：三语×明暗×1440/768/390px，44px关闭、阶段展开键盘、Escape与焦点返回、失败保留及恢复。同18组再运行组件级taste真实浏览器测量，无低对比度文本；截图不含生产凭据。
-- 全量257项守卫正在同一轮运行，尚未记完整通过。日志位于 `logs/host-maintenance-validation-20261210-r1/`，独立PG回执为pg-r8/r9/r10；UI回执在对应 `logs/maintenance-ui-*`。旧失败不覆盖。
+- 全量257项守卫已自然结束：执行257、通过256、失败1，原整体退出1。唯一失败为project-security-fixes启动OpenSSL时ENOENT；仅在本轮命令PATH补上已安装Git/OpenSSL后，该项58检查自然退出0，未改产品或放宽断言。原全量失败日志保持，不能改写为原运行整体通过。日志位于 `logs/host-maintenance-validation-20261210-r1/`及`logs/test-run-20261210-024735/`，独立PG回执为pg-r8/r9/r10；UI回执在对应 `logs/maintenance-ui-*`。
 
 ## 复核修正及发版门槛
 
@@ -39,6 +39,12 @@ Agent原v1.0.17六场景保留，新增原v1.0.18双架构正常与坏响应MAC�
 - 两架构内核演练在首次pre-rollback拒绝 `HARDENING_KERNEL_NATIVE_PLAN_UNAVAILABLE`：实际完整受信计划为6.18.67-r0，旧输入固定6.18.66-r0。维护专项现明确固定67，仍从原58启动并跑原全部启动/两回退/后续补丁；默认原E04入口仍固定66，原66失败/原停止盘/预算与生产native门禁保持，不凭新67结果宣称旧66验收完成。
 
 本轮修正Linux AMD64/ARM64测试包已编译0，Windows通用provisioning测试0；kernel Python328项在Windows通过但128项原生条件跳过，不能记Linux已通过。新的完整原生组、同提交CI/签名包仍须后续冻结来源实际运行。
+
+## e5d00ad3复验失败与接续
+
+第二批源码`e5d00ad3ae6e58a46496f7a96d82fb39e161bee3`已推送。Agent48390119875仍在两架构工具修复及Python split恢复拒绝`HOST_MAINTENANCE_JOURNAL_UNKNOWN`；不是首轮接入夹具修正已证明全部问题解决。本轮增加固定阶段诊断及可独立验证的真实writer构造回归，两架构Linux测试包编译和Windows provisioning测试通过；诊断不接收新路径、放宽权限或授予新维护权，下一同源原生日志仍待。
+
+发行预览48390128321的v1.8.15/v1.8.16已迁移/部分回滚场景在prior-migration-setup报`permission denied for table _prisma_migrations`：夹具仍使用应用角色，正式安装已分离root专用迁移身份。另有旧worker阶段失败正在保全和定位，不能按一个迁移错误猜测全部失败。原生48390136890的ARM/TCG在pre-rollback出现原59秒请求过期及grub-mkconfig阶段超时；保留原准备预算和旧E04失败，不延时凑绿。原完整日志保存在`logs/host-maintenance-resume-20261210/`，源码CI及其他仍运行job继续跟进。
 
 ## 方案验收边界
 

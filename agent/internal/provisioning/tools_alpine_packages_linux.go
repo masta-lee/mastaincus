@@ -209,11 +209,11 @@ func repairAlpineTools(ctx context.Context, packages []string) error {
 	}
 	cacheHash, err := toolPackageCacheEvidence(ctx, cache)
 	if err != nil {
-		return err
+		return fmt.Errorf("maintenance tools cache evidence: %w", err)
 	}
 	writer, err := startAgentToolsMaintenance(ctx, "provisioning-tools", maintenancePackageHash(before), packages, map[string]string{"cacheId": filepath.Base(cache), "cacheHash": cacheHash, "expectedHash": maintenancePackageHash(expected)})
 	if err != nil {
-		return err
+		return fmt.Errorf("maintenance tools writer creation: %w", err)
 	}
 	keepCache = true
 	if _, err := run(ctx, "apk", append(append([]string{}, base...), append([]string{action}, requested...)...)...); err != nil {
