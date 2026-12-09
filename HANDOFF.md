@@ -1,5 +1,7 @@
 # MastaIncus 当前交接
 
+2026-12-09 owner最新要求默认完成已验证源码的提交/推送/同源CI跟踪与失败修正/全绿后main同步，不再逐步重复询问，已写入OWNER_REQUIREMENTS与统一AGENTS §7.1。当前main远端3d48dedc是工作分支的祖先，无覆盖别人提交需求；将保存规则与未推送文档、核新SHA必要CI后安全快进main。正式tag/发行/Release/OTA和生产授权不包含在内；本地清理/凭据/缓存及原恢复失败保护继续保持。下面此前只提交/不合main限制由本次源码Git固定授权更新，不扩展为正式发行或生产动作。
+
 2026-12-09 owner要求本地保存新CI成功的收口记录，本次只提交交接/要求/验证文档；源码验证锚仍6dadf9be及CI48204884349的30/30 success，不自动推送文档、重跑CI、合main或发行/生产操作，本机清理段仍仅本地。
 
 2026-12-09夹具修复同源CI已闭环：工作分支提交6dadf9be245394fe4e2b04ffdde95edbd7ccf914已推送并与远端同步；[CI48204884349](https://github.com/masta-lee/mastaincus/actions/runs/48204884349)实际completed/success，30/30任务全部success、0失败，已用监控终态回执与新GitHub查询独立核SHA/分支/整体/全部任务。原失败分片2及续费价格步骤也完整success；旧af798117/CI48138116361的29成功1失败及原日志不改写。完整验证在logs/ci-6dadf9be/verified-receipt.json。当前只有源码推送与CI通过，没有合main、正式tag/Release/OTA或生产/客户操作，发行暂停不自动解除；本地清理、要求/台账更新和所有原恢复/失败/hold/72h/OCIWorker保护保持。下列在途描述均为此前阶段事实。
