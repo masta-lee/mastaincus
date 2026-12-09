@@ -78,6 +78,9 @@ const visible = computed(() => filtered.value.slice(0, visibleCount.value))
 const mapRegions = computed(() => regions.value.filter(region => region.displayX !== null))
 const statusText = (region: AtlasRegion) => region.status === 'available' ? t('homeMapDemo.available', { count: region.stock }) : region.status === 'sold-out' ? t('homeMapDemo.soldOut') : t('homeMapDemo.unlisted')
 const regionName = (region: AtlasRegion) => region.geography?.code === 'eu-madrid-3' ? t('homeMapDemo.madrid') : region.geography?.code === 'ap-kulai-2' ? t('homeMapDemo.kulai') : locale.value === 'en' ? region.nameEn : locale.value === 'zh-TW' ? region.nameZhTW : region.name
+// The fixed atmospheric arc belongs only to the full-world overview, not a
+// continent or manually zoomed view. Coastlines, camera and globe stay unchanged.
+const globalOverview = computed(() => continent.value === 'all' && !activeRegionSlug.value && zoom.value <= 1.05)
 const transform = computed(() => `translate(${pan.value.x} ${pan.value.y}) translate(720 250) scale(${zoom.value}) translate(-720 -250)`)
 const markerScale = computed(() => 1440 / Math.max(1, mapWidth.value) / zoom.value)
 const labelPoints = computed<MapLabelPoint[]>(() => mapRegions.value.map(region => {
@@ -454,7 +457,7 @@ onBeforeUnmount(() => { resize?.disconnect(); mobileQuery?.removeEventListener('
     <div ref="mapFrame" class="atlas-map" :class="[isGesturing ? 'is-gesturing' : '', globeTrial ? 'globe-trial-frame' : '']">
       <MobileRegionGlobe v-if="globeTrial" ref="mobileGlobe" :regions="regions" :selected-slug="selectedSlug" :continent="continent" :loading="loading" :failed="failed" @choose="selectRegion($event, 'map')" />
       <template v-else>
-        <div class="globe-atmosphere" aria-hidden="true"></div>
+        <div class="globe-atmosphere" :class="{ 'is-focused': !globalOverview }" aria-hidden="true"></div>
         <svg ref="svg" class="map-svg" viewBox="0 0 1440 500" preserveAspectRatio="xMidYMid meet" role="group" :aria-label="minimal ? t('homeMapDemo.mapLabel') : t('homeMapDemo.catalogMapLabel')" @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="pointerUp" @lostpointercapture="pointerUp" @wheel="handleMapWheel" @dblclick.prevent="changeZoom(0.6)">
           <defs>
             <filter id="atlas-neon" x="-200%" y="-200%" width="500%" height="500%"><feGaussianBlur stdDeviation="3.2" /><feMerge><feMergeNode /><feMergeNode in="SourceGraphic" /></feMerge></filter>
@@ -671,7 +674,9 @@ button:disabled {
   background: radial-gradient(ellipse at 50% 0%,rgba(99,112,141,.08),transparent 65%);
   border-top: 1px solid #323844;
   pointer-events: none;
+  transition: opacity 280ms ease;
 }
+.globe-atmosphere.is-focused { opacity: 0; }
 .map-marker {
   cursor: pointer;
   outline: none;

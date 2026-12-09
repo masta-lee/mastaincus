@@ -1,5 +1,7 @@
 # MastaIncus 当前交接
 
+2026-12-09首页仅实施owner认可两点：左上角改细线椭圆+后台品牌名一行、去该处副标题；全球装饰弧形在洲/局部聚焦淡出、回全球恢复，不重画地图或改球体/节点/导航/购买行为。独立demo已停止，精确删除10个演示文件和20个专用缓存、移除两启动项，不再改购买页。新25项SFC/真实computed控制及原路由/i18n守卫通过，双端类型/完整构建/dist边界与守卫清单通过；实际原用户端首页核一行SVG+后台品牌名/无副标题，全球弧形1→切欧洲0→回全球1，手动放大1.4时0，手机395px品牌18px/标识25px/无溢出/原球体及亮暗黑白通过；浏览器减少动态偏好下自然禁用过渡，未联系生产；本批固定源码交付仍有效，非正式发行/生产授权。其他对话的机器池只读调查和原本机清理记录保留、不夹进本批提交，原恢复/失败/客户/OCIWorker保护保持。
+
 2026-12-09本轮源码交付已完成：鉴权/OAuth修复、宿主TG汇总/可靠补发及CI夹具修正已进入main；源码验收锚d2f2b6e67180c7d34611c199e4a0afe6c2bc5ead的[工作分支CI48229607754](https://github.com/masta-lee/mastaincus/actions/runs/48229607754)与[main CI48233348825](https://github.com/masta-lee/mastaincus/actions/runs/48233348825)均completed/success、各30/30任务全部success。已用两个终态回执、主线新GitHub查询及本地/远端分支核实，完整证据在logs/source-delivery-20261209/verified-delivery.json。原af798117失败run/日志保留；唯一后续封账为本交接事实文档，不改业务源码，文档提交使用skip-ci不重复验证同源码，也不把源码CI成绩移记为新文档SHA的运行。固定交付授权已保存AGENTS §7.1，后续不逐步反复询问。正式tag/Release/OTA、生产/客户/SSH/DNS仍未操作，本地清理/凭据/缓存及B1/ARM/失败/hold/72h/OCIWorker保护保持；下列在途或未同步main均为此前阶段事实。
 
 2026-12-09源码交付继续自动执行：d2f2b6e67180c7d34611c199e4a0afe6c2bc5ead的工作分支CI48229607754已completed/success、30/30全部success，已新查询核实。按owner固定授权安全快进main原3d48dedc→d2f2b6e6，并同步本地main原a2d1f843→同SHA；无force/切换当前工作分支/覆盖本地清理，main本地远端SHA相同，完整回执在logs/source-delivery-20261209/main-sync-receipt.json。main自动push触发[CI48233348825](https://github.com/masta-lee/mastaincus/actions/runs/48233348825)，实际headSha/main/event=push已核，当前仍排队/运行，继续监控并按授权处理真实失败，不提前称主线CI已完成。正式tag/Release/OTA和生产/客户仍未操作，原失败/恢复保护保持；下面未同步main为此前阶段事实。

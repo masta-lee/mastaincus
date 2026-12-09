@@ -159,6 +159,7 @@
     "pnpm --filter server test:split-deploy-config",
     "pnpm --filter server test:frontend-public-callback-url",
     "pnpm --filter server test:frontend-route-guards",
+    "pnpm --filter server test:homepage-brand-atmosphere-guards",
     "pnpm --filter server test:order-center-guards",
     "pnpm --filter server test:order-payment-operations-guards",
     "pnpm --filter server test:financial-reconciliation-guards",

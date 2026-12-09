@@ -91,7 +91,7 @@ onMounted(() => { motionPreference.addEventListener('change', syncMotionPreferen
     <header class="home-header">
       <div class="header-inner">
         <button ref="menuButton" class="mobile-menu" type="button" :aria-expanded="menuOpen" aria-controls="home-mobile-nav" :aria-label="t(menuOpen ? 'homeMapDemo.closeMenu' : 'homeMapDemo.openMenu')" @click="toggleMenu"><X v-if="menuOpen" :size="21" /><Menu v-else :size="21" /></button>
-        <RouterLink to="/" class="brand"><img :src="brand.brandLogoUrl" :alt="brand.brandName" /><span><strong>{{ brand.brandName }}</strong><small>{{ brand.brandSubtitle }}</small></span></RouterLink>
+        <RouterLink to="/" class="brand" :aria-label="brand.brandName"><svg class="brand-symbol" viewBox="0 0 48 48" fill="none" aria-hidden="true"><rect x="10" y="15" width="28" height="18" rx="9" stroke="currentColor" stroke-width="3" /></svg><span><strong>{{ brand.brandName }}</strong></span></RouterLink>
         <nav class="desktop-nav" :aria-label="t('homeMapDemo.navigation')"><RouterLink to="/purchase">{{ t('homeMapDemo.products') }}</RouterLink><RouterLink :to="helpPath()">{{ t('homeMapDemo.solutions') }}</RouterLink><RouterLink :to="dashboardPath()">{{ t('homeMapDemo.console') }}</RouterLink></nav>
         <div class="header-actions" @click.capture="closeMenu()"><button type="button" class="home-theme-toggle" :aria-label="t('nav.toggleTheme') + ' · ' + themeLabel" :title="themeLabel" @click="themeStore.toggleTheme"><Moon v-if="themeStore.mode === 'dark'" :size="18" aria-hidden="true" /><Sun v-else-if="themeStore.mode === 'light'" :size="18" aria-hidden="true" /><Monitor v-else :size="18" aria-hidden="true" /></button><PublicLanguageSwitch /><button type="button" class="header-login" @click="goToConsole">{{ accountActionLabel }} <ArrowRight :size="14" /></button></div>
       </div><nav v-if="menuOpen" id="home-mobile-nav" class="mobile-nav" :aria-label="t('homeMapDemo.navigation')" @keydown.esc.prevent.stop="closeMenu(true)"><RouterLink to="/purchase" @click="closeMenu()">{{ t('homeMapDemo.products') }}</RouterLink><RouterLink :to="helpPath()" @click="closeMenu()">{{ t('homeMapDemo.solutions') }}</RouterLink><RouterLink :to="dashboardPath()" @click="closeMenu()">{{ t('homeMapDemo.console') }}</RouterLink></nav>
@@ -166,34 +166,29 @@ button:focus-visible,a:focus-visible,select:focus-visible {
 .brand {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
   min-width: 0;
+  color: #fff;
 }
-.brand img {
+.homepage-map-demo[data-home-theme=light] .brand { color: #000; }
+.brand-symbol {
   flex-shrink: 0;
-  width: 26px;
-  height: 26px;
-  object-fit: contain;
+  width: 32px;
+  height: 32px;
 }
 .brand>span {
   min-width: 0;
-  display: grid;
-  gap: 4px;
+  display: block;
 }
 .brand strong {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
+  font-size: 22px;
   font-weight: 650;
-}
-.brand small {
-  font-size: 10px;
-  color: #a1a7b3;
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.2;
+  letter-spacing: -.04em;
 }
 .desktop-nav {
   flex-shrink: 0;
@@ -398,18 +393,18 @@ button:focus-visible,a:focus-visible,select:focus-visible {
     margin-left: -9px;
   }
   .brand {
-    gap: 8px;
-    width: 44px;
+    gap: 6px;
+    max-width: 100%;
     height: 44px;
     justify-content: center;
     justify-self: center;
   }
-  .brand img {
+  .brand-symbol {
     width: 25px;
     height: 25px;
   }
-  .brand>span {
-    display: none;
+  .brand strong {
+    font-size: 18px;
   }
   .header-actions {
     margin-left: 0;
