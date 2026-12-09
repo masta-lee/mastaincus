@@ -76,6 +76,20 @@ apparmor.KERNEL_JOURNAL_GUARD = module.assert_kernel_idle
 module.SOURCE_PLANNER = lambda *args: apparmor.kernel_prefix_sources(module.__dict__, *args)
 apparmor.kernel_prefix_bind(module.__dict__)
 
+# Publish only the class and fixed product frame of an uncaught binding error.
+original_exception_hook = sys.excepthook
+def native_exception_hook(kind, error, trace):
+    if kind is TypeError:
+        diagnostic = {'reason': 'HARDENING_KERNEL_NATIVE_TYPE_ERROR', 'function': 'native_driver', 'line': 1}
+        frame = trace
+        while frame is not None:
+            if frame.tb_frame.f_code.co_filename == module.__file__ and re.fullmatch(r'[a-z_]{1,64}', frame.tb_frame.f_code.co_name):
+                diagnostic.update(function=frame.tb_frame.f_code.co_name, line=frame.tb_lineno)
+            frame = frame.tb_next
+        print('E04_NATIVE_PRODUCT_FAILURE ' + json.dumps(diagnostic, separators=(',', ':')), file=sys.stderr, flush=True)
+    original_exception_hook(kind, error, trace)
+sys.excepthook = native_exception_hook
+
 # Keep the original command and cleanup implementation. Its public error code
 # intentionally hides subprocess output, so retain a bounded diagnostic while
 # the temporary streams are still open on this disposable test machine.

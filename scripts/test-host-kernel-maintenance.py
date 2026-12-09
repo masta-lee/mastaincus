@@ -3938,6 +3938,17 @@ class KernelFilesystemTests(unittest.TestCase):
                         saved = module.strict_json((root / 'kernel-maintenance.json').read_bytes())
                         self.assertEqual(saved['phase'], 'boot-staged'); self.assertEqual(saved['prepareHash'], module.ZERO)
 
+    def test_real_transport_manifest_binding_preserves_verified_staging_and_complete_commit(self):
+        stack, root, fs, value, _, _, _, _, _ = self.fixture()
+        with stack:
+            request, _ = self.metadata_artifacts(value, root)
+            self.assertEqual(module.execute(request)['phase'], 'packages-installed')
+            with patch.object(module, 'module_manifest', module.module_manifest), patch.object(module, 'stage_boot', module.stage_boot):
+                apparmor_module.kernel_manifest_bind(module.__dict__)
+                apparmor_module.kernel_copy_bind(module.__dict__, 'stage_boot')
+                self.assertEqual(module.execute(request)['phase'], 'boot-staged')
+                self.assertEqual(module.execute(request)['phase'], 'prepared')
+
     def test_metadata_is_backed_up_before_apk_and_rollback_keeps_registered_new_release(self):
         stack, root, fs, value, _, _, inventory, commands, _ = self.fixture(include_alias=True, include_metadata=True)
         with stack:
@@ -6166,6 +6177,33 @@ class KernelCopyBindingTests(unittest.TestCase):
             self.assertEqual(scope['copy_modules']('source',value=3),(('source',),{'value':3}))
         self.assertIs(scope['file_proof'],proof);self.assertIs(scope['module_manifest'],manifest)
 
+    def test_staging_reader_preserves_original_failure_and_restores_all_readers(self):
+        calls = []; failure = ValueError('original-stage-failure')
+        scope = {'sys': types.SimpleNamespace(platform='linux'), 'failure': failure, 'calls': calls}
+        exec("def stage_boot(state,request):\n calls.append((state,request,file_proof('original-module')))\n raise failure", scope)
+        original = scope['stage_boot']; proof = object(); manifest = object()
+        scope.update(file_proof=proof, module_manifest=manifest)
+        fake = types.SimpleNamespace(RLIMIT_NOFILE=7, getrlimit=lambda _: (1024, 1024))
+        with patch.dict(sys.modules, {'resource': fake}), patch.object(apparmor_module, 'kernel_copy_file_reader',
+                return_value=(lambda *a, **kw: 'current-complete-proof', lambda: calls.append('closed'))):
+            apparmor_module.kernel_copy_bind(scope, 'stage_boot')
+            state, request = object(), object()
+            with self.assertRaises(ValueError) as caught: scope['stage_boot'](state, request)
+        self.assertIs(caught.exception, failure); self.assertIsNot(scope['stage_boot'], original)
+        self.assertEqual(calls, [(state, request, 'current-complete-proof'), 'closed'])
+        self.assertIs(scope['file_proof'], proof); self.assertIs(scope['module_manifest'], manifest)
+
+    def test_staging_low_descriptor_fallback_keeps_original_arguments_and_checks(self):
+        scope = {'sys': types.SimpleNamespace(platform='linux')}
+        exec('def stage_boot(*a,**kw):return (a,kw)', scope)
+        proof, manifest = object(), object(); scope.update(file_proof=proof, module_manifest=manifest)
+        fake = types.SimpleNamespace(RLIMIT_NOFILE=7, getrlimit=lambda _: (256, 256))
+        with patch.dict(sys.modules, {'resource': fake}), patch.object(apparmor_module, 'kernel_copy_file_reader',
+                side_effect=AssertionError('unexpected descriptor reader')):
+            apparmor_module.kernel_copy_bind(scope, 'stage_boot')
+            self.assertEqual(scope['stage_boot']('original', expected='unchanged'), (('original',), {'expected': 'unchanged'}))
+        self.assertIs(scope['file_proof'], proof); self.assertIs(scope['module_manifest'], manifest)
+
 
 @unittest.skipUnless(sys.platform=='linux' and getattr(os,'geteuid',lambda:1)()==0,'requires real Linux root module file descriptors')
 class KernelCopyDescriptorFilesystemTests(KernelModuleBackupDirectoryFilesystemTests):
@@ -6349,6 +6387,27 @@ class KernelFdManifestFallbackTests(unittest.TestCase):
         namespace['sys']=types.SimpleNamespace(platform='win32')
         apparmor_module.kernel_manifest_bind(namespace)
         marker=object();self.assertEqual(namespace['module_manifest'](marker,False,'linux-lts'),(marker,False,'linux-lts'))
+
+    def test_actual_staging_call_preserves_verified_proofs_after_transport_binding(self):
+        program = ast.parse(Path(module.__file__).read_text(encoding='utf8'))
+        stage = next(node for node in program.body if isinstance(node, ast.FunctionDef) and node.name == 'stage_boot')
+        calls = [node.value for node in ast.walk(stage) if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and target.value.id == 'transaction' and
+            isinstance(target.slice, ast.Constant) and target.slice.value == 'candidateModules' for target in node.targets)]
+        self.assertEqual(len(calls), 1)
+        call = calls[0]; self.assertIsInstance(call.func, ast.Name)
+        namespace = dict(module.__dict__)
+        exec("def module_manifest(path,require_modules=True,flavor=None,verified=None):\n return (path,require_modules,flavor,verified)\n", namespace)
+        if call.func.id != 'module_manifest':
+            self.assertIs(getattr(module, call.func.id), module.module_manifest)
+            namespace[call.func.id] = namespace['module_manifest']
+        namespace['sys'] = types.SimpleNamespace(platform='win32')
+        namespace.update(release='6.18.67-0-virt', state={'plan': {'flavor': 'linux-virt'}}, verified={'same-call': True})
+        apparmor_module.kernel_manifest_bind(namespace)
+        result = eval(compile(ast.fix_missing_locations(ast.Expression(body=call)), 'actual-staging-call', 'eval'), namespace)
+        self.assertEqual(result[1:3], (True, 'linux-virt'))
+        self.assertIs(result[3], namespace['verified'])
+        self.assertEqual(namespace['module_manifest']('original', False, 'linux-lts'), ('original', False, 'linux-lts', None))
 
 
 @unittest.skipUnless(sys.platform=='linux' and getattr(os,'geteuid',lambda:1)()==0,'requires actual Linux root directory FDs')

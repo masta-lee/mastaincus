@@ -106,7 +106,7 @@ if env.exists():
                 if password:secrets.append(password)
             except ValueError:pass
 work=pathlib.Path(os.environ['UPGRADE_DRILL_WORK'])
-paths=[work/'old-install.log',work/'legacy-apt.log',work/'prior-migration.log',work/'worker.log',work/'retry-worker.log',work/'backend.log',*pathlib.Path('/opt/incudal/update-logs').glob('system-update-*.log')]
+paths=[work/'old-install.log',work/'legacy-apt.log',work/'legacy-repositories.log',work/'prior-migration.log',work/'worker.log',work/'retry-worker.log',work/'backend.log',*pathlib.Path('/opt/incudal/update-logs').glob('system-update-*.log')]
 for p in paths:
     if not p.exists():continue
     text=p.read_text(errors='replace')
@@ -114,7 +114,7 @@ for p in paths:
     for line in text.splitlines()[-60:]:
         if re.search(r'password|passwd|secret|token|cookie|authorization|密码|密钥|令牌',line,re.I):
             continue
-        if p.name in ('old-install.log','legacy-apt.log') or re.search(r'ERROR|FATAL|Error|error|错误|失败|无效|未完成|拒绝|PROVISIONING_REJECTED|DATABASE_|AUTHENTICATION_|FINANCIAL_|INCUDAL_RETIRED_HELPER|INCUDAL_REPOSITORY_STARTUP|Database security|Auto rollback|System update completed|Production readiness verification passed|Backend health is ready',line):
+        if p.name in ('old-install.log','legacy-apt.log','legacy-repositories.log') or re.search(r'ERROR|FATAL|Error|error|错误|失败|无效|未完成|拒绝|PROVISIONING_REJECTED|DATABASE_|AUTHENTICATION_|FINANCIAL_|INCUDAL_RETIRED_HELPER|INCUDAL_REPOSITORY_STARTUP|Database security|Auto rollback|System update completed|Production readiness verification passed|Backend health is ready',line):
             line=re.sub(r'(https?://[^?\s]+)\?[^\s]*',r'\1?[redacted]',line)
             line=re.sub(r'(https?://)[^/\s@]+@',r'\1[redacted]@',line)
             print(p.name+': '+line[:500])
@@ -166,6 +166,9 @@ SIGNED_INSTALLER
 else
   tar -xOf "$old" ./scripts/install-panel.sh > "$work/old-install.sh"
 fi
+stage=legacy-repositories
+bash "$repo/scripts/prepare-disposable-ubuntu-repositories.sh" > "$work/legacy-repositories.log" 2>&1
+stage=legacy-install
 # Use the normal supported defer option, not the old nginx-menu answer, for
 # the v1.8.15 image-download choice. Older installers safely ignore this input.
 # Retain stderr suppressed by the unchanged old installer. This disposable

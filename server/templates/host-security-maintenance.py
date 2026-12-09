@@ -713,7 +713,6 @@ def kernel_fetch_args(kernel, args, branch, candidate, policy, value):
 def kernel_prefix_bind(kernel):
  # Reuse authenticated data at the initial read of a new inspect or a
  # prepare carrying the required plan hash. All write gates stay original.
- # The original full boot baseline is still read at its final comparison.
  import sys, types
  original = kernel['boot_baseline']
  source = kernel['source_transaction']
@@ -749,6 +748,7 @@ def kernel_prefix_bind(kernel):
  kernel_manifest_bind(kernel)
  kernel_restore_bind(kernel)
  kernel_copy_bind(kernel)
+ kernel_copy_bind(kernel,'stage_boot')
 
 def kernel_payload_cache_bind(kernel):
  """Cache data after full APK checks."""
@@ -910,8 +910,8 @@ def kernel_restore_bind(k):
   return f(s)
  k['restore_module_tree']=restored
 
-def kernel_copy_bind(k):
- f=k['copy_modules'];p=k['file_proof'];m=k['module_manifest']
+def kernel_copy_bind(k,name='copy_modules'):
+ f=k[name];p=k['file_proof'];m=k['module_manifest']
  if type(f)is not type(kernel_copy_bind)or f.__globals__ is not k:return
  def copied(*args,**kwargs):
   if k['sys'].platform!='linux':return f(*args,**kwargs)
@@ -926,7 +926,7 @@ def kernel_copy_bind(k):
   k['file_proof']=reader;k['module_manifest']=manifest
   try:return f(*args,**kwargs)
   finally:k['file_proof']=p;k['module_manifest']=m;close()
- k['copy_modules']=copied
+ k[name]=copied
 
 
 def kernel_copy_file_reader(k,original):

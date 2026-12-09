@@ -731,6 +731,8 @@ def module_manifest(path, require_modules=True, flavor=None, verified=None):
         fail('HARDENING_KERNEL_MODULES_UNKNOWN')
     return result
 
+# Staging proof.
+stage_manifest = module_manifest
 
 def manifest_size(manifest):
     return sum(row.get('size', 0) for row in manifest.values())
@@ -2097,7 +2099,7 @@ def stage_boot(state, value):
         if proof['mode'] != baseline['artifacts'][path]['mode'] or proof['gid'] != baseline['artifacts'][path]['gid']:
             fail('HARDENING_KERNEL_BOOT_FILES_CHANGED')
     transaction['candidateArtifacts'] = candidates
-    transaction['candidateModules'] = module_manifest(Path('/lib/modules') / release, flavor=state['plan']['flavor'], verified=verified)
+    transaction['candidateModules'] = stage_manifest(Path('/lib/modules') / release, flavor=state['plan']['flavor'], verified=verified)
     signed_output_metadata(transaction)
     current_request(value)
     state['phase'] = 'boot-staged'

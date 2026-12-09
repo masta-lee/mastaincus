@@ -64,6 +64,16 @@ e5d00ad3源码CI48390109848已completed/success，30/30全部成功；发行预�
 
 本次Windows完整Go自然0；AMD64/ARM64 Linux测试包重新编译0。内核334测试通过，其中133项Linux root条件跳过；维护协议45项及两组companion各7项通过。源码来源守卫、Bash语法和已安装js-yaml工作流语法检查通过；本地完整system-update守卫仍在执行Bash/dotenv矩阵，不记为已结束。Windows结果不代替原生签名、权限、真实启动/回退或旧worker成功；新提交的同源CI/双架构完整预览/原生与实际包仍须全部核验后才同步main和正式发行。
 
+## 822ceeec同源验证与实际通道修正
+
+822ceeec源码CI48412332545已终态30/30成功；Agent48412340999已8成功/发行预期skip。两架构真实旧Python组、原签名归档补取与新伪签名拒绝已通过，该结果只证明对应Agent路径。面板48412348856已终态38成功/1失败/发行预期skip，v1.8.15 AMD64 migrated-atomic失败job148700619324已准确保全：旧安装基础工具时`E: Unable to locate package wireguard-tools`，未进入升级。一次性Ubuntu26.04环境现先准备官方universe、严格刷新认证索引并确认真实候选；原旧包、原安装器、原worker和原参数不改。2184旧失败没有APT原输出，不追溯断言两次完全同因。
+
+原生48412355525已终态两架构失败。AMD64新增五个inode/提交负控先成功，之后pre-rollback失败；实际固定通道调用`kernel_manifest_bind`的三参数包装器，暂存新增`verified`关键字会触发TypeError。直接提取真实stage_boot调用、组合真实绑定器的本地测试已先复现该错误，再以独立stage_manifest修正；提交仍走原完整FD manifest，不从暂存memo放行。ARM同次失败为原请求过期及随后私有staging变化，grub仅余2803ms；现将原目录FD读取器复用于stage_boot，每次仍完整hash、当前属主/权限/单链接及父目录身份核验，异常保留原对象并关闭全部描述符，不改59秒/20分钟/重启或回退保护。实际新启动与两回退仍待下一冻结来源。
+
+两生产模板保持原上限：kernel131070/131072B、AppArmor65499/65536B。新338项Windows内核检查通过（134项原生条件skip），45协议及两组7companion通过，原目录读取器/暂存错误恢复与低FD兼容七控制、来源守卫、Bash/内嵌Python/YAML及异常日志不泄露参数的检查通过。本地完整system-update守卫已自然0，193项Bash/dotenv及真实下载断开/超时负控完成。额外直接在Windows执行的Linux网关40测试有13项因O_DIRECTORY平台不支持报错、2skip；原记录保留，不修改或放宽网关代码，不当作Linux实证。首次新增AST调用测试误用Expression.value导致工具错误，已改正确body后单独复现真实包装器TypeError，两个结果分开保留。
+
+继续推送本次已验证源码并核全部同源CI、双架构预览/原生/实际包；仍未同步main、正式发行或执行生产动作。原失败、B1/ARM/hold/72h和OCIWorker边界保持。
+
 ## 方案验收边界
 
 接续执行错误记录：选择性暂存检查失败后，编排仍继续向旧576698ee派发CI48401692870、Agent48401700422和预览48401707216，未包含本轮迁移夹具/诊断修正。已明确取消三条误派运行，不把它们作为新源码验证。根因是把前一shell退出失败和下一工具调用串行执行误当成成功依赖；以后所有提交/推送/派发先检查前步真实exit0，再核本地/远端完整SHA和每条运行实际headSha，失败立即停止后续依赖。原有效运行和全部失败证据保留，未发生tag/Release/生产操作。

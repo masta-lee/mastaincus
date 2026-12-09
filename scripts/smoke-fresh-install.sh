@@ -48,7 +48,7 @@ if env.exists():
                     secrets.append(password)
             except ValueError:
                 pass
-for name in ['/var/tmp/incudal-fresh-install.log', '/var/tmp/incudal-fresh-service.log']:
+for name in ['/var/tmp/incudal-fresh-repositories.log', '/var/tmp/incudal-fresh-install.log', '/var/tmp/incudal-fresh-service.log']:
     path = pathlib.Path(name)
     if path.exists():
         text = '\n'.join(path.read_text(errors='replace').splitlines()[-45:])
@@ -67,6 +67,7 @@ PY
 }
 trap 'journalctl -u incudal-backend --no-pager -n 35 > /var/tmp/incudal-fresh-service.log 2>&1 || true; report_failure' ERR
 
+bash "$repo_dir/scripts/prepare-disposable-ubuntu-repositories.sh" > /var/tmp/incudal-fresh-repositories.log 2>&1
 # The endpoint is a documentation DNS name; no customer host is contacted.
 printf 'installer@example.invalid\n3\n' | ONBOARDING_PUBLIC_HOST=gateway.example.com INCUDAL_DOWNLOAD_SYSTEM_IMAGES=later \
   bash "$repo_dir/scripts/install-panel.sh" > /var/tmp/incudal-fresh-install.log 2>&1
