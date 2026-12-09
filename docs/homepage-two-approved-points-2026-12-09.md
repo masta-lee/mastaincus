@@ -21,4 +21,6 @@
 
 ## 交付边界
 
-本地验证完成后按Owner固定源码Git/CI/main授权保存推送、跟踪CI和同步main，不重复逐步审批。正式tag/发行/Release/OTA及生产仍无授权。购买页不实施demo，不修改其源码；本地清理和配置凭据不入提交。
+本批已按Owner固定源码Git/CI/main授权保存推送并安全快进main。源码验收锚为9c53eef21503f64e2f2ec1e7b190e2cbe7ea52e0：[工作分支CI48276536327](https://github.com/masta-lee/mastaincus/actions/runs/48276536327)和[main CI48281633209](https://github.com/masta-lee/mastaincus/actions/runs/48281633209)均completed/success，各30/30任务全部success，终态记录与新的主线查询已核完整SHA一致。
+
+最终封账只修改本文件与本批HANDOFF段落，使用skip-ci，不重复运行未变化的源码，也不把源码CI成绩移记为封账文档SHA。正式tag/发行/Release/OTA及生产仍无授权。购买页不实施demo、不修改其源码；其他对话的调查记录、本地清理和配置凭据不入提交。
