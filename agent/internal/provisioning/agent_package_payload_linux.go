@@ -165,7 +165,10 @@ func agentPackageManifest(ctx context.Context, source io.Reader, name, version, 
 		}
 		fields[key] = value
 	}
-	if !signed || len(result) == 0 || fields["pkgname"] != name || fields["pkgver"] != version || fields["arch"] != architecture && fields["arch"] != "noarch" {
+	// The reviewed Python bytecode metapackage carries only dependency metadata.
+	// Its native signature and complete package-group plan are still verified.
+	emptyMeta := (name == "python3-pyc" || name == "pyc") && reviewedSecurityPythonTarget(version)
+	if !signed || len(result) == 0 && !emptyMeta || fields["pkgname"] != name || fields["pkgver"] != version || fields["arch"] != architecture && fields["arch"] != "noarch" {
 		return nil, errMaintenanceUnknown
 	}
 	return result, nil
