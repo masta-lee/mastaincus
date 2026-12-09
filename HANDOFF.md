@@ -1,5 +1,11 @@
 # MastaIncus 当前交接
 
+2026-12-09 owner要求本地保存新CI成功的收口记录，本次只提交交接/要求/验证文档；源码验证锚仍6dadf9be及CI48204884349的30/30 success，不自动推送文档、重跑CI、合main或发行/生产操作，本机清理段仍仅本地。
+
+2026-12-09夹具修复同源CI已闭环：工作分支提交6dadf9be245394fe4e2b04ffdde95edbd7ccf914已推送并与远端同步；[CI48204884349](https://github.com/masta-lee/mastaincus/actions/runs/48204884349)实际completed/success，30/30任务全部success、0失败，已用监控终态回执与新GitHub查询独立核SHA/分支/整体/全部任务。原失败分片2及续费价格步骤也完整success；旧af798117/CI48138116361的29成功1失败及原日志不改写。完整验证在logs/ci-6dadf9be/verified-receipt.json。当前只有源码推送与CI通过，没有合main、正式tag/Release/OTA或生产/客户操作，发行暂停不自动解除；本地清理、要求/台账更新和所有原恢复/失败/hold/72h/OCIWorker保护保持。下列在途描述均为此前阶段事实。
+
+2026-12-09 owner最新「推送并重跑」已执行：夹具修正6dadf9be245394fe4e2b04ffdde95edbd7ccf914已推送工作分支，远端SHA一致。新[CI48204884349](https://github.com/masta-lee/mastaincus/actions/runs/48204884349)实际headSha/分支/workflow_dispatch/CI均核相符，已开始只读持续监控各任务与终态；已直接核job147966156293的原失败步骤Admin final renewal prices已completed/success，当前分片和整体仍在运行，暂不提前记全绿；旧af798117/CI48138116361原29成功1失败及日志保持。没有合main、创建Release/tag/OTA或操作生产/客户；仅本地台账/要求和原清理段不夹带推送。
+
 2026-12-09 owner最新授权本地提交已验证的CI夹具修正：只保存四处鉴权函数依赖、恢复保护完整/不完整拒绝控制、12项防遗漏回归及对应验证文档。独立PG四项成功和产品源码未改已核；不把本地提交当作远端CI已绿，不自动推送/重跑/发行/生产。原本机清理段与配置/凭据/测试残留仍只留本地，下面未提交文字为验证阶段事实。
 
 2026-12-09 owner已授权「修复并验证」CI夹具失败，本地已补四处提取真实app鉴权函数的Financial/Auth错误类型依赖及防遗漏绑定回归；续费价格夹具现在分开缺操作者的503拒绝与匹配批次/操作者的真正401恢复保护拒绝，均保持价格/实例/账目零变更，未改产品鉴权或价格逻辑。原72后端/6客户端和新增12真实夹具错误捕获路径、续费价格纯守卫通过；四个独立空PG16.14库完整集成已4/4 exit0（price/expiry/email/registration），测试实例已正常停止；原CI失败的price分支实测不完整配置503/合法绑定401及零账务/实例写入，新增12夹具捕获路径和原守卫/type-check均通过，产品源码未改。见[CI夹具本地修复验证](docs/ci-auth-fixture-fix-2026-12-09.md)。无新提交/推送或远端重跑，原CI失败/日志及清理/恢复保护保留；下面“等待修复指示”为上一阶段事实。

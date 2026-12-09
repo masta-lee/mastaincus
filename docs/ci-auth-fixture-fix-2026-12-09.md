@@ -39,4 +39,6 @@
 
 ## 当前边界
 
-本地夹具修复验证完成，但远端仍是af798117/CI48138116361的失败结果。修正尚未提交、推送，也没有重跑远端CI；main、正式Release/tag、生产、原B1/ARM/失败/hold/72h、清理记录与OCIWorker保护保持。后续保存/推送/重跑需owner新的明确指示。
+后续owner已明确本地保存和「推送并重跑」，修正提交6dadf9be245394fe4e2b04ffdde95edbd7ccf914已推送工作分支。新CI48204884349已实际completed/success，30/30任务全部success；SHA/分支/整体及全部任务经终态回执和新的GitHub查询核验，原失败分片2也完整成功。验证回执在logs/ci-6dadf9be/verified-receipt.json。
+
+原af798117/CI48138116361的失败和日志保留，不以新结果覆盖旧证据；前面的未提交/未推送描述为修复阶段事实。main、正式Release/tag、生产、原B1/ARM/失败/hold/72h、清理记录与OCIWorker保护保持；源码CI成功不自动授权合并、发行或生产应用。
