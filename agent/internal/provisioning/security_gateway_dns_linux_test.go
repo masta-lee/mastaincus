@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,86 @@ import (
 	"testing"
 	"time"
 )
+
+func reapNativeGatewayDNSFixtureProcess(ctx context.Context, pid int, start string) error {
+	for {
+		current, err := compatProcessStart(pid)
+		if os.IsNotExist(err) {
+			return nil // The original supervisor already reaped its own child.
+		}
+		if err != nil || current != start {
+			return fmt.Errorf("fixture process identity changed before reaping")
+		}
+		var status syscall.WaitStatus
+		waited, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err == nil && waited == pid {
+			return nil
+		}
+		if err != nil && err != syscall.ECHILD {
+			return err
+		}
+		// ECHILD is expected while Python is still owned by the supervisor.
+		// Once stop exits that parent, this subreaper adopts the exact child.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+func TestNativeGatewayDNSFixtureReapsOnlyPinnedChildren(t *testing.T) {
+	for _, scenario := range []string{"exited", "changed-start", "cancelled"} {
+		t.Run(scenario, func(t *testing.T) {
+			binary, err := exec.LookPath("sleep")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, err := syscall.ForkExec(binary, []string{binary, "60"}, &syscall.ProcAttr{Env: os.Environ(), Files: []uintptr{0, 1, 2}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			start, err := compatProcessStart(pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if current, err := compatProcessStart(pid); err == nil && current == start {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+					var status syscall.WaitStatus
+					_, _ = syscall.Wait4(pid, &status, 0, nil)
+				}
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			requested := start
+			if scenario == "exited" {
+				if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+			} else if scenario == "changed-start" {
+				requested += "0"
+			} else {
+				cancel()
+			}
+			err = reapNativeGatewayDNSFixtureProcess(ctx, pid, requested)
+			if scenario == "exited" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				var status syscall.WaitStatus
+				if _, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil); err != syscall.ECHILD {
+					t.Fatal("original child was not reaped", err)
+				}
+			} else if err == nil || syscall.Kill(pid, 0) != nil {
+				t.Fatal("changed identity or cancellation touched a live child", err)
+			}
+		})
+	}
+}
 
 func TestGatewayDNSOnlyReviewedHistoricalSources(t *testing.T) {
 	for _, hash := range []string{gatewayDNSSecurityHelperHash, gatewayDNSLegacyHelperHash} {
@@ -82,39 +163,43 @@ func TestNativeGatewayDNSPythonSecurityActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ownedSupervisor := 0
+	ownedSupervisorStart := ""
+	ownedPython, ownedPythonStart := 0, ""
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		reaped := make(chan error, 1)
-		if ownedSupervisor > 1 {
-			go func() {
-				var status syscall.WaitStatus
-				for {
-					pid, err := syscall.Wait4(ownedSupervisor, &status, 0, nil)
-					if err == syscall.EINTR {
-						continue
-					}
-					if err == nil && pid != ownedSupervisor {
-						err = syscall.ECHILD
-					}
-					reaped <- err
-					return
-				}
-			}()
+		reaped := make(chan error, 2)
+		pending := 0
+		for _, identity := range []struct {
+			pid   int
+			start string
+		}{{ownedSupervisor, ownedSupervisorStart}, {ownedPython, ownedPythonStart}} {
+			if identity.pid > 1 {
+				pending++
+				go func(pid int, start string) {
+					reaped <- reapNativeGatewayDNSFixtureProcess(cleanup, pid, start)
+				}(identity.pid, identity.start)
+			}
 		}
 		cmd := exec.CommandContext(cleanup, "/sbin/rc-service", "incudal-gateway-dns", "stop")
 		cmd.WaitDelay = time.Second
 		if err := cmd.Run(); err != nil {
-			t.Error("original fixture service stop failed", err)
+			supervisorStart, supervisorErr := compatProcessStart(ownedSupervisor)
+			pythonStart, pythonErr := compatProcessStart(ownedPython)
+			t.Errorf("original fixture service stop failed: %v; supervisor %d start %q (%v); Python %d start %q (%v)", err, ownedSupervisor, supervisorStart, supervisorErr, ownedPython, pythonStart, pythonErr)
 		}
-		if ownedSupervisor > 1 {
+		deadline := time.NewTimer(time.Second)
+		defer deadline.Stop()
+		for pending > 0 {
 			select {
 			case err := <-reaped:
+				pending--
 				if err != nil {
-					t.Error("original fixture supervisor not reaped", err)
+					t.Error("original fixture process not reaped", err)
 				}
-			case <-time.After(time.Second):
-				t.Error("original fixture supervisor still pending")
+			case <-deadline.C:
+				t.Error("original fixture owned processes still pending")
+				return
 			}
 		}
 	}()
@@ -125,6 +210,8 @@ func TestNativeGatewayDNSPythonSecurityActivation(t *testing.T) {
 		t.Fatal("original supervised Python identity unavailable", err)
 	}
 	ownedSupervisor = before.supervisor
+	ownedSupervisorStart = before.supervisorStart
+	ownedPython, ownedPythonStart = before.pid, before.start
 	python, err := filepath.EvalSymlinks("/usr/bin/python3")
 	if err != nil {
 		t.Fatal(err)
@@ -146,6 +233,7 @@ func TestNativeGatewayDNSPythonSecurityActivation(t *testing.T) {
 	if err != nil || after.pending || after.pid == before.pid || after.supervisor != before.supervisor || !reflect.DeepEqual(after.files, before.files) {
 		t.Fatal("original supervisor did not load installed interpreter", err)
 	}
+	ownedPython, ownedPythonStart = after.pid, after.start
 	if err = repairGatewayDNSPythonSecurity(ctx); err != nil {
 		t.Fatal("idempotent current service", err)
 	}
