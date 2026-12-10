@@ -84,20 +84,24 @@ assert.ok(workflow.includes("if: always() && startsWith(github.ref, 'refs/tags/v
   'formal publication must survive the intentionally skipped preview-agent dependency but reject any failed build/install/upgrade gate')
 assert.match(read('.github/workflows/ci.yml'), /^  workflow_dispatch:$/m,
   'candidate branches require a manual CI entry without publishing their Agent VERSION on main')
+assert.match(read('.github/workflows/alpine-ssh-security.yml'), /^  workflow_dispatch:$/m,
+  'the original Alpine SSH matrix must be executable for a fixed candidate before main publication')
 assert.ok(workflow.includes('  legacy-agent-upgrade:') && workflow.includes('      - legacy-agent-upgrade') &&
   workflow.includes("--source-commit '${{ github.sha }}'") &&
-  workflow.includes('baseline_version: [v1.0.17, v1.0.18, v1.0.19]') &&
+  workflow.includes('baseline_version: [v1.0.17, v1.0.18, v1.0.19, v1.0.20]') &&
   workflow.includes('scenario: [normal, empty-lock, bad-response-mac]') &&
   workflow.includes('- baseline_version: v1.0.18\n            scenario: empty-lock') &&
   workflow.includes('- baseline_version: v1.0.19\n            scenario: empty-lock') &&
-  workflow.includes('case "$baseline_version" in v1.0.17|v1.0.18|v1.0.19)') &&
+  workflow.includes('- baseline_version: v1.0.20\n            scenario: empty-lock') &&
+  workflow.includes('case "$baseline_version" in v1.0.17|v1.0.18|v1.0.19|v1.0.20)') &&
   workflow.includes('gh release download "agent-${baseline_version}"'),
-  'formal publication requires same-source real published Agent17/18/19 native upgrade and authenticated rollback; empty-lock migration remains Agent17-only')
+  'formal publication requires same-source real published Agent17/18/19/20 native upgrade and authenticated rollback; empty-lock migration remains Agent17-only')
 const nativeAgent = read('scripts/smoke-legacy-agent-supervised-upgrade.py')
 const nativeInputs = read('scripts/verify-legacy-agent-upgrade-input.mjs')
 assert.ok(nativeInputs.includes("'v1.0.17': 'f2e0f1837e774164d6ec031ab9709d109d87a127'") &&
   nativeInputs.includes("'v1.0.18': 'fbe4d68acccea5b2ab9494de313a47b2385345ea'") &&
   nativeInputs.includes("'v1.0.19': 'a34594709d38a5f7d24f10c462bd4ac2d3bd06ef'") &&
+  nativeInputs.includes("'v1.0.20': '795c2be2452ee9fe83c1d1ad10c0990ecd428ebd'") &&
   nativeInputs.includes('oldPublisher.sourceCommit, originalSources[oldPublisher.version]') &&
   nativeInputs.includes('verifyAgentPackage(oldBinary') && nativeInputs.includes('verifyAgentUpgradeSupervisor') &&
   nativeInputs.includes('preview.sourceCommit, sourceCommit'), 'old and candidate ELF must use retained publisher/source identity')

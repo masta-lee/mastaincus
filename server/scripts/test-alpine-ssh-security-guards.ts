@@ -89,6 +89,21 @@ assert.ok(hostRoute.includes("script.replace('# INJECT_ALPINE_SSH_SECURITY', () 
 // Exercise the same public tsx API and real preflight import as the native
 // entry without requiring Docker. Node's raw register(tsx/esm) is rejected.
 const nativeSource=readFileSync(new URL('../../scripts/test-alpine-ssh-native.mjs',import.meta.url),'utf8')
+const revisionStart = nativeSource.indexOf('function assertPatchedRevision(')
+const revisionEnd = nativeSource.indexOf('const branch =', revisionStart)
+assert.ok(revisionStart >= 0 && revisionEnd > revisionStart)
+const assertPatchedRevision = new Function('assert', nativeSource.slice(revisionStart, revisionEnd) + '; return assertPatchedRevision')(assert)
+for (const [installed, minimum, comparison] of [
+  ['10.0_p1-r11', '10.0_p1-r11', '='], ['10.0_p1-r12', '10.0_p1-r11', '>'],
+  ['10.2_p1-r2', '10.2_p1-r1', '>'], ['9.6_p1-r4', '9.6_p1-r3', '>']
+]) assert.doesNotThrow(() => assertPatchedRevision(installed, minimum, comparison))
+for (const [installed, minimum, comparison] of [
+  ['10.0_p1-r10', '10.0_p1-r11', '<'], ['10.0_p1-r11', '10.0_p1-r11', ''],
+  ['10.0_p1-r12', '10.0_p1-r11', 'invalid'], ['10.2_p1-r2', '10.0_p1-r11', '>'],
+  ['10.0_p1-r12-extra', '10.0_p1-r11', '>'], ['10.0_p1-r12', 'invalid', '>']
+]) assert.throws(() => assertPatchedRevision(installed, minimum, comparison))
+assert.ok(nativeSource.includes("'apk', 'version', '-t', installedRevision, fixedRevision"),
+  'the native check compares actual APK revisions without accepting a different series or lowering the original security minimum')
 const accountChangeStart = nativeSource.indexOf('function accountChanges(')
 const accountChangeEnd = nativeSource.indexOf('const accountSnapshot =', accountChangeStart)
 assert.ok(accountChangeStart >= 0 && accountChangeEnd > accountChangeStart)

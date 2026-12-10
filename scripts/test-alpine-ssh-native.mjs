@@ -18,6 +18,14 @@ const baselines = {
   '3.21': ['9.9_p2-r0', '9.9_p2-r1'], '3.22': ['10.0_p1-r10', '10.0_p1-r11'],
   '3.23': ['10.2_p1-r0', '10.2_p1-r1'], '3.24': ['10.3_p1-r1', '10.3_p1-r2']
 }
+function assertPatchedRevision(installed, minimum, comparison) {
+  assert.match(installed, /^[0-9][0-9A-Za-z._]*-r[0-9]+$/)
+  assert.match(minimum, /^[0-9][0-9A-Za-z._]*-r[0-9]+$/)
+  assert.equal(installed.replace(/-r[0-9]+$/, ''), minimum.replace(/-r[0-9]+$/, ''),
+    'the signed update must remain in the verified Alpine OpenSSH package series')
+  assert.ok(comparison === '=' || comparison === '>',
+    'the installed revision must contain the required security fix')
+}
 const branch = process.argv[2] || '3.22'
 assert.ok(baselines[branch], 'Test branch needs a verified official patch baseline')
 const [oldRevision, fixedRevision] = baselines[branch]
@@ -154,7 +162,13 @@ fi
     try { assert.match(stdout, /^INCUDAL_ALPINE_SSH_PATCH_INSTALLED$/m); resolve() } catch (error) { reject(error) }
   }))
   const fixed = docker(['exec', name, 'apk', 'info', '-v']).split('\n').find(x => /^openssh-server-[0-9]/.test(x))
-  assert.equal(fixed, `openssh-server-${fixedRevision}`)
+  assert.match(fixed, /^openssh-server-[0-9][0-9A-Za-z._]*-r[0-9]+$/)
+  const installedRevision = fixed.slice('openssh-server-'.length)
+  // Official signed repositories can ship later revision-only backports.
+  // The archived vulnerable input remains exact; the output must satisfy the
+  // same series and security minimum rather than equal the first fixed build.
+  assertPatchedRevision(installedRevision, fixedRevision,
+    docker(['exec', name, 'apk', 'version', '-t', installedRevision, fixedRevision]).trim())
   const newConnection = await connect(password); newConnection.end()
   // Replaced libcrypto with an unchanged sshd executable must trigger reexec.
   nativePhase = 'library-reload'
@@ -234,7 +248,7 @@ alpine_ssh_listener_current
 `)
   assert.match(recovery, /^INCUDAL_ALPINE_SSH_ALREADY_FIXED$/m)
   const recovered = await connect(password); recovered.end()
-  console.log(`PASS native Alpine ${branch} ${docker(['exec', name, 'apk', '--print-arch']).trim()}: signed ${oldRevision}→${fixedRevision} patch; original password/new login; incorrect/long/empty/unknown-user refused; live SSH/SFTP ${blocks.length * 32768} bytes preserved; idempotent check; failed reload recovered with installed patch`)
+  console.log(`PASS native Alpine ${branch} ${docker(['exec', name, 'apk', '--print-arch']).trim()}: signed ${oldRevision}→${installedRevision} patch (minimum ${fixedRevision}); original password/new login; incorrect/long/empty/unknown-user refused; live SSH/SFTP ${blocks.length * 32768} bytes preserved; idempotent check; failed reload recovered with installed patch`)
 } catch (error) {
   try {
     if (accountBaseline) console.error('ALPINE_SSH_NATIVE_DIAGNOSTIC ' + JSON.stringify({

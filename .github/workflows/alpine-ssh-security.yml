@@ -4,8 +4,9 @@ concurrency:
   group: payincus-ssh-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 on:
+  workflow_dispatch:
   push:
-    branches: [main, dev, codex/alpine-ssh-security]
+    branches: [main, dev, codex/alpine-ssh-security, codex/incus-compat-upgrade-recovery]
     paths:
       - 'server/templates/*security*'
       - 'server/src/lib/alpine-ssh-*.ts'

@@ -16,7 +16,8 @@ export function verifyLegacyUpgradeInputs(oldBinaryPath, oldPublisherPath, previ
   const hash = bytes => createHash('sha256').update(bytes).digest('hex')
   const oldPublisher = JSON.parse(read(oldPublisherPath, 256 * 1024))
   const originalSources = { 'v1.0.17': 'f2e0f1837e774164d6ec031ab9709d109d87a127', 'v1.0.18': 'fbe4d68acccea5b2ab9494de313a47b2385345ea',
-    'v1.0.19': 'a34594709d38a5f7d24f10c462bd4ac2d3bd06ef' }
+    'v1.0.19': 'a34594709d38a5f7d24f10c462bd4ac2d3bd06ef',
+    'v1.0.20': '795c2be2452ee9fe83c1d1ad10c0990ecd428ebd' }
   assert.ok(Object.hasOwn(originalSources, oldPublisher.version))
   assert.equal(oldPublisher.sourceCommit, originalSources[oldPublisher.version])
   const oldBinary = read(oldBinaryPath), old = oldPublisher.files?.['linux-' + architecture]
