@@ -76,8 +76,10 @@ if test "${INCUDAL_COMPAT_RELOAD_SCENARIO:-}" = empty-pool; then
   chmod 755 /etc/init.d/incudal-clock
   rc-service incudal-clock start
     /out/provisioning-test -test.run '^(TestNativeManagedHostClockSecurityActivation|TestNativeManagedHostClockStoppedRecovery|TestManagedClockFileRejectsUntrustedInputs)$' -test.v
-    timeout -s KILL 60 /out/provisioning-test -test.run '^TestNativeGatewayDNSPythonSecurityActivation$' -test.v
-    INCUDAL_GATEWAY_DNS_LEGACY_TEST=1 timeout -s KILL 60 /out/provisioning-test -test.run '^TestNativeGatewayDNSPythonSecurityActivation$' -test.v
+    # Each source must fully reap its original supervisor before the next
+    # start in this same test process; keep the original outer/stop deadlines.
+    timeout -s KILL 60 /out/provisioning-test -test.run '^TestNativeGatewayDNSPythonSecurityActivation$' -test.count=2 -test.v
+    INCUDAL_GATEWAY_DNS_LEGACY_TEST=1 timeout -s KILL 60 /out/provisioning-test -test.run '^TestNativeGatewayDNSPythonSecurityActivation$' -test.count=2 -test.v
   /out/provisioning-test -test.run '^(TestCompatibilityStreamRejectsCorruption|TestCompatibilityFileHashAndRollbackCopy)$' -test.v
   INCUDAL_MEMORY_RUNTIME_TEST=1 /out/memory-budget-test -test.run '^TestNativeAgentBudgetRuntime$' -test.v
   for mode in legacy stream; do

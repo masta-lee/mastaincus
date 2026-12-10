@@ -146,7 +146,7 @@ chmod go-w /opt
 install -d -m 755 /tmp/incudal
 cp "$old" "$old.sha256" /tmp/incudal/
 case "$(basename "$old")" in
-  incudal-v1.8.15-linux-*.tar.gz|incudal-v1.8.16-linux-*.tar.gz|incudal-v1.8.17-linux-*.tar.gz) test -s "$old.sig"; cp "$old.sig" /tmp/incudal/ ;;
+  incudal-v1.8.15-linux-*.tar.gz|incudal-v1.8.16-linux-*.tar.gz|incudal-v1.8.17-linux-*.tar.gz|incudal-v1.8.18-linux-*.tar.gz) test -s "$old.sig"; cp "$old.sig" /tmp/incudal/ ;;
 esac
 if [[ "$installer_source" == current ]]; then
   # Bind the new installer to the actual signed candidate, while installing the

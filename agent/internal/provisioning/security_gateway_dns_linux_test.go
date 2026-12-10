@@ -16,6 +16,15 @@ import (
 	"time"
 )
 
+func nativeGatewayDNSFixtureProcessDiagnostic(pid int) string {
+	result := fmt.Sprintf("pid=%d", pid)
+	for _, part := range []string{"stat", "wchan"} {
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/%s", pid, part))
+		result += fmt.Sprintf(" %s=%q error=%v", part, data, err)
+	}
+	return result
+}
+
 func reapNativeGatewayDNSFixtureProcess(ctx context.Context, pid int, start string) error {
 	for {
 		current, err := compatProcessStart(pid)
@@ -186,6 +195,7 @@ func TestNativeGatewayDNSPythonSecurityActivation(t *testing.T) {
 		if err := cmd.Run(); err != nil {
 			supervisorStart, supervisorErr := compatProcessStart(ownedSupervisor)
 			pythonStart, pythonErr := compatProcessStart(ownedPython)
+			t.Logf("native stop process ancestry: self=%d supervisor=%s Python=%s", os.Getpid(), nativeGatewayDNSFixtureProcessDiagnostic(ownedSupervisor), nativeGatewayDNSFixtureProcessDiagnostic(ownedPython))
 			t.Errorf("original fixture service stop failed: %v; supervisor %d start %q (%v); Python %d start %q (%v)", err, ownedSupervisor, supervisorStart, supervisorErr, ownedPython, pythonStart, pythonErr)
 		}
 		deadline := time.NewTimer(time.Second)

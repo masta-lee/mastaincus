@@ -195,7 +195,7 @@ set -euo pipefail
 if [[ "$1" == --check ]]; then printf 'check\n' >> "$CI_LEGACY_FIXTURE_ROOT/checks"; fi
 exec /usr/bin/sha256sum "$@"
 `
-for (const baselineVersion of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17']) for (const arch of ['amd64', 'arm64']) for (const mode of ['transient', 'continuous', 'bad-checksum', ...(baselineVersion !== 'v1.8.14' ? ['missing-signature'] : [])]) {
+for (const baselineVersion of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17', 'v1.8.18']) for (const arch of ['amd64', 'arm64']) for (const mode of ['transient', 'continuous', 'bad-checksum', ...(baselineVersion !== 'v1.8.14' ? ['missing-signature'] : [])]) {
   const fixtureParent = realpathSync(tmpdir())
   const fixtureRoot = mkdtempSync(resolve(fixtureParent, 'mastaincus-legacy-download-control-'))
   const fixtureIdentity = realpathSync(fixtureRoot)
@@ -311,6 +311,44 @@ assert.ok(installer.includes("git_query(['config', '--local', '--get-regexp', da
   'metadata-only normalization must tolerate protected global LFS filters while rejecting repository execution settings, global includes/core settings and URL rewriting; root task execution keeps its own gate')
 const backupInstaller = read('scripts/install-platform-backup.sh')
 const legacyDrill = read('scripts/smoke-legacy-online-upgrade.sh')
+const legacyStagingShell = legacyDrill.match(/^cp "\$old" "\$old\.sha256" \/tmp\/incudal\/\r?\ncase "\$\(basename "\$old"\)" in\r?\n[\s\S]*?^esac$/m)?.[0]
+assert.ok(legacyStagingShell, 'the original archive/signature handoff must remain independently executable')
+for (const version of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17', 'v1.8.18']) for (const arch of ['amd64', 'arm64']) for (const missingSignature of [false, true]) {
+  const parent = realpathSync(tmpdir()), fixture = mkdtempSync(resolve(parent, 'mastaincus-legacy-staging-'))
+  const identity = realpathSync(fixture)
+  assert.ok(identity.startsWith(parent + sep) && basename(identity).startsWith('mastaincus-legacy-staging-'))
+  try {
+    const archive = 'incudal-' + version + '-linux-' + arch + '.tar.gz'
+    const old = resolve(fixture, archive), stage = resolve(fixture, 'stage')
+    mkdirSync(stage)
+    writeFileSync(old, 'controlled original archive\n')
+    writeFileSync(old + '.sha256', 'controlled original checksum\n')
+    if (!missingSignature) writeFileSync(old + '.sig', 'controlled original signature\n')
+    // Only the destination changes; execute the actual handoff with real cp,
+    // basename and test. Signature verification remains in the old installer.
+    const script = 'set -euo pipefail\nold="$CI_LEGACY_STAGING_OLD"\n' +
+      legacyStagingShell.replaceAll('/tmp/incudal/', '"$CI_LEGACY_STAGING_DEST/"')
+    const result = spawnSync(bashExecutable, ['--noprofile', '--norc', '-c', script], {
+      cwd: fixture, env: { ...process.env, CI_LEGACY_STAGING_OLD: legacyShellPath(old),
+        CI_LEGACY_STAGING_DEST: legacyShellPath(stage) }, encoding: 'utf8', timeout: 10_000
+    })
+    assert.equal(result.error, undefined)
+    if (missingSignature && version !== 'v1.8.14') {
+      assert.notEqual(result.status, 0, version + '/' + arch + ': missing original signature must reject handoff')
+      assert.equal(existsSync(resolve(stage, archive + '.sig')), false)
+    } else {
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(readFileSync(resolve(stage, archive), 'utf8'), 'controlled original archive\n')
+      assert.equal(readFileSync(resolve(stage, archive + '.sha256'), 'utf8'), 'controlled original checksum\n')
+      if (version !== 'v1.8.14') assert.equal(readFileSync(resolve(stage, archive + '.sig'), 'utf8'), 'controlled original signature\n')
+    }
+  } finally {
+    assert.equal(realpathSync(fixture), identity)
+    assert.ok(lstatSync(fixture).isDirectory() && !lstatSync(fixture).isSymbolicLink())
+    rmSync(fixture, { recursive: true, force: false })
+  }
+}
+console.log('Original release staging passed: both architectures, all five baselines, unchanged signatures and missing-signature rejection')
 for (const [name, digest] of [
   ['incudal-v1.8.14-linux-amd64.tar.gz', '9cfd05408aa6ddd0ec0d7872099c2a0b550d96bce2beb2a063f220f55dd85ee4'],
   ['incudal-v1.8.14-linux-arm64.tar.gz', '03bfb27d636d628048761a44e3bdca8f5d55b1f33183e2466465dfdd98657eaf'],
