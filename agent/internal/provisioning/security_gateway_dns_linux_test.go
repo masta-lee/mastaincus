@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -70,19 +71,52 @@ func TestNativeGatewayDNSPythonSecurityActivation(t *testing.T) {
 	}
 	// Need net is a deployment dependency; this disposable loopback network is
 	// already configured by the enclosing original runtime fixture.
+	// OpenRC forks its supervisor. This dedicated test process must adopt and
+	// reap that exact child so stop can finish before the next historical helper.
+	if _, _, errno := syscall.Syscall6(syscall.SYS_PRCTL, 36, 1, 0, 0, 0, 0); errno != 0 {
+		t.Fatal("fixture child-subreaper unavailable", errno)
+	}
 	cmd := exec.Command("/sbin/rc-service", "incudal-gateway-dns", "start")
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err = cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
+	ownedSupervisor := 0
 	defer func() {
-		// This PID namespace has no OpenRC init to reap stopped supervisors.
-		// Bound fixture teardown; namespace exit cleans its remaining children.
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		reaped := make(chan error, 1)
+		if ownedSupervisor > 1 {
+			go func() {
+				var status syscall.WaitStatus
+				for {
+					pid, err := syscall.Wait4(ownedSupervisor, &status, 0, nil)
+					if err == syscall.EINTR {
+						continue
+					}
+					if err == nil && pid != ownedSupervisor {
+						err = syscall.ECHILD
+					}
+					reaped <- err
+					return
+				}
+			}()
+		}
 		cmd := exec.CommandContext(cleanup, "/sbin/rc-service", "incudal-gateway-dns", "stop")
 		cmd.WaitDelay = time.Second
-		_ = cmd.Run()
+		if err := cmd.Run(); err != nil {
+			t.Error("original fixture service stop failed", err)
+		}
+		if ownedSupervisor > 1 {
+			select {
+			case err := <-reaped:
+				if err != nil {
+					t.Error("original fixture supervisor not reaped", err)
+				}
+			case <-time.After(time.Second):
+				t.Error("original fixture supervisor still pending")
+			}
+		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
@@ -90,6 +124,7 @@ func TestNativeGatewayDNSPythonSecurityActivation(t *testing.T) {
 	if err != nil || before.pending {
 		t.Fatal("original supervised Python identity unavailable", err)
 	}
+	ownedSupervisor = before.supervisor
 	python, err := filepath.EvalSymlinks("/usr/bin/python3")
 	if err != nil {
 		t.Fatal(err)
