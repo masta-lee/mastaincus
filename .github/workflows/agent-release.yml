@@ -91,7 +91,7 @@ jobs:
             -v "$PWD/server/templates/host-kernel-reconciliation.py:/fixture/host-kernel-reconciliation.py:ro" \
             -v "$PWD/scripts/test-host-kernel-apk-native.py:/fixture/test-host-kernel-apk-native.py:ro" \
             -e INCUDAL_KERNEL_APK_RECONCILIATION_TEST=disposable alpine:3.24 \
-            sh -ec 'apk add --no-cache python3 libseccomp sqlite-libs xz xz-libs; mkdir -p /boot; python3 -I -B /fixture/test-host-kernel-apk-native.py'
+            sh -ec 'apk add --no-cache python3 python3-pyc python3-ndbm libseccomp sqlite-libs xz xz-libs; mkdir -p /boot; python3 -I -B /fixture/test-host-kernel-apk-native.py'
       - name: Recover the original signed cloud Python split without changing world
         run: |
           set -euo pipefail

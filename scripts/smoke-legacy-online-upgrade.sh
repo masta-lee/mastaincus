@@ -20,6 +20,7 @@ case "$(basename "$old"):$(sha256sum "$old" | awk '{print $1}')" in
   incudal-v1.8.15-linux-amd64.tar.gz:1696199293c2281840fd1739d78ddf3aef73a71e48613b4f515ac967aa84f4e4|incudal-v1.8.15-linux-arm64.tar.gz:6e78bc023e5d40e862d125d4e6107e12573a7ac8cdad1201fd6f835739f34f41) ;;
   incudal-v1.8.16-linux-amd64.tar.gz:e1a007ded99d78d89bc6d9fa080a7a9b1bcd94b33513ab59cf163644f6a2ad84|incudal-v1.8.16-linux-arm64.tar.gz:37d1680b0a01b3c1fb44d672d5daaa1200ddf73cc3c97fc4045a9e7336d2699f) ;;
   incudal-v1.8.17-linux-amd64.tar.gz:2e3107aa07827d824623b50ac70cf5242f64252cf5702ccea7721a32db93ef43|incudal-v1.8.17-linux-arm64.tar.gz:a0d3c4f271665d9b087189a3228de563052caa76f0f5721532e498ec76d9c959) ;;
+  incudal-v1.8.18-linux-amd64.tar.gz:19275b5ea1df0bfe4dbaa0cfec4f6a517e5b28aa2e725141a88e20b1830f71f1|incudal-v1.8.18-linux-arm64.tar.gz:3731d9310eae9f242975f4df8d6cca1ceed9e8c08200ecaa6dc148902d583ae9) ;;
   *) printf '%s\n' 'Original upgrade baseline identity mismatch.' >&2; exit 1 ;;
 esac
 UPGRADE_DRILL_BASELINE_VERSION=$(tar -xOf "$old" ./version.json | python3 -c 'import json,sys,re; version=json.load(sys.stdin)["version"]; assert re.fullmatch(r"v\d+\.\d+\.\d+", version); print(version)')
@@ -345,6 +346,24 @@ fi
   fi
   /usr/local/libexec/incudal/incudal-online-task seal
 )
+if [[ $UPGRADE_DRILL_BASELINE_VERSION == v1.8.18 && $scenario == clean && $installer_source == legacy ]]; then
+  stage=actual-installed-cli-update
+  # Deliberately use the ordinary root PATH. The CLI must select the fixed
+  # systemd launcher itself; the previous direct-spawn/chown failure cannot be
+  # hidden by a test-supplied ota-path. Both architectures execute this roundtrip.
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    node "$repo/scripts/smoke-current-cli-online-update.mjs"
+  stage=original-worker-return-after-cli
+  (
+    cd /opt/incudal
+    exec 9>/var/lib/incudal-platform-operation.lock
+    flock -w 30 9
+    /usr/local/libexec/incudal/incudal-online-task seal
+    NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/incudal-upgrade.crt \
+      node "$repo/scripts/smoke-legacy-online-upgrade.mjs" worker "$candidate" > "$work/cli-return-worker.log" 2>&1
+    /usr/local/libexec/incudal/incudal-online-task seal
+  )
+fi
 stage=post-upgrade-verification
 start_startup_observer startup-post-upgrade-observation.jsonl
 systemctl restart incudal-backend

@@ -4,7 +4,7 @@
 
 ## 维护来源与正式资产
 
-唯一仓库：[masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，PUBLIC，默认main。最新正式[v1.8.17](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.17)及配套[Agent v1.0.19](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.19)固定产品来源`a34594709d38a5f7d24f10c462bd4ac2d3bd06ef`。源码/main CI30/30、Agent正式9/9、面板正式39成功/候选准备预期skip；双签名包、8面板/6Agent公开资产匿名下载、原签名负控/API摘要大小及双OTA清单独立通过，见[发行验证](docs/release-v1.8.17-validation.md)。旧tag/资产/签名保持，历史Debian13 ARM安装仍见[v1.8.15验证](docs/release-v1.8.15-validation.md)，不按新发行推断测试机或生产已升级。208台现场版本/能力、全池48h、真实OSS/公网整机失联及整机可信重建未验范围保持。
+唯一仓库：[masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，PUBLIC，默认main。最新正式[v1.8.18](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.18)及配套[Agent v1.0.21](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.21)固定产品来源`39b7d90e69bfecdae3c0ba04fed3a091e7505345`。十条同源CI/预览/原生/正式发行全部成功，双签名包、8面板/6Agent公开资产匿名下载、原签名负控/API摘要大小及双OTA清单独立通过。生产#72失败后按原受信helper恢复，#73正常更新成功，唯一后端18健康；208台Agent21运行源已逐台核验，仍23台不可售。追加v1.8.19/Agent22修复未发行/部署，见[当前修复与事故记录](docs/host-pool-kernel-finalization-repair-2026-12-10.md)。旧tag/资产/签名保持，上一版见[v1.8.17验证](docs/release-v1.8.17-validation.md)，历史Debian13 ARM安装仍见[v1.8.15验证](docs/release-v1.8.15-validation.md)。全池48h、真实OSS/公网整机失联及历史灾备/整机可信未验范围保持。
 
 匿名首装：
 
@@ -30,7 +30,7 @@ INCUDAL_AGENT_RELEASE_REPOSITORY=masta-lee/mastaincus
 - Node24 LTS / pnpm9.14.2 / PostgreSQL16；运行版本与已加载库须实证，不按安装版本推断全部生效。
 - 安装/OTA/签名组件或发行前必读[v1.8.7事故复盘](docs/postmortem-v1.8.7-upgrade-2026-11-12.md)，保留双架构原旧worker正常升级、已迁移状态、后半程故障回退再升级和实际tar完整核验。
 
-当前本轮已完成v1.8.17／Agent v1.0.19的源码、同源CI、候选／正式发行及公开资产核验。本次正式发布不授权生产OTA、SSH／DNS／数据库／宿主或客户操作；主控现场源码/配置补丁、人工清故障标绿、放宽未知身份及生产还原不在此次范围。后续生产动作仍需owner明确指示并保留完整签名、DB／支付就绪、原身份与客户保护。RUN_DB_CHECKS=0只能在owner明确批准时使用。
+Owner当前已授权本轮项目修复、正式发行及正常主控/Agent更新，v18/Agent21已完成；追加修复仍需相关守卫、双架构、原旧包/原Agent、实际CLI和同源发行门槛，再正常更新核库存。原v18 CLI直接spawn存在权限缺陷，已有原子安装先沿网页“版本更新”的固定root单元；本次受控环境接续不作为后续默认CLI验收。主控现场源码补丁、手改维护hash/journal/期限/重启屏障、清门禁标绿、生产还原或客户操作不在范围。完整签名、DB/支付就绪、原身份与客户保护保持；RUN_DB_CHECKS=0只能在owner明确批准时使用。
 
 ## Private Backend Must Run As A Single Instance
 

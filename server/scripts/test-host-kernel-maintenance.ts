@@ -413,11 +413,42 @@ try {
   assert.equal((await state(reconcileHost.id)).maintenance.phase, 'restoring')
   assert.equal((await state(reconcileHost.id)).maintenance.finalization.status, 'pending')
   assert.equal(hostMaintenanceBlocked(await state(reconcileHost.id)), true, 'lost completion remains fenced through restart')
+  assert.equal((await state(reconcileHost.id)).maintenance.error, 'HARDENING_KERNEL_RECONCILIATION_INVALID')
+  assert.equal((await state(reconcileHost.id)).kernel.reason, 'HARDENING_KERNEL_RECONCILIATION_INVALID')
+  // Exercise the same entry called by every authenticated compatibility job,
+  // after the first attempt has changed both the phase and Agent error.
+  legacyAgent = await prisma.hostAgent.update({ where: { hostId: reconcileHost.id }, data: {
+    lastSeenAt: new Date(), lastReport: { metrics: { bootId: reconcileRemote.boot }, hostProvisioningStatus: {
+      incusCompat: 'needed', compatHash: 'c'.repeat(64), compatError: 'HOST_INCUS_COMPATIBILITY_WAITING_AUTHORITY' } } } })
+  const pendingCallStart = calls.length
+  await assert.rejects(completeLegacyVerifiedHostKernelMaintenance(legacyAgent, undefined, deps), /RECONCILIATION_INVALID/)
+  assert.equal(calls.length, pendingCallStart + 1, 'changed report still retries the exact pending completion')
+  assert.equal(calls[pendingCallStart].action, 'complete')
+  const heldPending = JSON.stringify(await state(reconcileHost.id))
+  held = true
+  await completeLegacyVerifiedHostKernelMaintenance(legacyAgent, undefined, deps)
+  assert.equal(JSON.stringify(await state(reconcileHost.id)), heldPending, 'recovery hold retains the pending owner and evidence')
+  held = false
   reconcileRemote.failComplete = false
-  await resumeAutomaticHostKernelMaintenance(reconcileHost.id, deps)
+  const originallyPendingBoot = (await state(reconcileHost.id)).maintenance.finalization.bootId
+  await arrive(reconcileHost.id)
+  legacyAgent = await prisma.hostAgent.update({ where: { hostId: reconcileHost.id }, data: {
+    lastSeenAt: new Date(), lastReport: { metrics: { bootId: reconcileRemote.boot }, hostProvisioningStatus: {
+      incusCompat: 'needed', compatHash: 'c'.repeat(64), compatError: 'HOST_INCUS_COMPATIBILITY_WAITING_AUTHORITY' } } } })
+  assert.notEqual(reconcileRemote.boot, originallyPendingBoot, 'a natural reboot can precede the retry without a new maintenance request')
+  await completeLegacyVerifiedHostKernelMaintenance(legacyAgent, undefined, deps)
   assert.equal((await state(reconcileHost.id)).maintenance.finalization.status, 'released')
+  assert.equal((await state(reconcileHost.id)).maintenance.finalization.bootId, reconcileRemote.boot)
+  assert.equal(reconcileRemote.reboots, 1, 'fresh completion never issues another maintenance reboot')
   for (const field of ['requestId','identityHash','bootId','prepareHash','expectedPlanHash','startedAt','deadline'])
     assert.equal((await state(reconcileHost.id)).maintenance[field], legacyVerified[field])
+  const releasedPending = JSON.stringify(await state(reconcileHost.id)), releasedCallEnd = calls.length
+  legacyAgent = await prisma.hostAgent.update({ where: { hostId: reconcileHost.id }, data: {
+    lastSeenAt: new Date(), lastReport: { metrics: { bootId: reconcileRemote.boot }, hostProvisioningStatus: {
+      incusCompat: 'needed', compatHash: 'c'.repeat(64), compatError: 'HOST_MAINTENANCE_LEGACY_TERMINAL_UNCONFIRMED' } } } })
+  await completeLegacyVerifiedHostKernelMaintenance(legacyAgent, undefined, deps)
+  assert.equal(JSON.stringify(await state(reconcileHost.id)), releasedPending, 'stale legacy report cannot reopen a released owner')
+  assert.equal(calls.length, releasedCallEnd)
 
   await prisma.host.update({ where: { id: reconcileHost.id }, data: { securityHardening: {
     ...await state(reconcileHost.id), maintenance: legacyVerified } } })

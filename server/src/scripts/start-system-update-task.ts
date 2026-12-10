@@ -3,8 +3,9 @@ import { mkdir } from 'fs/promises'
 import { dirname, join, resolve } from 'path'
 import { spawn } from 'child_process'
 import { prisma, closePrismaDatabase } from '../db/prisma.js'
-import { createSystemUpdateTask, hasRunningSystemUpdateTask, serializeSystemUpdateTask } from '../db/system-update-tasks.js'
+import { cancelPendingSystemUpdateTask, createSystemUpdateTask, hasRunningSystemUpdateTask, serializeSystemUpdateTask } from '../db/system-update-tasks.js'
 import { canApplyUpdate, getCurrentVersionMetadata, isValidReleaseTag } from '../lib/system-version.js'
+import { assertProductionUpdateCliLauncher, startProductionUpdateCliTask } from '../lib/system-update-cli-launcher.js'
 
 const targetVersion = String(process.argv[2] || '').trim()
 const appDir = resolve(process.env.INCUDAL_APP_DIR || process.cwd())
@@ -45,6 +46,8 @@ async function main(): Promise<void> {
   if (!isValidReleaseTag(targetVersion)) {
     throw new Error('Usage: pnpm update:online v1.2.3')
   }
+  const productionLauncher = process.platform === 'linux' && process.env.NODE_ENV === 'production'
+  if (productionLauncher) await assertProductionUpdateCliLauncher(appDir, installDir)
   // Reject missing/invalid release identities before creating a task, regardless of Git metadata.
   if (!(await canApplyUpdate(targetVersion, appDir))) {
     throw new Error('Online updates require a usable signed release artifact for this platform; unsigned source fallback is disabled.')
@@ -63,6 +66,15 @@ async function main(): Promise<void> {
     logPath: join(logDir, `system-update-pending-${Date.now()}.log`)
   })
   const logPath = join(logDir, `system-update-${task.id}.log`)
+  if (productionLauncher) {
+    try { await startProductionUpdateCliTask(task.id) }
+    catch (error) {
+      await cancelPendingSystemUpdateTask(task.id, 'Failed to start the fixed production update unit; no worker completion was confirmed')
+      throw error
+    }
+    console.log(JSON.stringify({ task: serializeSystemUpdateTask({ ...task, logPath }) }, null, 2))
+    return
+  }
   const runnerPath = process.env.NODE_ENV === 'production'
     ? 'server/dist/scripts/run-system-update-task.js'
     : 'server/src/scripts/run-system-update-task.ts'

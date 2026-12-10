@@ -69,6 +69,63 @@ class ReconciliationTests(unittest.TestCase):
             with self.subTest(current=changed), self.assertRaisesRegex(ValueError, 'INVENTORY_CHANGED'):
                 module.changes(before, changed)
 
+    def python_inventory(self):
+        before = {name: '3.14.10-r2' for name in module.PYTHON}
+        before.update({'python3-ndbm': '3.14.10-r3', 'gdbm': '1.26-r0', 'linux-virt': '6.18.66-r0'})
+        current = {**before, **{name: '3.14.11-r0' for name in module.PYTHON}}
+        return before, current
+
+    def test_original_python_split_patch_inventory_can_be_proved_without_replacing_it(self):
+        before, current = self.python_inventory()
+        original = module.encoded(before)
+        result = module.changes(before, current)
+        self.assertEqual(set(result), module.PYTHON)
+        self.assertEqual(result['python3-ndbm'], {'before': '3.14.10-r3', 'after': '3.14.11-r0'})
+        self.assertEqual(module.encoded(before), original)
+
+    def test_python_reconciliation_refuses_unreviewed_partial_and_dependency_changes(self):
+        before, current = self.python_inventory()
+        invalid = [{**current, name: '3.14.10-r2'} for name in module.PYTHON]
+        invalid += [{**current, **{name: version for name in module.PYTHON}} for version in
+                    ['3.14.12-r0', '3.15.0-r0', '4.0.0-r0', '3.14.11-r1']]
+        invalid += [{**current, 'gdbm': '1.27-r0'}, {**current, 'new-package': '1.0-r0'},
+                    {name: value for name, value in current.items() if name != 'pyc'}]
+        for changed in invalid:
+            with self.subTest(current=changed), self.assertRaisesRegex(ValueError, 'INVENTORY_CHANGED'):
+                module.changes(before, changed)
+        for changed in [{**before, 'python3-ndbm': '3.14.10-r5'},
+                        {**before, 'python3-pyc': '3.14.8-r0'}]:
+            with self.subTest(before=changed), self.assertRaisesRegex(ValueError, 'INVENTORY_CHANGED'):
+                module.changes(changed, current)
+        with self.assertRaisesRegex(ValueError, 'INVENTORY_CHANGED'):
+            module.changes(current, before)
+
+    def metadata_archive(self, path, package, version='3.14.11-r0', arch='noarch', origin='python3', hooks=False):
+        metadata = 'pkgname = ' + package + '\npkgver = ' + version + '\narch = ' + arch + '\norigin = ' + origin + '\nsize = 0\n'
+        if package == 'python3-pyc': metadata += 'depend = python3-pycache-pyc0=' + version + '\ndepend = pyc\n'
+        with path.open('wb') as source, tarfile.open(fileobj=source, mode='w:gz') as archive:
+            for name, body in [('.SIGN.RSA.fixture', b'synthetic-not-a-real-signature'), ('.PKGINFO', metadata.encode())] + \
+                              ([('.post-install', b'unknown-control')] if hooks else []):
+                entry = tarfile.TarInfo(name); entry.size = len(body); entry.mode = 0o644
+                archive.addfile(entry, io.BytesIO(body))
+
+    @patch.object(os, 'O_NOFOLLOW', getattr(os, 'O_NOFOLLOW', 0), create=True)
+    def test_only_reviewed_signed_python_metadata_shape_can_have_an_empty_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'metadata.apk'
+            kernel = {'file_proof': lambda p, **_: {'sha256': hashlib.sha256(p.read_bytes()).hexdigest(),
+                      'size': p.stat().st_size, 'mode': 0o600, 'uid': 0, 'gid': 0}}
+            for name in ['pyc', 'python3-pyc']:
+                self.metadata_archive(path, name)
+                self.assertEqual(module.package_manifest(kernel, path, name, '3.14.11-r0', 'x86_64'), {})
+                self.assertEqual(module.package_manifest(kernel, path, name, '3.14.11-r0', 'aarch64'), {})
+            for name, version, arch, origin, hooks in [('unknown', '3.14.11-r0', 'noarch', 'python3', False),
+                    ('pyc', '3.14.12-r0', 'noarch', 'python3', False), ('pyc', '3.14.11-r0', 'x86_64', 'python3', False),
+                    ('pyc', '3.14.11-r0', 'noarch', 'unknown', False), ('pyc', '3.14.11-r0', 'noarch', 'python3', True)]:
+                self.metadata_archive(path, name, version, arch, origin, hooks)
+                with self.subTest(name=name, version=version, arch=arch, origin=origin, hooks=hooks), self.assertRaisesRegex(ValueError, 'RECONCILIATION_INVALID'):
+                    module.package_manifest(kernel, path, name, version, 'x86_64')
+
     def package_owner(self, files, phase='finished'):
         plan = {'before': {'libseccomp': '2.6.1-r0'}, 'expected': {'libseccomp': '2.6.2-r0'},
             'constraints': [{'path': path, 'hash': HASH, 'mode': 0o600} for path in

@@ -25,6 +25,13 @@ LEAVES = frozenset(('openssl', 'libssl3', 'libcrypto3', 'curl', 'libcurl', 'ca-c
     'lz4-libs', 'zstd-libs', 'xz-libs', 'libintl', 'libgcc', 'tar', 'gzip', 'xz',
     'squashfs-tools', 'rsync', 'rsync-openrc', 'libpsl', 'libidn2', 'libunistring', 'c-ares',
     'brotli-libs', 'nghttp2-libs'))
+# Keep the same reviewed interpreter/split-package tuples as the Agent's
+# security planner. Reconciliation proves their installed files; it never
+# authorizes an interpreter replacement, dependency addition or package write.
+PYTHON = frozenset(('python3', 'python3-ndbm', 'pyc', 'python3-pyc', 'python3-pycache-pyc0'))
+PYTHON_BEFORE = frozenset(('3.14.8-r0', '3.14.10-r1', '3.14.10-r2', '3.14.11-r0'))
+PYTHON_TARGET = frozenset(('3.14.10-r2', '3.14.11-r0'))
+PYTHON_META = frozenset(('pyc', 'python3-pyc'))
 UUID = re.compile(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}')
 HASH = re.compile(r'[a-f0-9]{64}')
 PACKAGE = re.compile(r'[a-zA-Z0-9+_.-]+')
@@ -132,20 +139,34 @@ def changes(before, current):
         if old == new:
             continue
         a, b = re.match(r'^([0-9]+)(?:\.|-r)', old), re.match(r'^([0-9]+)(?:\.|-r)', new)
-        if package not in LEAVES or not PACKAGE.fullmatch(package) or not VALUE.fullmatch(old) or not VALUE.fullmatch(new) or \
-                package != 'ca-certificates' and (not a or not b or a[1] != b[1]):
+        if package not in LEAVES | PYTHON or not PACKAGE.fullmatch(package) or not VALUE.fullmatch(old) or not VALUE.fullmatch(new) or \
+                package not in PYTHON | {'ca-certificates'} and (not a or not b or a[1] != b[1]):
             fail('HARDENING_KERNEL_PACKAGE_INVENTORY_CHANGED')
         if package == 'ca-certificates' and not all(re.fullmatch(r'[0-9]{8}-r[0-9]+', version) for version in [old, new]):
             fail('HARDENING_KERNEL_PACKAGE_INVENTORY_CHANGED')
         changed[package] = {'before': old, 'after': new}
     if not 1 <= len(changed) <= 32:
         fail('HARDENING_KERNEL_PACKAGE_INVENTORY_CHANGED')
+    if PYTHON.intersection(changed):
+        old, new = before.get('python3'), current.get('python3')
+        if old not in PYTHON_BEFORE or new not in PYTHON_TARGET or old == '3.14.11-r0' and new != old:
+            fail('HARDENING_KERNEL_PACKAGE_INVENTORY_CHANGED')
+        for name in PYTHON.intersection(before):
+            if name == 'python3-ndbm':
+                allowed_before = {'3.14.10-r2', '3.14.10-r3'} if old == '3.14.10-r2' else {old}
+                allowed_after = {'3.14.10-r2', '3.14.10-r3'} if new == '3.14.10-r2' else {new}
+                if before[name] not in {'3.14.10-r2', '3.14.10-r3', '3.14.11-r0'} or \
+                        before[name] not in allowed_before or current[name] not in allowed_after or \
+                        current[name] in {'3.14.10-r3', '3.14.11-r0'} and current.get('gdbm') != '1.26-r0':
+                    fail('HARDENING_KERNEL_PACKAGE_INVENTORY_CHANGED')
+            elif before[name] != old or current[name] != new:
+                fail('HARDENING_KERNEL_PACKAGE_INVENTORY_CHANGED')
     return changed
 
 
 def package_manifest(kernel, path, package, version, architecture):
     original = kernel['file_proof'](path, private=True, limit=MAX_ARCHIVE)
-    seen, result, metadata, signed, expanded = set(), {}, None, False, 0
+    seen, result, metadata, signed, expanded, hooks = set(), {}, None, False, 0, False
     try:
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source:
             if source.read(2) != b'\x1f\x8b':
@@ -172,6 +193,7 @@ def package_manifest(kernel, path, package, version, architecture):
                     if name.startswith('.'):
                         if name not in {'.pre-install', '.post-install', '.pre-upgrade', '.post-upgrade', '.trigger'} or not entry.isfile() or entry.size > 65536:
                             fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
+                        hooks = True
                         continue
                     if entry.uid != 0 or entry.gid != 0 or entry.mode > 0o777 or not entry.issym() and entry.mode & 0o022:
                         fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
@@ -199,7 +221,7 @@ def package_manifest(kernel, path, package, version, architecture):
                         fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
     except (OSError, EOFError, tarfile.TarError, UnicodeError):
         fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
-    if not signed or metadata is None or not result or kernel['file_proof'](path, private=True, limit=MAX_ARCHIVE) != original:
+    if not signed or metadata is None or kernel['file_proof'](path, private=True, limit=MAX_ARCHIVE) != original:
         fail('HARDENING_KERNEL_RECONCILIATION_INVALID')
     for field, expected in [('pkgname', package), ('pkgver', version)]:
         if re.findall(r'^[ \t]*' + field + r'[ \t]*=[ \t]*([^\r\n]*)$', metadata, re.M) != [expected]:
@@ -207,6 +229,14 @@ def package_manifest(kernel, path, package, version, architecture):
     arch = re.findall(r'^[ \t]*arch[ \t]*=[ \t]*([^\r\n]*)$', metadata, re.M)
     if arch not in [[architecture], ['noarch']]:
         fail('HARDENING_KERNEL_RECONCILIATION_INVALID')
+    if not result:
+        dependencies = re.findall(r'^[ \t]*depend[ \t]*=[ \t]*([^\r\n]*)$', metadata, re.M)
+        expected = [] if package == 'pyc' else ['python3-pycache-pyc0=' + version, 'pyc']
+        if package not in PYTHON_META or version not in PYTHON_TARGET or hooks or arch != ['noarch'] or \
+                re.findall(r'^[ \t]*origin[ \t]*=[ \t]*([^\r\n]*)$', metadata, re.M) != ['python3'] or \
+                re.findall(r'^[ \t]*size[ \t]*=[ \t]*([^\r\n]*)$', metadata, re.M) != ['0'] or \
+                sorted(dependencies) != sorted(expected):
+            fail('HARDENING_KERNEL_RECONCILIATION_INVALID')
     return result
 
 
@@ -276,7 +306,11 @@ def prove_package_drift(kernel, state, value, current):
         locator = kernel['kernel_cache_locator'](indexes, package, change['after'], value['architecture'])
         archive = cache / (package + '-' + change['after'] + '.apk')
         if not kernel['journal_present'](archive):
-            kernel['command']([*base, 'fetch', '--output', str(cache), package], timeout=10, value=value)
+            # Native APK skips zero-installed-size metapackages in ordinary
+            # cache downloads. Fetch only these reviewed exact metadata tuples;
+            # the signed index, signature and complete payload checks still run.
+            fetch = ['--recursive', '--output', str(cache), package + '=' + change['after']] if package in PYTHON_META else ['--output', str(cache), package]
+            kernel['command']([*base, 'fetch', *fetch], timeout=10, value=value)
             private_cache(kernel, cache)
         if not kernel['journal_present'](archive):
             fail('HARDENING_KERNEL_RECONCILIATION_REQUIRED')

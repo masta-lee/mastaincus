@@ -88,20 +88,22 @@ assert.match(read('.github/workflows/alpine-ssh-security.yml'), /^  workflow_dis
   'the original Alpine SSH matrix must be executable for a fixed candidate before main publication')
 assert.ok(workflow.includes('  legacy-agent-upgrade:') && workflow.includes('      - legacy-agent-upgrade') &&
   workflow.includes("--source-commit '${{ github.sha }}'") &&
-  workflow.includes('baseline_version: [v1.0.17, v1.0.18, v1.0.19, v1.0.20]') &&
+  workflow.includes('baseline_version: [v1.0.17, v1.0.18, v1.0.19, v1.0.20, v1.0.21]') &&
   workflow.includes('scenario: [normal, empty-lock, bad-response-mac]') &&
   workflow.includes('- baseline_version: v1.0.18\n            scenario: empty-lock') &&
   workflow.includes('- baseline_version: v1.0.19\n            scenario: empty-lock') &&
   workflow.includes('- baseline_version: v1.0.20\n            scenario: empty-lock') &&
-  workflow.includes('case "$baseline_version" in v1.0.17|v1.0.18|v1.0.19|v1.0.20)') &&
+  workflow.includes('- baseline_version: v1.0.21\n            scenario: empty-lock') &&
+  workflow.includes('case "$baseline_version" in v1.0.17|v1.0.18|v1.0.19|v1.0.20|v1.0.21)') &&
   workflow.includes('gh release download "agent-${baseline_version}"'),
-  'formal publication requires same-source real published Agent17/18/19/20 native upgrade and authenticated rollback; empty-lock migration remains Agent17-only')
+  'formal publication requires same-source real published Agent17/18/19/20/21 native upgrade and authenticated rollback; empty-lock migration remains Agent17-only')
 const nativeAgent = read('scripts/smoke-legacy-agent-supervised-upgrade.py')
 const nativeInputs = read('scripts/verify-legacy-agent-upgrade-input.mjs')
 assert.ok(nativeInputs.includes("'v1.0.17': 'f2e0f1837e774164d6ec031ab9709d109d87a127'") &&
   nativeInputs.includes("'v1.0.18': 'fbe4d68acccea5b2ab9494de313a47b2385345ea'") &&
   nativeInputs.includes("'v1.0.19': 'a34594709d38a5f7d24f10c462bd4ac2d3bd06ef'") &&
   nativeInputs.includes("'v1.0.20': '795c2be2452ee9fe83c1d1ad10c0990ecd428ebd'") &&
+  nativeInputs.includes("'v1.0.21': '39b7d90e69bfecdae3c0ba04fed3a091e7505345'") &&
   nativeInputs.includes('oldPublisher.sourceCommit, originalSources[oldPublisher.version]') &&
   nativeInputs.includes('verifyAgentPackage(oldBinary') && nativeInputs.includes('verifyAgentUpgradeSupervisor') &&
   nativeInputs.includes('preview.sourceCommit, sourceCommit'), 'old and candidate ELF must use retained publisher/source identity')
@@ -119,16 +121,23 @@ const legacyJob = workflow.slice(workflow.indexOf('  legacy-upgrade:'), workflow
 const legacyMatrix = legacyJob.slice(0, legacyJob.indexOf('    permissions:'))
 const upgradeCases = legacyMatrix.split(/^          - arch: /m).slice(1).map(block => ({
   arch: block.split('\n')[0].trim(),
-  baseline: block.match(/^            baseline_version: (v1\.8\.(?:14|15|16|17))$/m)?.[1],
+  baseline: block.match(/^            baseline_version: (v1\.8\.(?:14|15|16|17|18))$/m)?.[1],
   scenario: block.match(/^            scenario: (clean|migrated-atomic|rollback)$/m)?.[1],
   installer: block.includes('            installer_source: current') ? 'current' : 'legacy'
 }))
-assert.equal(upgradeCases.length, 28, 'retain twenty-two original cases and add six current-release worker cases')
-for (const baseline of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17']) for (const arch of ['amd64', 'arm64']) {
+assert.equal(upgradeCases.length, 34, 'retain twenty-eight original cases and add six current-release worker cases')
+for (const baseline of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17', 'v1.8.18']) for (const arch of ['amd64', 'arm64']) {
   const actual = upgradeCases.filter(item => item.baseline === baseline && item.arch === arch).map(item => item.scenario + ':' + item.installer).sort()
   const expected = ['clean:legacy', 'migrated-atomic:legacy', 'rollback:legacy', ...(baseline === 'v1.8.14' ? ['clean:current', 'rollback:current'] : [])].sort()
   assert.deepEqual(actual, expected, baseline + '/' + arch + ': original worker, committed migration and late rollback remain mandatory')
 }
+assert.ok(read('scripts/smoke-legacy-online-upgrade.sh').includes('stage=actual-installed-cli-update') &&
+  read('scripts/smoke-legacy-online-upgrade.sh').includes('PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin') &&
+  read('scripts/smoke-legacy-online-upgrade.sh').includes('smoke-current-cli-online-update.mjs') &&
+  read('scripts/smoke-current-cli-online-update.mjs').includes("[app + '/scripts/apply-online-update.sh', 'v1.8.18']") &&
+  read('scripts/smoke-current-cli-online-update.mjs').includes("task?.status, 'success'") &&
+  read('scripts/smoke-current-cli-online-update.mjs').includes("original.get(path)"),
+  'both v18 clean baselines must exercise the installed candidate CLI against a real signed release with ordinary PATH and preserved identity')
 
 // Execute the actual workflow shell with local subprocess controls. Neither gh
 // nor sleep reaches the network, while checksum verification uses real coreutils.

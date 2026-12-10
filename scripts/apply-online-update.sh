@@ -29,9 +29,6 @@ if [[ ! -d .git ]] || ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; the
   echo "提示：当前目录不是 Git 工作区，将走 OTA release 包（artifact）模式更新；若目标版本没有本机可用的 artifact，更新会被拒绝。" >&2
 fi
 
-corepack enable
-corepack prepare pnpm@9.14.2 --activate
-
 INCUDAL_APP_DIR="$APP_DIR" \
-NODE_ENV="${NODE_ENV:-production}" \
-node "$APP_DIR/server/dist/scripts/start-system-update-task.js" "$TARGET_VERSION"
+NODE_ENV=production \
+/usr/bin/node "$APP_DIR/server/dist/scripts/start-system-update-task.js" "$TARGET_VERSION"

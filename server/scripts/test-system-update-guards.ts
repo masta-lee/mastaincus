@@ -49,6 +49,11 @@ const otaChownWrapper = read('deploy/incudal-ota-chown-wrapper.sh.example')
 const runTask = read('server/src/scripts/run-system-update-task.ts')
 const downloadSource = read('server/src/lib/system-update-download.ts')
 const startTask = read('server/src/scripts/start-system-update-task.ts')
+assert.ok(startTask.includes('if (productionLauncher) await assertProductionUpdateCliLauncher(appDir, installDir)') &&
+  startTask.indexOf('await assertProductionUpdateCliLauncher(appDir, installDir)') < startTask.indexOf('await createSystemUpdateTask(') &&
+  startTask.includes('await startProductionUpdateCliTask(task.id)') && startTask.includes('await cancelPendingSystemUpdateTask(task.id,') &&
+  onlineScript.includes('NODE_ENV=production') && onlineScript.includes('/usr/bin/node') && !onlineScript.includes('corepack'),
+  'the installed production CLI must preflight and enter the same fixed root unit before creating a task, preserving pending-only failure handling')
 const rollbackTask = read('server/src/scripts/rollback-system-update-task.ts')
 const systemUpdateTasksDb = read('server/src/db/system-update-tasks.ts')
 const rootPackage = read('package.json')

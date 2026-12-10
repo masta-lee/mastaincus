@@ -28,10 +28,14 @@ def main():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     current = kernel['installed_packages']()
-    packages = ('libseccomp', 'sqlite-libs', 'xz', 'xz-libs')
+    packages = ('libseccomp', 'sqlite-libs', 'xz', 'xz-libs', *sorted(module.PYTHON))
     package = 'libseccomp'
     version = current[package]
     previous_versions = {name: current[name].split('.')[0] + '.0.0-r0' for name in packages}
+    assert all(current[name] == '3.14.11-r0' for name in module.PYTHON), 'native Python tuple requires a reviewed release'
+    previous_versions.update({name: '3.14.10-r2' for name in module.PYTHON})
+    previous_versions['python3-ndbm'] = '3.14.10-r3'
+    assert current['gdbm'] == '1.26-r0'
     previous = previous_versions[package]
     assert version != previous
     architecture = os.uname().machine
@@ -60,6 +64,7 @@ def main():
         assert set(proof['packages']) == set(packages)
         for name in packages:
             assert proof['packages'][name]['after'] == current[name] and proof['packages'][name]['before'] == previous_versions[name]
+        assert all(proof['packages'][name]['manifest'] == {} for name in module.PYTHON_META)
         archive = directory / 'cache' / (package + '-' + version + '.apk')
         base = kernel['package_base'](directory)
         # The exact old production expression must fail in native APK, while
@@ -90,6 +95,15 @@ def main():
                 pass
             else:
                 raise AssertionError('signed package with wrong version or architecture accepted')
+        metadata = directory / 'cache' / 'pyc-3.14.11-r0.apk'
+        metadata_verified = subprocess.run([base[0], '--no-network', 'verify', str(metadata)], capture_output=True, timeout=10)
+        assert metadata_verified.returncode == 0
+        metadata_payload = bytearray(kernel['read'](metadata, private=True, limit=module.MAX_ARCHIVE))
+        metadata_payload[-8] ^= 1
+        invalid_metadata = root / 'corrupted-metadata.apk'
+        kernel['atomic'](invalid_metadata, metadata_payload)
+        metadata_rejected = subprocess.run([base[0], '--no-network', 'verify', str(invalid_metadata)], capture_output=True, timeout=10)
+        assert metadata_rejected.returncode != 0, 'empty metadata still requires an intact native signature'
         module.verify_manifest(kernel, proof['packages'][package]['manifest'])
         assert kernel['installed_packages']() == current, 'proof changed installed packages'
         assert module.encoded(state) == original_state and kernel['file_proof'](record, private=True) == original_record
@@ -97,6 +111,7 @@ def main():
         print(json.dumps({'architecture': architecture, 'syntheticKernelContext': True, 'packages': {name: current[name] for name in packages},
                           'nativeDriftProof': True, 'oldExpressionExit': old.returncode, 'signatureVerified': True,
                           'corruptSignatureRejected': True, 'wrongVersionAndArchitectureRejected': True,
+                          'reviewedPythonSplitAndEmptyMetadataVerified': True, 'corruptMetadataSignatureRejected': True,
                           'originalIdentityAndJournalPreserved': True, 'installedInventoryPreserved': True, 'proofHash': proof_hash}))
 
 

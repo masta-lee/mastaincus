@@ -1,6 +1,6 @@
 {
   "name": "payincus",
-  "version": "1.8.18",
+  "version": "1.8.19",
   "description": "PayIncus commercial Incus platform",
   "type": "module",
   "private": true,
@@ -45,6 +45,7 @@
     "test:demo-readonly-redaction-guards": "pnpm --filter server test:demo-readonly-redaction-guards"
   },
   "testGuards": [
+    "pnpm --filter server test:system-update-cli-launcher",
     "pnpm --filter server test:guest-network-protection",
     "pnpm --filter server test:time-sync",
     "pnpm --filter server test:security-hardening-guards",
