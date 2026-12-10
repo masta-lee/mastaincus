@@ -137,7 +137,8 @@ type Client struct {
 
 type HeartbeatResult struct {
 	MaintenanceCoordination *struct {
-		Version int `json:"version"`
+		Version                    int `json:"version"`
+		IncusCompatBaselineVersion int `json:"incusCompatBaselineVersion"`
 	} `json:"-"`
 	ServerDiagnostics *HeartbeatServerDiagnostics       `json:"-"`
 	AbusePolicy       *abuse.Instruction                `json:"-"`
@@ -180,7 +181,8 @@ type UpgradeInstruction struct {
 
 type heartbeatResponse struct {
 	MaintenanceCoordination *struct {
-		Version int `json:"version"`
+		Version                    int `json:"version"`
+		IncusCompatBaselineVersion int `json:"incusCompatBaselineVersion"`
 	} `json:"maintenanceCoordination"`
 	ServerDiagnostics *HeartbeatServerDiagnostics     `json:"heartbeatServerDiagnostics"`
 	HeartbeatFallback json.RawMessage                 `json:"heartbeatFallback"`

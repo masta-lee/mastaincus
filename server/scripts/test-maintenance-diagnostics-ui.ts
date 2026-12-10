@@ -21,6 +21,7 @@ const {hardeningPublicView}=await import('../src/lib/hardening-view.js')
 const {hostInstructionPublicView,hostInstructionLogContent}=await import('../src/lib/host-maintenance-instruction-diagnostics.js')
 const {closePrismaDatabase}=await import('../src/db/prisma.js')
 const uuid='11111111-1111-4111-8111-111111111111',hash='a'.repeat(64),plan={status:'available',branch:'3.24',flavor:'linux-virt',bootloader:'grub',runningRelease:'6.18.58-0-virt',installedVersion:'6.18.58-r0',candidateVersion:'6.18.66-r0',candidateRelease:'6.18.66-0-virt',planHash:hash,reason:null}
+const queueReason='HOST_INCUS_COMPATIBILITY_BASELINE_REQUIRED'
 let queueEnabled=false,queuePaused=true,failedRetry=false,retryRequests=0,releaseRetry:(()=>void)|undefined
 const queueHistory:Array<{action:string;content:string;createdAt:Date}>=[]
 function report(){
@@ -32,7 +33,7 @@ function report(){
   const round={startedAt:at,attempts:1,channel:'primary',totalMs:18,attemptDetails:[attempt]}
   return{hostId:93,...value,heartbeat:{lastSeenAt:new Date(now-30000).toISOString(),status:'online',observedAt:at},readiness:{stock:'unavailable',observedAt:at},
     instructionQueue:queueEnabled?hostInstructionPublicView({status:queuePaused?'blocked':'pending',attempts:queuePaused?6:0,requestedAt:new Date(now-60000),startedAt:null,
-      nextAttemptAt:new Date(now+30000),error:queuePaused?'HOST_MAINTENANCE_INSTRUCTION_BLOCKED':null},queueHistory,93,at):null,
+      nextAttemptAt:new Date(now+30000),error:queuePaused?queueReason:null},queueHistory,93,at):null,
     heartbeatDiagnostics:{version:1,consecutiveFailures:0,last:round,lastFailure:{...round,startedAt:new Date(now-120000).toISOString(),failureStage:'dns',failureCode:'timeout'},lastServer:{version:1,requestId:'b'.repeat(16),timings:{signature:1,nonce:2,heartbeatCommit:4,optionalInstructions:0,total:9}}}}
 }
 function inventory(){const r=report();return{id:93,name:'#93 新加坡 · 本地验证',accountLabel:null,publicIp:null,managementAddress:'fixture-local',countryCode:'SG',machineGroup:'OCI',regionGroup:'新加坡',architecture:'x86_64',status:'online',isInstalled:true,instanceCount:0,agentLastSeenAt:r.heartbeat.lastSeenAt,machineGroupId:1,regionGroupId:1,resourcePreset:'E2',customerDiskGiB:30,cpuAllowanceMax:200,memoryMax:768,storageSize:34,resourceSnapshot:null,singleTenant:true,stock:'unavailable',sellReason:'not-ready',instances:[],securityHardening:r,portProtocol:{requested:'tcp_udp',applied:'tcp_udp',status:'applied'}}}
@@ -50,7 +51,7 @@ api.post('/api/hosts/93/security-hardening/instruction-retry',async(_r,reply)=>{
   retryRequests++
   if(failedRetry)return reply.code(503).send({code:'HOST_MAINTENANCE_INSTRUCTION_RETRY_UNAVAILABLE'})
   await new Promise<void>(resolve=>{releaseRetry=resolve})
-  queuePaused=false;queueHistory.unshift({action:'instruction_retry',content:hostInstructionLogContent(93,'retry',6,'HOST_MAINTENANCE_INSTRUCTION_BLOCKED'),createdAt:new Date()})
+  queuePaused=false;queueHistory.unshift({action:'instruction_retry',content:hostInstructionLogContent(93,'retry',6,queueReason),createdAt:new Date()})
   return{hostId:93,queued:true}
 })
 api.get('/api/hosts/abuse-policy',async(_r,reply)=>reply.code(503).send({code:'LOCAL_FIXTURE_POLICY_UNAVAILABLE'}))
@@ -104,7 +105,7 @@ try{
     await key(page,'Escape','Escape',27);await until(()=>page.eval(()=>!document.querySelector('dialog[open]')))
     assert.equal(await page.eval(()=>document.activeElement?.getAttribute('title')),text.detail)
     queueEnabled=true;queuePaused=true;failedRetry=true;queueHistory.length=0
-    queueHistory.push({action:'instruction_blocked',content:hostInstructionLogContent(93,'blocked',6,'HOST_MAINTENANCE_INSTRUCTION_BLOCKED'),createdAt:new Date()})
+    queueHistory.push({action:'instruction_blocked',content:hostInstructionLogContent(93,'blocked',6,queueReason),createdAt:new Date()})
     await page.eval((title:string)=>Array.from(document.querySelectorAll('button')).find(b=>b.title===title)!.click(),text.detail)
     await until(()=>page.eval(()=>!!document.querySelector<HTMLButtonElement>('dialog[open] [data-instruction-retry]:not(:disabled)')))
     const queued=await page.eval(()=>{
@@ -113,6 +114,7 @@ try{
         overflow:Array.from(section.querySelectorAll<HTMLElement>('p,dl,dd,h3,summary,button')).filter(el=>el.clientWidth>0&&el.scrollWidth>el.clientWidth+1).map(el=>el.tagName)}
     })
     assert.equal(queued.state,text.instructionStates.blocked);assert.ok(queued.text.includes(text.instructionHistory));assert.ok(queued.retryHeight>=44);assert.deepEqual(queued.overflow,[])
+    assert.ok(queued.text.includes(text.instructionReasons.HOST_INCUS_COMPATIBILITY_BASELINE_REQUIRED),'new component baseline reason is translated and visible')
     const queueInspection=await page.eval((source:string)=>new Function('return ('+source+')()')(),componentProbe)
     assert.deepEqual(queueInspection.color.lowContrast,[],`paused queue contrast: ${locale}/${theme}/${width}`)
     await page.eval(()=>document.querySelector<HTMLElement>('dialog[open] [data-hardening-instructions] summary')!.focus());await key(page,'Enter','Enter',13)
@@ -132,8 +134,8 @@ try{
     releaseRetry!();releaseRetry=undefined
     await until(()=>page.eval((state:string)=>document.querySelector('dialog[open] [data-hardening-instructions] strong')?.textContent===state,text.instructionStates.pending))
     await until(()=>page.eval(()=>document.activeElement===document.querySelector('dialog[open] [data-hardening-instructions] .instruction-actions button')))
-    assert.equal(await page.eval((reason:string)=>Array.from(document.querySelectorAll('dialog[open] [data-hardening-instructions] > p')).some(p=>p.textContent===reason),text.instructionReasons.HOST_MAINTENANCE_INSTRUCTION_BLOCKED),false)
-    assert.ok(await page.eval((reason:string)=>document.querySelector('dialog[open] .instruction-history')!.textContent!.includes(reason),text.instructionReasons.HOST_MAINTENANCE_INSTRUCTION_BLOCKED))
+    assert.equal(await page.eval((reason:string)=>Array.from(document.querySelectorAll('dialog[open] [data-hardening-instructions] > p')).some(p=>p.textContent===reason),text.instructionReasons.HOST_INCUS_COMPATIBILITY_BASELINE_REQUIRED),false)
+    assert.ok(await page.eval((reason:string)=>document.querySelector('dialog[open] .instruction-history')!.textContent!.includes(reason),text.instructionReasons.HOST_INCUS_COMPATIBILITY_BASELINE_REQUIRED))
     assert.equal(await page.eval(()=>!!document.querySelector('dialog[open] [data-instruction-retry]')),false)
     assert.equal(await page.eval(()=>document.querySelector('dialog[open] [data-hardening-readiness] strong')!.textContent),text.readinessStates.unavailable)
     assert.ok(await page.eval((reason:string)=>document.querySelector('dialog[open] [data-hardening-diagnostic]')!.textContent!.includes(reason),text.reasons.HARDENING_KERNEL_PACKAGE_INVENTORY_CHANGED))

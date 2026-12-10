@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -36,6 +37,9 @@ const compatBackupPath = "/usr/sbin/incusd.incudal-before-sysinfo"
 
 func validCompatPermit(p *CompatPermit) bool {
 	if p == nil {
+		return false
+	}
+	if p.BinaryHash != "" && !maintenanceHash.MatchString(p.BinaryHash) {
 		return false
 	}
 	at, e := time.Parse(time.RFC3339Nano, p.ExpiresAt)
@@ -76,6 +80,12 @@ func incusCompatibilityStatus(ctx context.Context) (string, string, string) {
 		if j.Phase == "reloading" || j.Phase == "prepared" || j.Phase == "rolling-back" {
 			return "pending", j.RequestID, j.NewHash
 		}
+		if receipt, err := readAgentMaintenanceReceipt(); err == nil && compatibilityServiceTarget(j, receipt) {
+			if ready, err := compatReadyOnce(ctx, j.NewHash); err == nil && ready {
+				return "verified", j.RequestID, j.NewHash
+			}
+			return "needed", j.RequestID, j.NewHash
+		}
 	}
 	manifest, e := compatibilityMetadata()
 	if e != nil {
@@ -106,6 +116,106 @@ func incusCompatibilityStatus(ctx context.Context) (string, string, string) {
 		return "", "", ""
 	}
 	return "needed", j.RequestID, manifest.SHA256
+}
+
+func compatibilityServiceTarget(j compatJournal, receipt *agentMaintenanceReceipt) bool {
+	return j.Version == 1 && j.Phase == "verified" && receipt != nil && receipt.Version == 2 && receipt.Kind == "services" &&
+		(receipt.Phase == "preparing" || receipt.Phase == "applying" || receipt.Phase == "verifying") &&
+		receipt.RequestID == j.RequestID && receipt.IdentityHash == j.HostIdentity && receipt.Architecture == runtime.GOARCH
+}
+
+func incusCompatibilityVerified(ctx context.Context) *CompatVerifiedStatus {
+	// This is a read-only observation. A legacy kernel owner may prohibit a new
+	// write while the original installed Incus daemon remains healthy.
+	global, err := readOnlyCompatibilityLock(maintenanceRoot, "maintenance.lock")
+	if err != nil {
+		return nil
+	}
+	defer global()
+	tools, err := readOnlyCompatibilityLock("/var/lib/incudal-agent", "provisioning-tools.lock")
+	if err != nil {
+		return nil
+	}
+	defer tools()
+	data, _, err := readLegacyWorldFile(compatJournalPath, false)
+	if err != nil || len(data) > 65536 {
+		return nil
+	}
+	value, err := maintenanceJSON(data)
+	if err != nil {
+		return nil
+	}
+	if _, ok := maintenanceObject(value, "Version OldHash NewHash OldVersion NewVersion PID ProcessStart RequestID HostIdentity Phase Guests", ""); !ok {
+		return nil
+	}
+	var journal compatJournal
+	if json.Unmarshal(data, &journal) != nil || journal.Version != 1 || journal.Phase != "verified" && journal.Phase != "rolled-back" ||
+		!maintenanceUUID.MatchString(journal.RequestID) || !maintenanceHash.MatchString(journal.HostIdentity) ||
+		!maintenanceHash.MatchString(journal.OldHash) || !maintenanceHash.MatchString(journal.NewHash) || journal.PID < 2 ||
+		len(journal.ProcessStart) == 0 || len(journal.ProcessStart) > 24 || strings.Trim(journal.ProcessStart, "0123456789") != "" {
+		return nil
+	}
+	expected := journal.NewHash
+	if journal.Phase == "rolled-back" {
+		expected = journal.OldHash
+	}
+	installed, err := hashCompatFile(ctx, "/usr/sbin/incusd")
+	if err != nil || installed != expected {
+		return nil
+	}
+	// This attests the installed generation and live peer, not activation of
+	// newly installed libraries. The new target remains fenced until full
+	// compatReadyOnce succeeds; a library update must not deadlock its reload.
+	pid, err := compatStartingDaemon(ctx, "/run/incus/incusd.pid", "/usr/sbin/incusd", installed)
+	if err != nil || pid < 2 {
+		return nil
+	}
+	if ready, err := localincus.ReadyForProcess(ctx, pid); err != nil || !ready {
+		return nil
+	}
+	raw, err := localincus.Query(ctx, "/1.0/instances?recursion=1&all-projects=true", false)
+	var guests []compatGuest
+	if err != nil || json.Unmarshal(raw, &guests) != nil || len(guests) > 1 {
+		return nil
+	}
+	current := make([]CompatGuestPermit, 0, len(guests))
+	for _, guest := range guests {
+		uuid := guest.Config["volatile.uuid"]
+		if !guestName.MatchString(guest.Name) || !guestUUID.MatchString(uuid) || guest.Status != "Running" && guest.Status != "Stopped" {
+			return nil
+		}
+		current = append(current, CompatGuestPermit{Name: guest.Name, UUID: uuid, State: guest.Status})
+	}
+	return &CompatVerifiedStatus{Version: 1, Phase: journal.Phase, RequestID: journal.RequestID, HostIdentity: journal.HostIdentity,
+		BinaryHash: installed, CheckedAt: time.Now().UTC().Format(time.RFC3339Nano), Guests: current}
+}
+
+func readOnlyCompatibilityLock(path, name string) (func(), error) {
+	directory, err := openMaintenanceDirectory(path, false, true)
+	if err != nil {
+		return nil, err
+	}
+	defer directory.Close()
+	fd, err := syscall.Openat(int(directory.Fd()), name, syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), "compatibility-observation-lock")
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || owner.Uid != 0 || owner.Gid != 0 || owner.Nlink != 1 || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() != 0 {
+		file.Close()
+		return nil, errMaintenanceUnknown
+	}
+	if err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return func() { _ = syscall.Flock(fd, syscall.LOCK_UN); _ = file.Close() }, nil
 }
 func saveCompatJournal(v compatJournal) error {
 	b, e := json.Marshal(v)
@@ -378,7 +488,7 @@ func prepareIncusCompatibility(ctx context.Context, permit *CompatPermit) error 
 	if !strings.Contains(release, "ID=alpine") && !strings.Contains(release, "ID=\"alpine\"") {
 		return nil
 	}
-	unlock, e := lock()
+	_, unlock, e := lockMaintenanceTools(ctx)
 	if e != nil {
 		return e
 	}
@@ -393,6 +503,21 @@ func prepareIncusCompatibility(ctx context.Context, permit *CompatPermit) error 
 	}
 	if journal.Phase != "" && (journal.RequestID != permit.RequestID || journal.HostIdentity != permit.HostIdentity) {
 		return fmt.Errorf("compatibility journal authority changed")
+	}
+	if permit.BinaryHash != "" {
+		if journal.Phase == "prepared" || journal.Phase == "reloading" || journal.Phase == "rolling-back" {
+			if permit.BinaryHash != journal.NewHash {
+				return fmt.Errorf("compatibility original target changed")
+			}
+		} else if journal.Phase != "verified" || permit.BinaryHash != journal.NewHash {
+			target, err := compatibilityMetadata()
+			if err != nil {
+				return err
+			}
+			if permit.BinaryHash != target.SHA256 {
+				return fmt.Errorf("compatibility requested target differs from signed candidate")
+			}
+		}
 	}
 	if journal.Phase == "rolling-back" {
 		return rollbackIncusCompatibility(ctx, journal)
@@ -458,7 +583,7 @@ func prepareIncusCompatibility(ctx context.Context, permit *CompatPermit) error 
 		if e != nil {
 			return e
 		}
-		if manifest.SHA256 == journal.NewHash {
+		if manifest.SHA256 == journal.NewHash || permit.BinaryHash == journal.NewHash {
 			// A later daemon exit needs the same authenticated recovery permit.
 			// Reuse or start only the exact installed executable; never kill an
 			// unknown process, replace the DB or restart a customer instance.

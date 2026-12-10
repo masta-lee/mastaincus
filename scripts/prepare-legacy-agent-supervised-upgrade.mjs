@@ -13,7 +13,7 @@ import { verifyAgentPackage } from './agent-package-signature.mjs'
 export const EMPTY_LOCK_PROOF_PROTOCOL = 'payincus/agent-empty-upgrade-lock/v1'
 export function buildBootstrapPreparePayload(input) {
   const currentVersion = input.currentVersion || 'v1.0.17'
-  if (!['v1.0.17','v1.0.18'].includes(currentVersion)) throw new Error('BOOTSTRAP_REQUEST_INVALID')
+  if (!['v1.0.17','v1.0.18','v1.0.19'].includes(currentVersion)) throw new Error('BOOTSTRAP_REQUEST_INVALID')
   if (!/^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/.test(input.targetVersion || '') ||
     !/^https:\/\/[^/@\s]+(?:\/[^\s]*)?$/.test(input.url || '') || !/^[a-f0-9]{64}$/.test(input.expectedCurrentSha256 || '') ||
     !/^[a-f0-9]{64}$/.test(input.targetSha256 || '') || !['amd64', 'arm64'].includes(input.architecture) ||
@@ -79,7 +79,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (!publisherFile.isFile() || publisherFile.isSymbolicLink() || publisherFile.nlink !== 1 || publisherFile.uid !== 0 ||
         publisherFile.mode & 0o022 || publisherFile.size > 256*1024) throw new Error('ORIGINAL_PUBLISHER_UNTRUSTED')
     const publisher = JSON.parse(readFileSync(currentPublisherPath,'utf8'))
-    const sources = {'v1.0.17':'f2e0f1837e774164d6ec031ab9709d109d87a127','v1.0.18':'fbe4d68acccea5b2ab9494de313a47b2385345ea'}
+    const sources = {'v1.0.17':'f2e0f1837e774164d6ec031ab9709d109d87a127','v1.0.18':'fbe4d68acccea5b2ab9494de313a47b2385345ea',
+      'v1.0.19':'a34594709d38a5f7d24f10c462bd4ac2d3bd06ef'}
     const original = publisher.files?.[`linux-${arch}`]
     if (!Object.hasOwn(sources,publisher.version) || publisher.sourceCommit !== sources[publisher.version] || !original ||
         original.binarySha256 !== currentProcess.sha256 || !verifyAgentPackage(readFileSync(`/proc/${currentProcess.pid}/exe`),publisher.version,arch,original.signature))

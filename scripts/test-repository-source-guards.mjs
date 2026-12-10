@@ -86,16 +86,18 @@ assert.match(read('.github/workflows/ci.yml'), /^  workflow_dispatch:$/m,
   'candidate branches require a manual CI entry without publishing their Agent VERSION on main')
 assert.ok(workflow.includes('  legacy-agent-upgrade:') && workflow.includes('      - legacy-agent-upgrade') &&
   workflow.includes("--source-commit '${{ github.sha }}'") &&
-  workflow.includes('baseline_version: [v1.0.17, v1.0.18]') &&
+  workflow.includes('baseline_version: [v1.0.17, v1.0.18, v1.0.19]') &&
   workflow.includes('scenario: [normal, empty-lock, bad-response-mac]') &&
   workflow.includes('- baseline_version: v1.0.18\n            scenario: empty-lock') &&
-  workflow.includes('case "$baseline_version" in v1.0.17|v1.0.18)') &&
+  workflow.includes('- baseline_version: v1.0.19\n            scenario: empty-lock') &&
+  workflow.includes('case "$baseline_version" in v1.0.17|v1.0.18|v1.0.19)') &&
   workflow.includes('gh release download "agent-${baseline_version}"'),
-  'formal publication requires same-source real published Agent17/18 native upgrade and authenticated rollback; empty-lock migration remains Agent17-only')
+  'formal publication requires same-source real published Agent17/18/19 native upgrade and authenticated rollback; empty-lock migration remains Agent17-only')
 const nativeAgent = read('scripts/smoke-legacy-agent-supervised-upgrade.py')
 const nativeInputs = read('scripts/verify-legacy-agent-upgrade-input.mjs')
 assert.ok(nativeInputs.includes("'v1.0.17': 'f2e0f1837e774164d6ec031ab9709d109d87a127'") &&
   nativeInputs.includes("'v1.0.18': 'fbe4d68acccea5b2ab9494de313a47b2385345ea'") &&
+  nativeInputs.includes("'v1.0.19': 'a34594709d38a5f7d24f10c462bd4ac2d3bd06ef'") &&
   nativeInputs.includes('oldPublisher.sourceCommit, originalSources[oldPublisher.version]') &&
   nativeInputs.includes('verifyAgentPackage(oldBinary') && nativeInputs.includes('verifyAgentUpgradeSupervisor') &&
   nativeInputs.includes('preview.sourceCommit, sourceCommit'), 'old and candidate ELF must use retained publisher/source identity')
@@ -113,12 +115,12 @@ const legacyJob = workflow.slice(workflow.indexOf('  legacy-upgrade:'), workflow
 const legacyMatrix = legacyJob.slice(0, legacyJob.indexOf('    permissions:'))
 const upgradeCases = legacyMatrix.split(/^          - arch: /m).slice(1).map(block => ({
   arch: block.split('\n')[0].trim(),
-  baseline: block.match(/^            baseline_version: (v1\.8\.(?:14|15|16))$/m)?.[1],
+  baseline: block.match(/^            baseline_version: (v1\.8\.(?:14|15|16|17))$/m)?.[1],
   scenario: block.match(/^            scenario: (clean|migrated-atomic|rollback)$/m)?.[1],
   installer: block.includes('            installer_source: current') ? 'current' : 'legacy'
 }))
-assert.equal(upgradeCases.length, 22, 'retain sixteen original cases and add six current-release worker cases')
-for (const baseline of ['v1.8.14', 'v1.8.15', 'v1.8.16']) for (const arch of ['amd64', 'arm64']) {
+assert.equal(upgradeCases.length, 28, 'retain twenty-two original cases and add six current-release worker cases')
+for (const baseline of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17']) for (const arch of ['amd64', 'arm64']) {
   const actual = upgradeCases.filter(item => item.baseline === baseline && item.arch === arch).map(item => item.scenario + ':' + item.installer).sort()
   const expected = ['clean:legacy', 'migrated-atomic:legacy', 'rollback:legacy', ...(baseline === 'v1.8.14' ? ['clean:current', 'rollback:current'] : [])].sort()
   assert.deepEqual(actual, expected, baseline + '/' + arch + ': original worker, committed migration and late rollback remain mandatory')
@@ -180,7 +182,7 @@ set -euo pipefail
 if [[ "$1" == --check ]]; then printf 'check\n' >> "$CI_LEGACY_FIXTURE_ROOT/checks"; fi
 exec /usr/bin/sha256sum "$@"
 `
-for (const baselineVersion of ['v1.8.14', 'v1.8.15', 'v1.8.16']) for (const arch of ['amd64', 'arm64']) for (const mode of ['transient', 'continuous', 'bad-checksum', ...(baselineVersion !== 'v1.8.14' ? ['missing-signature'] : [])]) {
+for (const baselineVersion of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17']) for (const arch of ['amd64', 'arm64']) for (const mode of ['transient', 'continuous', 'bad-checksum', ...(baselineVersion !== 'v1.8.14' ? ['missing-signature'] : [])]) {
   const fixtureParent = realpathSync(tmpdir())
   const fixtureRoot = mkdtempSync(resolve(fixtureParent, 'mastaincus-legacy-download-control-'))
   const fixtureIdentity = realpathSync(fixtureRoot)
@@ -302,7 +304,9 @@ for (const [name, digest] of [
   ['incudal-v1.8.15-linux-amd64.tar.gz', '1696199293c2281840fd1739d78ddf3aef73a71e48613b4f515ac967aa84f4e4'],
   ['incudal-v1.8.15-linux-arm64.tar.gz', '6e78bc023e5d40e862d125d4e6107e12573a7ac8cdad1201fd6f835739f34f41'],
   ['incudal-v1.8.16-linux-amd64.tar.gz', 'e1a007ded99d78d89bc6d9fa080a7a9b1bcd94b33513ab59cf163644f6a2ad84'],
-  ['incudal-v1.8.16-linux-arm64.tar.gz', '37d1680b0a01b3c1fb44d672d5daaa1200ddf73cc3c97fc4045a9e7336d2699f']
+  ['incudal-v1.8.16-linux-arm64.tar.gz', '37d1680b0a01b3c1fb44d672d5daaa1200ddf73cc3c97fc4045a9e7336d2699f'],
+  ['incudal-v1.8.17-linux-amd64.tar.gz', '2e3107aa07827d824623b50ac70cf5242f64252cf5702ccea7721a32db93ef43'],
+  ['incudal-v1.8.17-linux-arm64.tar.gz', 'a0d3c4f271665d9b087189a3228de563052caa76f0f5721532e498ec76d9c959']
 ]) assert.ok(legacyDrill.includes(name + ':' + digest), 'retain independent original signed upgrade archive identity: ' + name)
 assert.ok(legacyDrill.includes('test -s "$old.sig"; cp "$old.sig" /tmp/incudal/') &&
   legacyDownloadShell.includes('legacy_patterns+=(--pattern "$legacy_archive.sig")') &&

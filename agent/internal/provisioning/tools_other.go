@@ -7,13 +7,17 @@ import (
 	"fmt"
 )
 
-func repair(context.Context) error                                        { return fmt.Errorf("Linux host required") }
-func check(context.Context) error                                         { return fmt.Errorf("Linux host required") }
-func ensureDiskSupport(context.Context) error                             { return fmt.Errorf("Linux host required") }
-func ensureResourceVisibility(context.Context) error                      { return fmt.Errorf("Linux host required") }
-func repairGuestVisibility(context.Context, []Guest) error                { return fmt.Errorf("Linux host required") }
-func ResourceMountHelper() (bool, error)                                  { return false, nil }
-func incusCompatibilityStatus(context.Context) (string, string, string)   { return "", "", "" }
+func repair(context.Context) error                                      { return fmt.Errorf("Linux host required") }
+func check(context.Context) error                                       { return fmt.Errorf("Linux host required") }
+func ensureDiskSupport(context.Context) error                           { return fmt.Errorf("Linux host required") }
+func ensureResourceVisibility(context.Context) error                    { return fmt.Errorf("Linux host required") }
+func repairGuestVisibility(context.Context, []Guest) error              { return fmt.Errorf("Linux host required") }
+func ResourceMountHelper() (bool, error)                                { return false, nil }
+func incusCompatibilityStatus(context.Context) (string, string, string) { return "", "", "" }
+func incusCompatibilityVerified(context.Context) *CompatVerifiedStatus  { return nil }
+func compatReadyOnce(context.Context, string) (bool, error) {
+	return false, fmt.Errorf("Linux host required")
+}
 func prepareIncusCompatibility(context.Context, *CompatPermit) error      { return nil }
 func validCompatPermit(*CompatPermit) bool                                { return false }
 func reconcileMemoryWatermark(context.Context) error                      { return nil }

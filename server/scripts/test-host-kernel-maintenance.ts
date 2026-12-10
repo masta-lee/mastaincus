@@ -11,7 +11,7 @@ const interval = globalThis.setInterval
 globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => interval(...args).unref()) as typeof setInterval
 const { prisma, closePrismaDatabase } = await import('../src/db/prisma.js')
 const { hostKernelMaintenanceDependencies, inspectAutomaticHostKernelMaintenance, prepareAutomaticHostKernelMaintenance,
-  resumeAutomaticHostKernelMaintenance } = await import('../src/services/host-kernel-maintenance.js')
+  resumeAutomaticHostKernelMaintenance, completeLegacyVerifiedHostKernelMaintenance } = await import('../src/services/host-kernel-maintenance.js')
 const { hostKernelWireOperation, hostKernelWireExpiry, hostKernelMaintenanceCommand,
   hostKernelMaintenanceChannelDependencies } = await import('../src/services/host-kernel-maintenance-channel.js')
 const { readHostKernelIntent, HOST_KERNEL_MAINTENANCE_RECIPE, HOST_KERNEL_CHANNEL_RECHECK_DELAY,
@@ -385,6 +385,48 @@ try {
     assert.equal(reconciliationComplete[field], originalReconciliation[field], 'original evidence must remain unchanged: ' + field)
   assert.equal(reconcileRemote.reboots, 1)
   assert.equal(reconcileRemote.rollbacks, 0)
+
+  const legacyVerified = { ...reconciliationComplete }
+  delete legacyVerified.finalization
+  await prisma.host.update({ where: { id: reconcileHost.id }, data: { securityHardening: {
+    ...await state(reconcileHost.id), maintenance: legacyVerified } } })
+  let legacyAgent = await prisma.hostAgent.update({ where: { hostId: reconcileHost.id }, data: { lastSeenAt: new Date(),
+    lastReport: { metrics: { bootId: reconcileRemote.boot }, hostProvisioningStatus: { version: 1, ready: true,
+      checkedAt: new Date().toISOString(), incusCompat: 'needed', compatHash: 'c'.repeat(64),
+      compatError: 'HOST_MAINTENANCE_LEGACY_TERMINAL_UNCONFIRMED' } } } })
+  const legacyCallStart = calls.length
+  let legacyAuthorizations = 0
+  await completeLegacyVerifiedHostKernelMaintenance(legacyAgent, async () => { legacyAuthorizations++ }, deps)
+  const legacyReleased = (await state(reconcileHost.id)).maintenance
+  assert.equal(legacyReleased.phase, 'verified')
+  assert.equal(legacyReleased.finalization.status, 'released')
+  assert.ok(legacyAuthorizations > 0, 'fresh queue authority is checked before any maintenance evidence write')
+  assert.ok(calls.slice(legacyCallStart).every(call => call.action === 'complete'), 'legacy terminal never prepares, reboots or reinstalls the host')
+  for (const field of ['requestId','identityHash','bootId','prepareHash','expectedPlanHash','startedAt','deadline','rebootIssued'])
+    assert.deepEqual(legacyReleased[field], legacyVerified[field], 'legacy source evidence stays fixed: ' + field)
+  assert.equal(reconcileRemote.reboots, 1); assert.equal(reconcileRemote.rollbacks, 0)
+
+  await prisma.host.update({ where: { id: reconcileHost.id }, data: { securityHardening: {
+    ...await state(reconcileHost.id), maintenance: legacyVerified } } })
+  reconcileRemote.failComplete = true
+  await assert.rejects(completeLegacyVerifiedHostKernelMaintenance(legacyAgent, undefined, deps))
+  assert.equal((await state(reconcileHost.id)).maintenance.phase, 'restoring')
+  assert.equal((await state(reconcileHost.id)).maintenance.finalization.status, 'pending')
+  assert.equal(hostMaintenanceBlocked(await state(reconcileHost.id)), true, 'lost completion remains fenced through restart')
+  reconcileRemote.failComplete = false
+  await resumeAutomaticHostKernelMaintenance(reconcileHost.id, deps)
+  assert.equal((await state(reconcileHost.id)).maintenance.finalization.status, 'released')
+  for (const field of ['requestId','identityHash','bootId','prepareHash','expectedPlanHash','startedAt','deadline'])
+    assert.equal((await state(reconcileHost.id)).maintenance[field], legacyVerified[field])
+
+  await prisma.host.update({ where: { id: reconcileHost.id }, data: { securityHardening: {
+    ...await state(reconcileHost.id), maintenance: legacyVerified } } })
+  const beforeLegacyOccupied = JSON.stringify(await state(reconcileHost.id)), occupiedLegacy = await customer(reconcileHost.id, 'running')
+  const occupiedCallStart = calls.length
+  await assert.rejects(completeLegacyVerifiedHostKernelMaintenance(legacyAgent, undefined, deps))
+  assert.equal(JSON.stringify(await state(reconcileHost.id)), beforeLegacyOccupied, 'current customer prevents legacy owner transition')
+  assert.equal(calls.length, occupiedCallStart)
+  await prisma.instance.delete({ where: { id: occupiedLegacy.id } })
 
   const oldAgent = await create('x86_64')
   await prisma.hostAgent.update({ where: { hostId: oldAgent.id }, data: { capabilities: [] } })

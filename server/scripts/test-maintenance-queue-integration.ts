@@ -105,6 +105,104 @@ try {
   assert.equal(await prisma.hostMaintenanceInstructionTask.count(), 0)
   assert.equal(JSON.stringify(await state(healthy.host.id)), healthyState); cases++
 
+  const upgraded = await makeHost('verified'), oldFence = (await state(upgraded.host.id)).incusCompat
+  const newHash = 'b'.repeat(64)
+  const oldProof = { version: 1, phase: 'verified', requestId: oldFence.requestId, hostIdentity: oldFence.hostIdentity, binaryHash,
+    checkedAt: new Date().toISOString(), guests: [] }
+  await prisma.host.update({ where: { id: upgraded.host.id }, data: { securityHardening: { incusCompat: { ...oldFence, phase: 'prepared' } } } })
+  upgraded.agent = await prisma.hostAgent.update({ where: { id: upgraded.agent.id }, data: {
+    capabilities: [...upgraded.agent.capabilities as string[], 'incus-compat-baseline-v1'],
+    lastReport: { hostProvisioningStatus: { version: 1, ready: true, checkedAt: new Date().toISOString(),
+      incusCompat: 'needed', compatRequest: oldFence.requestId, compatHash: newHash, compatVerified: oldProof } } } })
+  await queue.enqueueHostMaintenanceInstruction(upgraded.agent); await processTask(upgraded.host.id)
+  assert.equal((await state(upgraded.host.id)).incusCompat.phase,'prepared','the old completion never creates an intermediate saleable generation')
+  assert.deepEqual((await state(upgraded.host.id)).incusCompatHistory[0].fence, oldFence, 'the exact verified original is retained')
+  assert.deepEqual((await state(upgraded.host.id)).incusCompatHistory[0].preparedFence, {...oldFence,phase:'prepared'},'the original prepared source is also retained')
+  assert.equal((await task(upgraded.host.id)).instruction && ((await task(upgraded.host.id)).instruction as any).binaryHash,newHash)
+  assert.equal((upgraded.agent.lastReport as any).hostProvisioningStatus.compatHash, newHash, 'candidate report is never rewritten to look installed')
+  assert.equal((await state(upgraded.host.id)).incusCompat.phase, 'prepared')
+  assert.equal((await state(upgraded.host.id)).incusCompat.binaryHash, newHash)
+  assert.deepEqual((await state(upgraded.host.id)).incusCompatHistory[0].fence, oldFence, 'prior verified target remains in the durable upgrade history')
+  assert.equal((await state(upgraded.host.id)).incusCompat.requestId, oldFence.requestId, 'existing journal authority is preserved for the scoped new candidate')
+  assert.equal((await queue.readHostMaintenanceInstruction(upgraded.agent))?.binaryHash, newHash); cases++
+  const originalInstruction = (await task(upgraded.host.id)).instruction as any
+  for (const hash of [undefined, binaryHash, 'invalid']) {
+    const changed = { ...originalInstruction, binaryHash: hash }; if (hash === undefined) delete changed.binaryHash
+    await prisma.hostMaintenanceInstructionTask.update({ where: { hostId: upgraded.host.id }, data: { instruction: changed } })
+    assert.equal(await queue.readHostMaintenanceInstruction(upgraded.agent), null, 'a stored permission must bind the exact prepared binary'); cases++
+  }
+  await prisma.hostMaintenanceInstructionTask.update({ where: { hostId: upgraded.host.id }, data: { instruction: originalInstruction } })
+  const candidateC = 'c'.repeat(64), unappliedB = (await state(upgraded.host.id)).incusCompat
+  upgraded.agent = await prisma.hostAgent.update({ where: { id: upgraded.agent.id }, data: { lastReport: {
+    hostProvisioningStatus: { version: 1, ready: true, checkedAt: new Date().toISOString(), incusCompat: 'needed',
+      compatRequest: oldFence.requestId, compatHash: candidateC, compatVerified: { ...oldProof, checkedAt: new Date().toISOString() } } } } })
+  assert.equal(await queue.readHostMaintenanceInstruction(upgraded.agent), null, 'A→B→C revokes the unapplied B permission before any new planning')
+  await queue.enqueueHostMaintenanceInstruction(upgraded.agent); await processTask(upgraded.host.id)
+  const rebased = await state(upgraded.host.id)
+  assert.deepEqual(rebased.incusCompatHistory[1].fence, unappliedB)
+  assert.equal(rebased.incusCompatHistory[1].fence.phase, 'prepared', 'unapplied B is never falsely completed')
+  assert.equal(rebased.incusCompatHistory[1].reason, 'superseded-unapplied')
+  assert.equal(rebased.incusCompat.binaryHash, candidateC)
+  assert.equal((await queue.readHostMaintenanceInstruction(upgraded.agent))?.binaryHash, candidateC); cases++
+  upgraded.agent = await prisma.hostAgent.update({ where: { id: upgraded.agent.id }, data: { lastReport: {
+    hostProvisioningStatus: { version: 1, ready: true, checkedAt: new Date().toISOString(), incusCompat: 'verified',
+      compatRequest: oldFence.requestId, compatHash: candidateC } } } })
+  await queue.enqueueHostMaintenanceInstruction(upgraded.agent); await processTask(upgraded.host.id)
+  assert.equal((await state(upgraded.host.id)).incusCompat.phase, 'verified')
+  assert.equal((await state(upgraded.host.id)).incusCompat.binaryHash, candidateC); cases++
+  await queue.enqueueHostMaintenanceInstruction(upgraded.agent)
+
+  for (const mutation of [{ requestId: randomUUID() }, { hostIdentity: 'f'.repeat(64) }, { binaryHash: 'invalid' }, { phase: 'prepared' },
+    { checkedAt: new Date(Date.now() - 91000).toISOString() }, { version: true }, { extra: 'untrusted' }]) {
+    const target = await makeHost('verified'), fence = (await state(target.host.id)).incusCompat
+    const prepared = { ...fence, phase: 'prepared' }
+    await prisma.host.update({ where: { id: target.host.id }, data: { securityHardening: { incusCompat: prepared } } })
+    target.agent = await prisma.hostAgent.update({ where: { id: target.agent.id }, data: {
+      capabilities: [...target.agent.capabilities as string[], 'incus-compat-baseline-v1'],
+      lastReport: { hostProvisioningStatus: { version: 1, ready: true, checkedAt: new Date().toISOString(),
+        incusCompat: 'needed', compatRequest: fence.requestId, compatHash: newHash,
+        compatVerified: { ...oldProof, requestId: fence.requestId, hostIdentity: fence.hostIdentity, ...mutation } } } } })
+    await queue.enqueueHostMaintenanceInstruction(target.agent); await processTask(target.host.id)
+    assert.deepEqual((await state(target.host.id)).incusCompat, prepared, 'invalid prior-generation evidence cannot clear or rebase a pending fence')
+    assert.equal((await task(target.host.id)).error, 'HOST_INCUS_COMPATIBILITY_BASELINE_REQUIRED')
+    assert.equal((await task(target.host.id)).instruction, null); cases++
+    await prisma.hostMaintenanceInstructionTask.deleteMany({ where: { hostId: target.host.id } })
+  }
+
+  for (const phase of ['verified', 'rolled-back']) {
+    const target = await makeHost('verified'), original = (await state(target.host.id)).incusCompat
+    const prepared = { ...original, phase: 'prepared', binaryHash: 'c'.repeat(64) }
+    await prisma.host.update({ where: { id: target.host.id }, data: { securityHardening: { incusCompat: prepared } } })
+    target.agent = await prisma.hostAgent.update({ where: { id: target.agent.id }, data: {
+      capabilities: [...target.agent.capabilities as string[], 'incus-compat-baseline-v1'], lastReport: { hostProvisioningStatus: {
+        version: 1, ready: true, checkedAt: new Date().toISOString(), incusCompat: 'needed', compatRequest: original.requestId,
+        compatHash: newHash, compatVerified: { ...oldProof, phase, requestId: original.requestId, hostIdentity: original.hostIdentity, checkedAt: new Date().toISOString() } } } } })
+    await queue.enqueueHostMaintenanceInstruction(target.agent); await processTask(target.host.id)
+    const result = await state(target.host.id)
+    assert.deepEqual(result.incusCompatHistory[0].fence, prepared)
+    assert.equal(result.incusCompatHistory[0].reason, phase === 'rolled-back' ? 'superseded-rolled-back' : 'superseded-unapplied')
+    assert.equal(result.incusCompat.phase, 'prepared'); assert.equal(result.incusCompat.binaryHash, newHash)
+    assert.equal(result.incusCompat.requestId, original.requestId)
+    assert.equal((await queue.readHostMaintenanceInstruction(target.agent))?.binaryHash, newHash); cases++
+    await prisma.hostMaintenanceInstructionTask.deleteMany({ where: { hostId: target.host.id } })
+  }
+  for (const reason of ['HOST_MAINTENANCE_JOURNAL_UNKNOWN','HOST_MAINTENANCE_JOURNAL_CONFLICT','HOST_MAINTENANCE_COORDINATION_PENDING','HOST_INCUS_COMPATIBILITY_CHECK_FAILED']) {
+    const target = await makeHost('verified'), original = (await state(target.host.id)).incusCompat
+    const prepared = { ...original, phase: 'prepared', binaryHash: 'c'.repeat(64) }
+    await prisma.host.update({ where: { id: target.host.id }, data: { securityHardening: { incusCompat: prepared } } })
+    target.agent = await prisma.hostAgent.update({ where: { id: target.agent.id }, data: {
+      capabilities: [...target.agent.capabilities as string[], 'incus-compat-baseline-v1'], lastReport: { hostProvisioningStatus: {
+        version: 1, ready: true, checkedAt: new Date().toISOString(), incusCompat: 'needed', compatRequest: original.requestId,
+        compatHash: newHash, compatError: reason,
+        compatVerified: { ...oldProof, requestId: original.requestId, hostIdentity: original.hostIdentity, checkedAt: new Date().toISOString() } } } } })
+    await queue.enqueueHostMaintenanceInstruction(target.agent); await processTask(target.host.id)
+    assert.deepEqual((await state(target.host.id)).incusCompat, prepared, 'a healthy daemon does not release another persistent maintenance owner')
+    assert.equal((await state(target.host.id)).incusCompatHistory, undefined)
+    assert.equal((await task(target.host.id)).error, reason)
+    assert.equal(await queue.readHostMaintenanceInstruction(target.agent), null); cases++
+    await prisma.hostMaintenanceInstructionTask.deleteMany({ where: { hostId: target.host.id } })
+  }
+
   const basic = await makeHost()
   await queue.enqueueHostMaintenanceInstruction(basic.agent)
   const first = await task(basic.host.id)
@@ -182,6 +280,58 @@ try {
   await queue.enqueueHostMaintenanceInstruction(services.agent);await processTask(services.host.id)
   assert.equal((await state(services.host.id)).incusCompat.phase,'verified');cases++
 
+  const interrupted=await makeHost('services')
+  await queue.enqueueHostMaintenanceInstruction(interrupted.agent);await processTask(interrupted.host.id)
+  const originalService=(await state(interrupted.host.id)).incusCompat
+  const pendingReport={hostProvisioningStatus:{version:1,ready:false,checkedAt:new Date().toISOString(),incusCompat:'pending',
+    compatRequest:originalService.requestId,compatHash:binaryHash,compatError:'HOST_MAINTENANCE_COORDINATION_PENDING',
+    serviceSecurity:{version:1,state:'unknown',pending:['dns'],observationHash:'c'.repeat(64),originalObservationHash:'b'.repeat(64),
+      checkedAt:new Date().toISOString(),nextCheckAt:new Date(Date.now()+60000).toISOString()}}}
+  const resumeCapabilities=[...interrupted.agent.capabilities as string[],'incus-compat-baseline-v1']
+  interrupted.agent=await prisma.hostAgent.update({where:{id:interrupted.agent.id},data:{capabilities:resumeCapabilities,lastReport:pendingReport}})
+  const resumePayload=body(interrupted.agent),resumeHeaders=sign(interrupted.agent,resumePayload)
+  const resumeHeartbeat=await app.inject({method:'POST',url:'/api/agent/heartbeat',headers:resumeHeaders,payload:resumePayload})
+  assert.equal(resumeHeartbeat.statusCode,200);verifyMac(interrupted.agent,resumeHeaders['x-incudal-nonce'],resumeHeartbeat)
+  interrupted.agent=await prisma.hostAgent.findUniqueOrThrow({where:{id:interrupted.agent.id}})
+  assert.equal((interrupted.agent.lastReport as any).hostProvisioningStatus.serviceSecurity.originalObservationHash,'b'.repeat(64),'real authenticated heartbeat retains original writer separately');cases++
+  const beforeResumeReads=remoteReads;failRemote=true
+  await queue.enqueueHostMaintenanceInstruction(interrupted.agent);await processTask(interrupted.host.id)
+  failRemote=false
+  const originalPermit=await queue.readHostMaintenanceInstruction(interrupted.agent)
+  assert.equal(originalPermit?.purpose,'host-service-security');assert.equal(originalPermit?.observationHash,'b'.repeat(64))
+  assert.equal(originalPermit?.binaryHash,binaryHash);assert.equal(remoteReads,beforeResumeReads,'in-flight daemon exit must not deadlock renewal of its existing permission')
+  assert.deepEqual((await state(interrupted.host.id)).incusCompat,originalService,'continuation retains the original service fence');cases++
+  for(const mutation of ['original-observation','candidate','capability','unknown-journal','conflicting-journal'] as const){
+    const altered=structuredClone(pendingReport)
+    if(mutation==='original-observation')altered.hostProvisioningStatus.serviceSecurity.originalObservationHash='d'.repeat(64)
+    if(mutation==='candidate')altered.hostProvisioningStatus.compatHash='d'.repeat(64)
+    if(mutation==='unknown-journal')altered.hostProvisioningStatus.compatError='HOST_MAINTENANCE_JOURNAL_UNKNOWN'
+    if(mutation==='conflicting-journal')altered.hostProvisioningStatus.compatError='HOST_MAINTENANCE_JOURNAL_CONFLICT'
+    interrupted.agent=await prisma.hostAgent.update({where:{id:interrupted.agent.id},data:{lastReport:altered,
+      capabilities:mutation==='capability'?resumeCapabilities.filter(c=>c!=='incus-compat-baseline-v1'):resumeCapabilities}})
+    await queue.enqueueHostMaintenanceInstruction(interrupted.agent);await processTask(interrupted.host.id)
+    assert.equal(await queue.readHostMaintenanceInstruction(interrupted.agent),null,'unproven original service continuation: '+mutation)
+    assert.deepEqual((await state(interrupted.host.id)).incusCompat,originalService);cases++
+  }
+  interrupted.agent=await prisma.hostAgent.update({where:{id:interrupted.agent.id},data:{lastReport:pendingReport,capabilities:resumeCapabilities}})
+  await queue.enqueueHostMaintenanceInstruction(interrupted.agent);await processTask(interrupted.host.id)
+  await mkdir(holdRoot,{recursive:true});await writeFile(holdFile,'{}')
+  assert.equal(await queue.readHostMaintenanceInstruction(interrupted.agent),null,'recovery hold also fences original in-flight service continuation')
+  assert.deepEqual((await state(interrupted.host.id)).incusCompat,originalService);await rm(holdFile);cases++
+  const completedServiceReport={hostProvisioningStatus:{...pendingReport.hostProvisioningStatus,incusCompat:'needed',compatHash:'d'.repeat(64),compatError:'',
+    compatVerified:{version:1,phase:'verified',requestId:originalService.requestId,hostIdentity:originalService.hostIdentity,binaryHash,
+      checkedAt:new Date().toISOString(),guests:[]},
+    serviceSecurity:{...pendingReport.hostProvisioningStatus.serviceSecurity,state:'checked',pending:[],originalObservationHash:'',appliedObservationHash:'b'.repeat(64),checkedAt:new Date().toISOString()}}}
+  interrupted.agent=await prisma.hostAgent.update({where:{id:interrupted.agent.id},data:{lastReport:completedServiceReport}})
+  await queue.enqueueHostMaintenanceInstruction(interrupted.agent);await processTask(interrupted.host.id)
+  const advancedService=await state(interrupted.host.id)
+  assert.equal(advancedService.incusCompat.phase,'prepared','new target remains fenced while original service completion is recorded atomically')
+  assert.equal(advancedService.incusCompat.binaryHash,'d'.repeat(64));assert.equal(advancedService.incusCompat.requestId,originalService.requestId)
+  assert.equal(advancedService.incusCompatHistory[0].reason,'completed-service-previous-generation')
+  assert.deepEqual(advancedService.incusCompatHistory[0].preparedFence,originalService)
+  assert.equal(advancedService.incusCompatHistory[0].fence.phase,'verified')
+  assert.equal((await queue.readHostMaintenanceInstruction(interrupted.agent))?.purpose,'incus-compat');cases++
+
   const failed = await makeHost(); await queue.enqueueHostMaintenanceInstruction(failed.agent); failRemote = true
   for (let i=0;i<6;i++) {
     await prisma.hostMaintenanceInstructionTask.update({ where: { hostId: failed.host.id }, data: { nextAttemptAt: new Date(0) } })
@@ -242,6 +392,7 @@ try {
   const heartbeatPayload=body(healthy.agent), heartbeatHeaders=sign(healthy.agent,heartbeatPayload), began=Date.now()
   const during=await app.inject({method:'POST',url:'/api/agent/heartbeat',payload:heartbeatPayload,headers:heartbeatHeaders})
   assert.equal(during.statusCode,200); assert.ok(Date.now()-began<2000); verifyMac(healthy.agent,heartbeatHeaders['x-incudal-nonce'],during)
+  assert.equal(during.json().maintenanceCoordination.incusCompatBaselineVersion,1,'separate-baseline support is inside the authenticated heartbeat reply')
   release()
   let peak=0
   await wait(async()=>{peak=Math.max(peak,await prisma.hostMaintenanceInstructionTask.count({where:{status:'processing'}}));return await prisma.hostMaintenanceInstructionTask.count({where:{hostId:{in:batch.map(t=>t.host.id)},status:'completed'}})===batch.length},'all hosts must progress despite one slow host')

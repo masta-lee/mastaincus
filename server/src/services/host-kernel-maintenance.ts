@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import { prisma } from '../db/prisma.js'
 import { refreshHostMaintenanceCoordination } from './host-maintenance-coordination.js'
+import { lockCurrentHostAgent, type HostAgentRecord } from '../lib/host-agent-credentials.js'
+import { LEGACY_KERNEL_TERMINAL_REASON } from '../lib/host-provisioning-tools.js'
 import { hardeningIdentityHash } from '../lib/hardening-identity.js'
 import { hostMaintenanceBlocked } from '../lib/host-maintenance-gate.js'
 import { withHostMaintenanceLane } from '../lib/host-operation-lane.js'
@@ -240,14 +242,23 @@ async function persistProgress(tx: Prisma.TransactionClient, host: HostMaintenan
     kernel: kernelState(intent.identityHash, status, plan, reason, delay), nextCheckAt: new Date(Date.now() + delay).toISOString() }) } })
 }
 
-async function releaseVerifiedKernelOwner(hostId: number, requestId: string, deps: Dependencies, enrollment?: Enrollment) {
+async function releaseVerifiedKernelOwner(hostId: number, requestId: string, deps: Dependencies, enrollment?: Enrollment,
+  agent?: HostAgentRecord, authority?: (tx: Prisma.TransactionClient) => Promise<void>) {
   if (!deps.recoveryCommand || deps.held()) throw Error(HOST_KERNEL_CHANNEL_UPGRADE_REQUIRED)
-  const context = await prisma.$transaction(tx => currentIntent(tx, hostId, deps, requestId, enrollment), { maxWait: 3000, timeout: 8000 })
+  const checked = async (tx: Prisma.TransactionClient) => {
+    const context = await currentIntent(tx, hostId, deps, requestId, enrollment)
+    if (agent) await lockCurrentHostAgent(tx, agent, 'host')
+    await authority?.(tx)
+    return context
+  }
+  if (agent && !await deps.coordination()) throw Error(HOST_KERNEL_CHANNEL_UPGRADE_REQUIRED)
+  const context = await prisma.$transaction(checked, { maxWait: 3000, timeout: 8000 })
   if (!['restoring','verified'].includes(context.intent.phase) || context.intent.finalization?.status !== 'pending') return
   const final = context.intent.finalization
   const authorize = async () => {
+    if (agent && !await deps.coordination()) throw Error(HOST_KERNEL_CHANNEL_UPGRADE_REQUIRED)
     await prisma.$transaction(async tx => {
-      const current = await currentIntent(tx, hostId, deps, requestId, enrollment)
+      const current = await checked(tx)
       if (!['restoring','verified'].includes(current.intent.phase) || current.intent.finalization?.status !== 'pending' ||
           current.intent.finalization.bootId !== final.bootId || current.intent.prepareHash !== context.intent.prepareHash) throw Error('HARDENING_KERNEL_JOURNAL_CONFLICT')
     }, { maxWait: 3000, timeout: 8000 })
@@ -259,8 +270,9 @@ async function releaseVerifiedKernelOwner(hostId: number, requestId: string, dep
   const released = readHostKernelReconciliationReceipt(await deps.recoveryCommand(context.host, recoveryOperation(context.intent, 'complete')))
   const kernel = checkReceipt(context.host, context.intent, released.kernel)
   if (kernel.bootId !== final.bootId || kernel.phase !== 'activated') throw Error('HARDENING_KERNEL_BOOT_UNCONFIRMED')
+  if (agent && !await deps.coordination()) throw Error(HOST_KERNEL_CHANNEL_UPGRADE_REQUIRED)
   await prisma.$transaction(async tx => {
-    const current = await currentIntent(tx, hostId, deps, requestId, enrollment)
+    const current = await checked(tx)
     if (!['restoring','verified'].includes(current.intent.phase) || current.intent.finalization?.status !== 'pending' || current.intent.finalization.bootId !== final.bootId) throw Error('HARDENING_KERNEL_JOURNAL_CONFLICT')
     const agent = await tx.hostAgent.findUnique({ where: { hostId }, select: { enabled: true, lastSeenAt: true, lastReport: true } })
     if (!agent?.enabled || !agent.lastSeenAt || agent.lastSeenAt.getTime() > Date.now() + 1000 || Date.now() - agent.lastSeenAt.getTime() > 90_000 ||
@@ -270,6 +282,54 @@ async function releaseVerifiedKernelOwner(hostId: number, requestId: string, dep
     delete current.intent.error
     await persistProgress(tx, current.host, { ...current.state, environment: report.preflight }, current.intent, kernel.plan, 'activated', null, 6 * 60 * 60_000)
   }, { maxWait: 3000, timeout: 8000 })
+}
+
+/** An old controller's verified kernel intent predates the root-owner complete
+ * acknowledgement. Recheck that exact original activation before admitting a
+ * different component writer; never repeat preparation/reboot or renew it. */
+export async function completeLegacyVerifiedHostKernelMaintenance(agent: HostAgentRecord,
+  authority?: (tx: Prisma.TransactionClient) => Promise<void>, deps: Dependencies = hostKernelMaintenanceDependencies): Promise<void> {
+  const report = record(record(agent.lastReport).hostProvisioningStatus)
+  if (report.compatError !== LEGACY_KERNEL_TERMINAL_REASON || !Array.isArray(agent.capabilities) ||
+      !agent.capabilities.includes('maintenance-coordination-v2') || deps.held()) return
+  const selected = await prisma.host.findUnique({ where: { id: agent.hostId }, select: { securityHardening: true } })
+  const raw = record(record(selected?.securityHardening).maintenance)
+  if (raw.recipe !== HOST_KERNEL_MAINTENANCE_RECIPE || raw.phase === 'aborted') throw Error('HARDENING_KERNEL_JOURNAL_CONFLICT')
+  if (raw.phase !== 'verified') return
+  const original = readHostKernelIntent(raw)
+  if (!original.rebootIssued || original.prepareHash === zero) throw Error('HARDENING_KERNEL_JOURNAL_CONFLICT')
+  if (!deps.recoveryCommand || !await deps.coordination()) throw Error(HOST_KERNEL_CHANNEL_UPGRADE_REQUIRED)
+  await withHostMaintenanceLane(agent.hostId, async () => {
+    const checked = async (tx: Prisma.TransactionClient) => {
+      const current = await currentIntent(tx, agent.hostId, deps, original.requestId)
+      await lockCurrentHostAgent(tx, agent, 'host')
+      await authority?.(tx)
+      if (current.intent.phase !== 'verified' || current.intent.prepareHash !== original.prepareHash ||
+          current.intent.architecture !== original.architecture || current.intent.identityHash !== original.identityHash ||
+          current.intent.rebootIssued !== original.rebootIssued ||
+          current.intent.bootId !== original.bootId || current.intent.expectedPlanHash !== original.expectedPlanHash ||
+          current.intent.startedAt !== original.startedAt || current.intent.deadline !== original.deadline)
+        throw Error('HARDENING_KERNEL_JOURNAL_CONFLICT')
+      return current
+    }
+    const authorize = async () => {
+      if (!await deps.coordination()) throw Error(HOST_KERNEL_CHANNEL_UPGRADE_REQUIRED)
+      await prisma.$transaction(checked, { maxWait: 3000, timeout: 8000 })
+    }
+    const context = await prisma.$transaction(checked, { maxWait: 3000, timeout: 8000 })
+    const bootId = record(record(agent.lastReport).metrics).bootId
+    if (typeof bootId !== 'string') throw Error('HARDENING_KERNEL_BOOT_UNKNOWN')
+    const report = await bootProof(prisma, context.host, deps, context.intent, bootId, undefined, authorize)
+    await authorize()
+    await prisma.$transaction(async tx => {
+      const current = await checked(tx)
+      current.intent.phase = 'restoring'
+      current.intent.finalization = { version: 1, bootId, proofHash: zero, checkedAt: new Date().toISOString(), status: 'pending' }
+      await persistProgress(tx, current.host, { ...current.state, environment: report.preflight }, current.intent,
+        null, 'activated', null)
+    }, { maxWait: 3000, timeout: 8000 })
+    await releaseVerifiedKernelOwner(agent.hostId, original.requestId, deps, undefined, agent, authority)
+  })
 }
 
 export async function resumeAutomaticHostKernelMaintenance(hostId: number, deps: Dependencies = hostKernelMaintenanceDependencies,

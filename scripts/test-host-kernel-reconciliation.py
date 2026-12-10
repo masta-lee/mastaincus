@@ -153,9 +153,9 @@ class ReconciliationTests(unittest.TestCase):
             self.assertEqual(state['prepareHash'], HASH)
             self.assertIsNone(kernel['MAINTENANCE_COORDINATION']); self.assertIsNone(kernel['PACKAGE_DRIFT_PROOF'])
 
-    def archive(self, path, extra=(), content=b'checked-library'):
+    def archive(self, path, extra=(), content=b'checked-library', version='2.6.2-r0'):
         with path.open('wb') as source, tarfile.open(fileobj=source, mode='w:gz') as tar:
-            for name, body in [('.SIGN.RSA.fixture', b'synthetic-not-a-real-signature'), ('.PKGINFO', b'pkgname = libseccomp\npkgver = 2.6.2-r0\narch = x86_64\n')]:
+            for name, body in [('.SIGN.RSA.fixture', b'synthetic-not-a-real-signature'), ('.PKGINFO', ('pkgname = libseccomp\npkgver = ' + version + '\narch = x86_64\n').encode())]:
                 item = tarfile.TarInfo(name); item.size = len(body); item.mode = 0o644; tar.addfile(item, io.BytesIO(body))
             item = tarfile.TarInfo('usr/lib/libseccomp.so.2'); item.size = len(content); item.mode = 0o755; tar.addfile(item, io.BytesIO(content))
             for name, kind, target in extra:
@@ -185,6 +185,69 @@ class ReconciliationTests(unittest.TestCase):
             self.archive(path)
             with self.assertRaises(ValueError): module.package_manifest(kernel, path, 'libseccomp', '2.6.1-r0', 'x86_64')
             with self.assertRaises(ValueError): module.package_manifest(kernel, path, 'libseccomp', '2.6.2-r0', 'aarch64')
+
+    @patch.object(os, 'O_NOFOLLOW', getattr(os, 'O_NOFOLLOW', 0), create=True)
+    def test_real_drift_function_fetches_name_and_retains_exact_signed_target(self):
+        # Only native subprocess/index/ownership boundaries are synthetic here.
+        # The production drift function, archive parser and current-file checks
+        # execute; native APK trust is tested in the dual-architecture container.
+        for scenario in ['exact', 'newer-filename', 'wrong-version', 'wrong-size']:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                kernel, state, wire, _, _, commands = self.kernel(directory)
+                root = Path(directory)
+                state['transaction'].update(candidateArtifacts={}, candidateModules={})
+                original = module.encoded(state)
+                current = {'libseccomp': '2.6.2-r0'}
+                source = root / 'source.apk'
+                self.archive(source, version='2.6.3-r0' if scenario == 'wrong-version' else '2.6.2-r0')
+                payload = source.read_bytes()
+                native_checks = []
+                def proof(path, **_):
+                    content = path.read_bytes() if str(path).endswith('.apk') else b'checked-library'
+                    return {'sha256': hashlib.sha256(content).hexdigest(), 'size': len(content),
+                            'mode': 0o600 if str(path).endswith('.apk') else 0o755, 'uid': 0, 'gid': 0}
+                def command(args, **_):
+                    commands.append(args)
+                    if 'update' in args:
+                        (Path(args[args.index('--cache-dir') + 1]) / 'APKINDEX.0abc12ef.tar.gz').write_bytes(b'synthetic-index')
+                    elif 'version' in args:
+                        self.assertEqual(args[-2:], ['2.6.1-r0', '2.6.2-r0'])
+                        return b'<\n'
+                    elif 'fetch' in args:
+                        self.assertEqual(args[-1], 'libseccomp', 'nonrecursive native APK fetch accepts the package name')
+                        filename = 'libseccomp-2.6.3-r0.apk' if scenario == 'newer-filename' else 'libseccomp-2.6.2-r0.apk'
+                        (Path(args[args.index('--output') + 1]) / filename).write_bytes(payload)
+                    elif 'verify' in args:
+                        self.assertIn('--no-network', args)
+                        native_checks.append(args[-1])
+                    else:
+                        self.fail('unexpected write or command: ' + repr(args))
+                    return b''
+                def locator(indexes, package, version, architecture):
+                    self.assertEqual((package, version, architecture), ('libseccomp', '2.6.2-r0', 'x86_64'))
+                    self.assertEqual(len(indexes), 1)
+                    return ('libseccomp-2.6.2-r0.0abc12ef.apk', len(payload) + (1 if scenario == 'wrong-size' else 0))
+                kernel.update(run_directory=lambda _: root, protected=lambda *_args, **_kwargs: None,
+                    official_repositories=lambda _: b'https://official.invalid/alpine/v3.24/main\n',
+                    atomic=lambda path, body: path.write_bytes(body), resources=lambda *_: None,
+                    package_base=lambda path: ['apk', '--cache-dir', str(path / 'cache'), '--repositories-file', str(path / 'repositories')],
+                    command=command, kernel_cache_locator=locator, journal_present=lambda path: path.exists(),
+                    file_proof=proof, installed_packages=lambda _: current, read=lambda path, **_: path.read_bytes())
+                with patch.object(module, 'private_cache', return_value=None):
+                    if scenario == 'exact':
+                        proof_hash = module.prove_package_drift(kernel, state, wire, current)
+                        result = json.loads(next(root.glob('reconcile-*/proof-' + proof_hash + '.json')).read_bytes())
+                        self.assertEqual(result['originalPrepareHash'], HASH)
+                        self.assertEqual(result['identity'], state['identity'])
+                        self.assertEqual(result['packages']['libseccomp']['after'], '2.6.2-r0')
+                        self.assertEqual(len(native_checks), 1)
+                    else:
+                        code = 'RECONCILIATION_REQUIRED' if scenario == 'newer-filename' else 'RECONCILIATION_INVALID'
+                        with self.assertRaisesRegex(ValueError, code):
+                            module.prove_package_drift(kernel, state, wire, current)
+                        self.assertFalse(list(root.glob('reconcile-*/proof-*.json')))
+                self.assertTrue(any('fetch' in args for args in commands))
+                self.assertEqual(module.encoded(state), original, 'drift proof must not replace the original journal or target')
 
     def test_module_bounds_and_original_journal_schema_are_preserved(self):
         product = ROOT / 'server/templates/host-kernel-maintenance.py'

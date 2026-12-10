@@ -39,8 +39,13 @@ equal(exchanges,1,'unknown reconciliation capability sends no operation')
 for(const change of [{nodeId:randomUUID()},{requestId:randomUUID()},{identityHash:zero},{prepareHash:zero},{bootId},{plan:{...plan,planHash:zero}}]){controls++;await assert.rejects(hostKernelReconciliationCommand({onboardingNode:{id:nodeId}} as any,operation,{...dependencies,exchange:async()=>({...recovery,kernel:{...kernel,...change}})}),/RESULT_UNKNOWN/)}
 const observation={version:1,state:'activation-required',pending:['lxcfs'],checkedAt:new Date(now).toISOString(),nextCheckAt:new Date(now+60000).toISOString(),observationHash:hash}
 equal(readHostServiceObservation(observation,now)?.observationHash,hash)
+equal(readHostServiceObservation({...observation,state:'unknown',observationHash:zero,originalObservationHash:hash},now)?.originalObservationHash,hash)
+equal(readHostServiceObservation({...observation,state:'checked',originalObservationHash:hash},now)?.originalObservationHash,null,'checked is not original-writer continuation')
+equal(readHostServiceObservation({...observation,originalObservationHash:'invalid'},now)?.originalObservationHash,null)
 for(const delta of [{state:['checked']},{pending:['other']},{pending:['lxcfs','lxcfs']},{checkedAt:new Date(now-91000).toISOString()},{observationHash:'bad'}])equal(readHostServiceObservation({...observation,...delta},now),null)
 equal(acceptHostServiceSecurity(observation,now,now)?.checkedAt,new Date(now).toISOString())
+equal(acceptHostServiceSecurity({...observation,state:'unknown',observationHash:zero,originalObservationHash:hash},now,now)?.originalObservationHash,hash)
+equal(acceptHostServiceSecurity({...observation,state:'checked',originalObservationHash:hash},now,now)?.originalObservationHash,undefined)
 equal(acceptHostServiceSecurity({...observation,checkedAt:new Date(now-91000).toISOString()},now,now),null)
 console.log(`PASS ${controls} strict maintenance reconciliation/finalization/capability/service observation controls; no root/host or real network used`)
 execFileSync(process.platform==='win32'?'python':'python3',['-I','-B',fileURLToPath(new URL('../../scripts/test-host-kernel-reconciliation.py',import.meta.url))],{stdio:'inherit',timeout:120000})

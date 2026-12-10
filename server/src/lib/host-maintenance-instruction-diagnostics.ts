@@ -1,10 +1,11 @@
 import type { HostMaintenanceInstructionTask, Log } from '@prisma/client'
 import { hardeningFailure } from './security-hardening.js'
+import { INCUS_COMPAT_FAILURE_REASONS } from './host-provisioning-tools.js'
 
 export const HOST_INSTRUCTION_LOG_MODULE = 'host-maintenance'
 export const HOST_INSTRUCTION_LOG_ACTIONS = ['instruction_blocked', 'instruction_retry', 'instruction_resumed']
 const reasons = new Set(['HOST_MAINTENANCE_INSTRUCTION_STALE', 'HOST_MAINTENANCE_INSTRUCTION_CANCELED',
-  'HOST_MAINTENANCE_INSTRUCTION_RETRY', 'HOST_MAINTENANCE_INSTRUCTION_BLOCKED'])
+  'HOST_MAINTENANCE_INSTRUCTION_RETRY', 'HOST_MAINTENANCE_INSTRUCTION_BLOCKED', 'HOST_INCUS_COMPATIBILITY_BASELINE_REQUIRED', ...INCUS_COMPAT_FAILURE_REASONS])
 const states = new Set(['pending', 'processing', 'completed', 'blocked'])
 type Task = Pick<HostMaintenanceInstructionTask, 'status' | 'attempts' | 'requestedAt' | 'startedAt' | 'nextAttemptAt' | 'error'>
 type Event = Pick<Log, 'action' | 'content' | 'createdAt'>

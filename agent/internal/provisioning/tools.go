@@ -32,21 +32,37 @@ type Status struct {
 	IncusCompat      string                 `json:"incusCompat,omitempty"`
 	CompatRequest    string                 `json:"compatRequest,omitempty"`
 	CompatHash       string                 `json:"compatHash,omitempty"`
+	CompatVerified   *CompatVerifiedStatus  `json:"compatVerified,omitempty"`
+	CompatError      string                 `json:"compatError,omitempty"`
 	DiskTools        bool                   `json:"diskTools,omitempty"`
 	ServiceSecurity  *ServiceSecurityStatus `json:"serviceSecurity,omitempty"`
+}
+
+// A prior installed daemon can still be verified while a newer Agent embeds
+// another candidate. This observation finishes only the original hash-bound
+// fence; it never attests that the candidate has been installed.
+type CompatVerifiedStatus struct {
+	Version      int                 `json:"version"`
+	Phase        string              `json:"phase"`
+	RequestID    string              `json:"requestId"`
+	HostIdentity string              `json:"hostIdentity"`
+	BinaryHash   string              `json:"binaryHash"`
+	CheckedAt    string              `json:"checkedAt"`
+	Guests       []CompatGuestPermit `json:"guests"`
 }
 
 // Service observations do not grant maintenance authority or rewrite Incus's
 // compatibility receipt. Only the existing signed, empty-host lane can apply.
 type ServiceSecurityStatus struct {
-	Version                int      `json:"version"`
-	State                  string   `json:"state"`
-	CheckedAt              string   `json:"checkedAt,omitempty"`
-	NextCheckAt            string   `json:"nextCheckAt"`
-	Pending                []string `json:"pending"`
-	Reason                 string   `json:"reason,omitempty"`
-	ObservationHash        string   `json:"observationHash,omitempty"`
-	AppliedObservationHash string   `json:"appliedObservationHash,omitempty"`
+	Version                 int      `json:"version"`
+	State                   string   `json:"state"`
+	CheckedAt               string   `json:"checkedAt,omitempty"`
+	NextCheckAt             string   `json:"nextCheckAt"`
+	Pending                 []string `json:"pending"`
+	Reason                  string   `json:"reason,omitempty"`
+	ObservationHash         string   `json:"observationHash,omitempty"`
+	AppliedObservationHash  string   `json:"appliedObservationHash,omitempty"`
+	OriginalObservationHash string   `json:"originalObservationHash,omitempty"`
 }
 
 type maintenanceCheckSchedule struct {
@@ -69,6 +85,7 @@ type Engine struct {
 	activeMaintenanceCancel context.CancelFunc
 	permitGeneration        uint64
 	maintenanceCoordinated  bool
+	compatBaselineSupported bool
 }
 type Guest struct {
 	Name      string `json:"name"`
@@ -76,6 +93,7 @@ type Guest struct {
 	MemoryMiB int    `json:"memoryMiB"`
 }
 type CompatPermit struct {
+	BinaryHash      string              `json:"binaryHash,omitempty"`
 	RequestID       string              `json:"requestId"`
 	ExpiresAt       string              `json:"expiresAt"`
 	HostIdentity    string              `json:"hostIdentity"`
@@ -101,6 +119,40 @@ func (e *Engine) SetLegacyWorldPermit(p *LegacyWorldPermit) {
 }
 
 func (e *Engine) SetCompatPermit(p *CompatPermit) { e.mu.Lock(); e.compatPermit = p; e.mu.Unlock() }
+
+// Older controllers bind their permission to this exact nonce-authenticated
+// heartbeat's compatHash. Copy that binding before a later engine cycle can
+// report a different target; an unauthenticated reply grants no permission.
+func BindHeartbeatCompatPermit(p *CompatPermit, reportedHash string, authenticated bool) *CompatPermit {
+	if p == nil || !authenticated || !maintenanceHash.MatchString(reportedHash) {
+		return nil
+	}
+	copy := *p
+	copy.Guests = append([]CompatGuestPermit(nil), p.Guests...)
+	if copy.BinaryHash == "" {
+		copy.BinaryHash = reportedHash
+	}
+	if copy.BinaryHash != reportedHash {
+		return nil
+	}
+	return &copy
+}
+
+func (e *Engine) SetCompatBaselineSupport(supported bool) {
+	e.mu.Lock()
+	e.compatBaselineSupported = supported
+	e.mu.Unlock()
+}
+
+func reportCompatibilityGeneration(status Status, supported, installedReady bool) Status {
+	if !supported && status.CompatVerified != nil {
+		status.IncusCompat, status.CompatRequest, status.CompatHash = "needed", status.CompatVerified.RequestID, status.CompatVerified.BinaryHash
+		if installedReady {
+			status.IncusCompat = "verified"
+		}
+	}
+	return status
+}
 
 func (e *Engine) InvalidateMaintenancePermits() {
 	e.mu.Lock()
@@ -153,6 +205,7 @@ func (e *Engine) Run(ctx context.Context) {
 		worldPermit := e.worldPermit
 		generation := e.permitGeneration
 		coordinated := e.maintenanceCoordinated
+		baselineSupported := e.compatBaselineSupported
 		if !coordinated {
 			permit = nil
 		}
@@ -220,9 +273,15 @@ func (e *Engine) Run(ctx context.Context) {
 			}
 			e.mu.Unlock()
 			compatStatus, compatRequest, compatHashValue := incusCompatibilityStatus(c)
+			var compatError error
 			if compatStatus == "needed" || compatStatus == "pending" {
-				if coordinated && permit != nil && validCompatPermitPurpose(permit) && (permit.Purpose == "" || permit.Purpose == "incus-compat") && validCompatPermit(permit) {
-					_ = prepareIncusCompatibility(c, permit)
+				compatError = readMaintenanceWriteDeferral(c)
+				if coordinated && validCompatPermit(permit) {
+					if permit.Purpose == "" || permit.Purpose == "incus-compat" {
+						compatError = prepareIncusCompatibility(c, permit)
+					} else if permit.Purpose == "host-service-security" && compatStatus == "pending" && scheduleErr == nil && schedule.ServiceIntent != nil {
+						compatError = resumeAgentServiceIncusMaintenance(c, schedule.ServiceIntent, permit)
+					}
 					compatStatus, compatRequest, compatHashValue = incusCompatibilityStatus(c)
 				}
 			}
@@ -232,7 +291,7 @@ func (e *Engine) Run(ctx context.Context) {
 				// missing permit or failed read-only check never changes its receipt.
 				compatStatus, compatRequest, compatHashValue = incusCompatibilityStatus(c)
 			}
-			serviceState := schedule.ServiceSecurity
+			serviceState := serviceStatusWithOriginalIntent(schedule.ServiceSecurity, schedule.ServiceIntent, baselineSupported)
 			if scheduleErr != nil {
 				serviceState = ServiceSecurityStatus{Version: 1, State: "unknown", Pending: []string{}, Reason: "HOST_SERVICE_SECURITY_CHECKPOINT_UNSAFE", NextCheckAt: scheduleRetry.UTC().Format(time.RFC3339Nano)}
 			}
@@ -265,11 +324,30 @@ func (e *Engine) Run(ctx context.Context) {
 			if err == nil {
 				err = readAgentMaintenanceSafety(c)
 			}
+			var compatVerified *CompatVerifiedStatus
+			if compatStatus == "needed" {
+				compatVerified = incusCompatibilityVerified(c)
+			}
+			installedReady := false
+			if !baselineSupported && compatVerified != nil {
+				installedReady, _ = compatReadyOnce(c, compatVerified.BinaryHash)
+			}
 			cancel()
 			e.mu.Lock()
 			e.activeMaintenanceCancel = nil
 			e.mu.Unlock()
 			s := Status{Version: 1, Ready: err == nil, DiskTools: diskReady, CheckedAt: time.Now().UTC().Format(time.RFC3339), IncusCompat: compatStatus, CompatRequest: compatRequest, CompatHash: compatHashValue}
+			s.CompatVerified = compatVerified
+			// A controller predating the separate baseline protocol must keep
+			// seeing the healthy installed generation, not a new build target.
+			s = reportCompatibilityGeneration(s, baselineSupported, installedReady)
+			if compatStatus == "needed" || compatStatus == "pending" {
+				if compatError != nil {
+					s.CompatError = compatibilityFailureReason(compatError)
+				} else if permit == nil {
+					s.CompatError = "HOST_INCUS_COMPATIBILITY_WAITING_AUTHORITY"
+				}
+			}
 			if err != nil {
 				s.Error = "HOST_PROVISIONING_TOOLS_PENDING"
 			}
@@ -339,6 +417,15 @@ var errMaintenanceUnknown = fmt.Errorf("HOST_MAINTENANCE_JOURNAL_UNKNOWN")
 var errMaintenanceConflict = fmt.Errorf("HOST_MAINTENANCE_JOURNAL_CONFLICT")
 var errMaintenancePending = fmt.Errorf("HOST_MAINTENANCE_COORDINATION_PENDING")
 var errMaintenanceLegacyTerminal = fmt.Errorf("HOST_MAINTENANCE_LEGACY_TERMINAL_UNCONFIRMED")
+
+func compatibilityFailureReason(err error) string {
+	for _, known := range []error{errMaintenanceUnknown, errMaintenanceConflict, errMaintenancePending, errMaintenanceLegacyTerminal} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	return "HOST_INCUS_COMPATIBILITY_CHECK_FAILED"
+}
 
 type maintenanceOwner struct {
 	Kind, RequestID, IdentityHash, BootID, Phase, PrepareHash string
@@ -1024,6 +1111,14 @@ type serviceSecurityActions struct {
 	validPermit  func(*CompatPermit) bool
 	coordination func(context.Context) error
 	identity     string
+}
+
+func serviceStatusWithOriginalIntent(status ServiceSecurityStatus, intent *agentServiceIntent, supported bool) ServiceSecurityStatus {
+	status.OriginalObservationHash = ""
+	if supported && status.State != "checked" && validateServiceIntent(intent) == nil {
+		status.OriginalObservationHash = intent.ObservationHash
+	}
+	return status
 }
 
 func serviceSecurityFailureReason(err error) string {

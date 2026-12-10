@@ -19,7 +19,7 @@ var incusSocketCandidates = []string{
 func HeartbeatPayload(ctx context.Context, version string, heartbeatIntervalSeconds int) map[string]any {
 	return map[string]any{
 		"version":      version,
-		"capabilities": []any{"heartbeat", "heartbeat-fallback-v1", "heartbeat-diagnostics-v1", "maintenance-coordination-v2", "report", "host-metrics", "instance-status", "traffic-counters", "ingress-port-protocol-v1", "dedicated-ipv6-v1", "abuse-policy-v1", "abuse-speedtest-v1", "guest-network-protection-v1", "host-provisioning-tools-v1", "incus-sysinfo-compat-v1", "host-service-security-v1", "legacy-apk-world-v1"},
+		"capabilities": []any{"heartbeat", "heartbeat-fallback-v1", "heartbeat-diagnostics-v1", "maintenance-coordination-v2", "report", "host-metrics", "instance-status", "traffic-counters", "ingress-port-protocol-v1", "dedicated-ipv6-v1", "abuse-policy-v1", "abuse-speedtest-v1", "guest-network-protection-v1", "host-provisioning-tools-v1", "incus-sysinfo-compat-v1", "incus-compat-baseline-v1", "host-service-security-v1", "legacy-apk-world-v1"},
 		"runtime": map[string]any{
 			"goos":   runtime.GOOS,
 			"goarch": runtime.GOARCH,

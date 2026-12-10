@@ -278,6 +278,61 @@ func completeAgentServiceMaintenance(ctx context.Context, intent *agentServiceIn
 	return saveAgentMaintenanceReceipt(ctx, *receipt)
 }
 
+// Only the already persisted Incus reload inside the original service writer
+// can be resumed. This never repeats package, clock, DNS or LXCFS operations.
+func resumeAgentServiceIncusMaintenance(ctx context.Context, intent *agentServiceIntent, permit *CompatPermit) error {
+	if err := validateServiceIntent(intent); err != nil {
+		return err
+	}
+	receipt, err := readAgentMaintenanceReceipt()
+	if err != nil {
+		return err
+	}
+	data, _, err := readLegacyWorldFile(compatJournalPath, false)
+	if err != nil || len(data) > 65536 {
+		return errMaintenanceUnknown
+	}
+	value, err := maintenanceJSON(data)
+	if err != nil {
+		return err
+	}
+	if _, ok := maintenanceObject(value, "Version OldHash NewHash OldVersion NewVersion PID ProcessStart RequestID HostIdentity Phase Guests", ""); !ok {
+		return errMaintenanceUnknown
+	}
+	var journal compatJournal
+	if json.Unmarshal(data, &journal) != nil {
+		return errMaintenanceUnknown
+	}
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil || !serviceIncusResumeTarget(journal, receipt, intent, permit, strings.TrimSpace(string(boot))) {
+		return errMaintenanceConflict
+	}
+	return prepareIncusCompatibility(context.WithValue(ctx, maintenanceResumeKey{}, receipt), permit)
+}
+
+func serviceIncusResumeTarget(journal compatJournal, receipt *agentMaintenanceReceipt, intent *agentServiceIntent, permit *CompatPermit, boot string) bool {
+	if !serviceIntentMatches(receipt, intent) {
+		return false
+	}
+	var plan struct {
+		Pending []string `json:"pending"`
+	}
+	if json.Unmarshal(receipt.Plan, &plan) != nil {
+		return false
+	}
+	wanted := false
+	for _, pending := range plan.Pending {
+		wanted = wanted || pending == "dns" || pending == "packages"
+	}
+	return wanted && validateServiceIntent(intent) == nil && receipt.Version == 2 && (receipt.Phase == "applying" || receipt.Phase == "verifying") &&
+		receipt.Architecture == runtime.GOARCH && receipt.BootID == boot && validCompatPermit(permit) &&
+		permit.Purpose == "host-service-security" && len(permit.Guests) == 0 &&
+		permit.RequestID == intent.RequestID && permit.HostIdentity == intent.HostIdentity && permit.ObservationHash == intent.ObservationHash &&
+		journal.Version == 1 && journal.Phase == "reloading" && journal.RequestID == intent.RequestID && journal.HostIdentity == intent.HostIdentity &&
+		maintenanceHash.MatchString(journal.OldHash) && maintenanceHash.MatchString(journal.NewHash) && permit.BinaryHash == journal.NewHash &&
+		journal.PID > 1 && len(journal.ProcessStart) > 0 && len(journal.ProcessStart) <= 24 && strings.Trim(journal.ProcessStart, "0123456789") == "" && len(journal.Guests) == 0
+}
+
 func startAgentToolsMaintenance(ctx context.Context, operation, baseline string, targets []string, evidence ...map[string]string) (*agentMaintenanceReceipt, error) {
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {

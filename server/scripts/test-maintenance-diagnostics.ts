@@ -6,6 +6,7 @@ import { SECURITY_HARDENING_REVISION, hardeningDiagnostic, hardeningFailure, har
 import { HOST_MAINTENANCE_REVISION, readHostMaintenanceIntent } from '../src/lib/host-maintenance-plan.js'
 import { HOST_KERNEL_MAINTENANCE_RECIPE, HOST_KERNEL_STATE_REVISION, readHostKernelInspection, readHostKernelIntent } from '../src/lib/host-kernel-maintenance-plan.js'
 import { hostInstructionPublicView, hostInstructionLogContent, hostInstructionFailureReason } from '../src/lib/host-maintenance-instruction-diagnostics.js'
+import { INCUS_COMPAT_FAILURE_REASONS } from '../src/lib/host-provisioning-tools.js'
 import { zhCN, en, zhTW } from '../../client/src/locales/security-hardening.js'
 
 // Evaluate the actual pure gate/view bodies, excluding imports and DB-only
@@ -254,6 +255,10 @@ for(const [name,messages] of Object.entries(locales)) test(`${name}: every fixed
   }
   for(const key of ['heartbeatTitle','readinessTitle','contextUnconfirmed','hardeningTitle','resultUnconfirmed','lastResult','waitingTitle','failureTitle','rebootIssued','kernelTitle','compatibilityTitle'])
     assert.ok((messages as unknown as Record<string,string>)[key],`${name} missing ${key}`)
+  for(const reason of [...INCUS_COMPAT_FAILURE_REASONS,'HOST_INCUS_COMPATIBILITY_BASELINE_REQUIRED']){
+    assert.equal(hostInstructionFailureReason(Error(reason)),reason)
+    assert.ok((messages.instructionReasons as Record<string,string>)[reason],`${name} missing instruction reason ${reason}`)
+  }
 })
 console.log(`Three-language diagnostic contract: ${fixedCodes.length} fixed codes and all field/next-action keys passed`)
 

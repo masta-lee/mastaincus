@@ -96,6 +96,7 @@ coverage/
 
 # ==================== 文档 (内部) ====================
 docs/*
+!docs/host-pool-compatibility-upgrade-recovery-2026-12-10.md
 !docs/financial-audit-2026-11-22.md
 !docs/security-audit-2026-11-22.md
 !docs/security-arm-native-2026-12-02.md

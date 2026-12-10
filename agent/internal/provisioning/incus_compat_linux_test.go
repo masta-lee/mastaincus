@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -60,6 +61,89 @@ func TestCompatibilityStartingDaemonRequiresCurrentExecutable(t *testing.T) {
 	cancel()
 	if err := waitCompatReady(ctx, hash); err == nil {
 		t.Fatal("cancelled readiness accepted")
+	}
+}
+
+func TestCompatibilityObservationLocksRejectBusyOrUnsafeFiles(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("root-owned read-only locks; native CI")
+	}
+	directory, err := os.MkdirTemp("/root", "incudal-compat-observation-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(directory)
+	path := filepath.Join(directory, "original.lock")
+	if release, err := readOnlyCompatibilityLock(directory, "original.lock"); err == nil || release != nil {
+		t.Fatal("missing observation lock accepted")
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatal("read-only observation created a lock", err)
+	}
+	if err = os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	release, err := readOnlyCompatibilityLock(directory, "original.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if extra, err := readOnlyCompatibilityLock(directory, "original.lock"); err == nil || extra != nil {
+		t.Fatal("busy maintenance lock accepted")
+	}
+	release()
+	if err = os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if extra, err := readOnlyCompatibilityLock(directory, "original.lock"); err == nil || extra != nil {
+		t.Fatal("publicly readable lock accepted")
+	}
+	if err = os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte("occupied"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if extra, err := readOnlyCompatibilityLock(directory, "original.lock"); err == nil || extra != nil {
+		t.Fatal("nonempty lock accepted")
+	}
+	if err = os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Link(path, filepath.Join(directory, "alias.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if extra, err := readOnlyCompatibilityLock(directory, "original.lock"); err == nil || extra != nil {
+		t.Fatal("multiply linked lock accepted")
+	}
+	if err = os.Remove(filepath.Join(directory, "alias.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink(path, filepath.Join(directory, "symlink.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if extra, err := readOnlyCompatibilityLock(directory, "symlink.lock"); err == nil || extra != nil {
+		t.Fatal("symlink lock accepted")
+	}
+}
+
+func TestCompatibilityServiceContinuationRetainsOriginalGeneration(t *testing.T) {
+	journal := compatJournal{Version: 1, Phase: "verified", RequestID: "original", HostIdentity: "host", NewHash: strings.Repeat("a", 64)}
+	receipt := agentMaintenanceReceipt{Version: 2, Kind: "services", Phase: "applying", RequestID: journal.RequestID, IdentityHash: journal.HostIdentity, Architecture: runtime.GOARCH}
+	for _, phase := range []string{"preparing", "applying", "verifying"} {
+		receipt.Phase = phase
+		if !compatibilityServiceTarget(journal, &receipt) {
+			t.Fatal("original service generation lost during Agent replacement")
+		}
+	}
+	for _, change := range []agentMaintenanceReceipt{{}, {Version: 2, Kind: "packages", Phase: "applying"}, {Version: 2, Kind: "services", Phase: "finished"},
+		{Version: 2, Kind: "services", Phase: "unknown"}, {Version: 2, Kind: "services", Phase: "applying", RequestID: "different", IdentityHash: "host", Architecture: runtime.GOARCH},
+		{Version: 2, Kind: "services", Phase: "applying", RequestID: "original", IdentityHash: "different", Architecture: runtime.GOARCH}} {
+		if compatibilityServiceTarget(journal, &change) {
+			t.Fatal("unrelated or completed owner retained an old generation")
+		}
+	}
+	if compatibilityServiceTarget(journal, nil) {
+		t.Fatal("absent service owner acquired authority")
 	}
 }
 func TestCompatibilityRejectsPublishedBinaryWithOldRunningInode(t *testing.T) {
@@ -270,6 +354,22 @@ func TestNativeCompatibilityAutomaticReload(t *testing.T) {
 		if e = saveCompatJournal(j); e != nil {
 			t.Fatal(e)
 		}
+		beforeLegacy, readErr := os.ReadFile(compatJournalPath)
+		legacy := *p
+		legacy.BinaryHash = j.NewHash
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if e = prepareIncusCompatibility(ctx, &legacy); e != nil {
+			t.Fatal("old controller's exact installed-generation recovery", e)
+		}
+		afterLegacy, readErr := os.ReadFile(compatJournalPath)
+		if readErr != nil || string(beforeLegacy) != string(afterLegacy) {
+			t.Fatal("same-generation recovery rewrote the original journal")
+		}
+		if current, readErr := os.ReadFile("/run/incus/incusd.pid"); readErr != nil || string(current) != string(raw) {
+			t.Fatal("old generation recovery changed the running original daemon")
+		}
 	}
 	if os.Getenv("INCUDAL_COMPAT_RELOAD_SCENARIO") == "prepared-resume" {
 		original, readErr := os.ReadFile("/usr/sbin/incusd")
@@ -468,6 +568,68 @@ func TestNativeCompatibilityEmptyPoolReload(t *testing.T) {
 	if err != nil || pid < 2 {
 		t.Fatal("exact activated daemon unavailable", pid, err)
 	}
+	beforeReceipt, err := os.ReadFile(compatJournalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified := incusCompatibilityVerified(ctx)
+	if verified == nil || verified.Version != 1 || verified.Phase != "verified" || verified.RequestID != p.RequestID || verified.HostIdentity != p.HostIdentity ||
+		verified.BinaryHash != manifest.SHA256 || len(verified.Guests) != 0 {
+		t.Fatal("read-only installed generation proof missing", verified)
+	}
+	afterReceipt, err := os.ReadFile(compatJournalPath)
+	if err != nil || string(beforeReceipt) != string(afterReceipt) {
+		t.Fatal("read-only observation rewrote the original journal")
+	}
+	for _, lock := range [][2]string{{maintenanceRoot, "maintenance.lock"}, {"/var/lib/incudal-agent", "provisioning-tools.lock"}} {
+		release, err := readOnlyCompatibilityLock(lock[0], lock[1])
+		if err != nil {
+			t.Fatal("observation fixture lock", err)
+		}
+		proof := incusCompatibilityVerified(ctx)
+		release()
+		if proof != nil {
+			t.Fatal("busy operation minted a baseline proof")
+		}
+	}
+	wrongTarget := *p
+	wrongTarget.BinaryHash = strings.Repeat("f", 64)
+	if err = prepareIncusCompatibility(ctx, &wrongTarget); err == nil {
+		t.Fatal("wrong explicit target was installed")
+	}
+	afterReceipt, err = os.ReadFile(compatJournalPath)
+	if err != nil || string(beforeReceipt) != string(afterReceipt) {
+		t.Fatal("wrong target rewrote the original maintenance journal")
+	}
+	var invalidReceipt compatJournal
+	if err = json.Unmarshal(beforeReceipt, &invalidReceipt); err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []string{"prepared", "reloading", "rolling-back", "rolled-back"} {
+		invalidReceipt.Phase = phase
+		if err = saveCompatJournal(invalidReceipt); err != nil {
+			t.Fatal(err)
+		}
+		if incusCompatibilityVerified(ctx) != nil {
+			t.Fatal("uncompleted generation received a verified observation", phase)
+		}
+	}
+	invalidReceipt.Phase, invalidReceipt.OldHash = "rolled-back", manifest.SHA256
+	if err = saveCompatJournal(invalidReceipt); err != nil {
+		t.Fatal(err)
+	}
+	rolledBack := incusCompatibilityVerified(ctx)
+	if rolledBack == nil || rolledBack.Phase != "rolled-back" || rolledBack.BinaryHash != manifest.SHA256 {
+		t.Fatal("verified rolled-back executable baseline missing", rolledBack)
+	}
+	if err = os.WriteFile(compatJournalPath, beforeReceipt, 0600); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancelObservation := context.WithCancel(ctx)
+	cancelObservation()
+	if incusCompatibilityVerified(canceled) != nil {
+		t.Fatal("canceled observation received authority")
+	}
 	start, err := compatProcessStart(pid)
 	if err != nil {
 		t.Fatal(err)
@@ -530,14 +692,67 @@ func TestNativeCompatibilityEmptyPoolReload(t *testing.T) {
 	if status != "needed" || request != p.RequestID {
 		t.Fatal("old mapped host library accepted as activated", status)
 	}
-	for n := 0; n < 2; n++ {
-		if err = prepareIncusCompatibility(ctx, p); err != nil {
-			t.Fatal("mapped host library automatic reload", err)
+	if baseline := incusCompatibilityVerified(ctx); baseline == nil || baseline.BinaryHash != manifest.SHA256 {
+		t.Fatal("pending library activation must not hide the exact installed generation")
+	}
+	if err = prepareIncusCompatibility(ctx, p); err != nil {
+		t.Fatal("mapped host library reload checkpoint", err)
+	}
+	// Model an Agent process exit after the original service writer checkpointed
+	// the same-binary Incus reload. The resume must use that writer, not reapply
+	// service operations or switch to an unrelated candidate.
+	identityPath := "/etc/incudal-onboarding-id"
+	if _, err := os.Lstat(identityPath); os.IsNotExist(err) {
+		if err := os.WriteFile(identityPath, []byte(maintenanceTestNode+"\n"), 0600); err != nil {
+			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = os.Remove(identityPath) })
+	}
+	ownerPath := filepath.Join(maintenanceRoot, agentMaintenanceJournal)
+	originalOwner, ownerErr := os.ReadFile(ownerPath)
+	if ownerErr != nil && !os.IsNotExist(ownerErr) {
+		t.Fatal(ownerErr)
+	}
+	servicePermit := *p
+	servicePermit.Purpose, servicePermit.BinaryHash, servicePermit.ObservationHash = "host-service-security", manifest.SHA256, strings.Repeat("b", 64)
+	servicePermit.ExpiresAt = time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)
+	receipt, err := newAgentMaintenanceReceipt("services", p.RequestID, p.HostIdentity,
+		map[string]any{"observationHash": servicePermit.ObservationHash, "pending": []string{"dns"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, release, err := acquireMaintenance(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = saveAgentMaintenanceReceipt(held, receipt)
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		current, err := readAgentMaintenanceReceipt()
+		if err != nil || current == nil || current.PrepareHash != receipt.PrepareHash {
+			t.Error("native fixture writer changed unexpectedly", err)
+			return
+		}
+		if os.IsNotExist(ownerErr) {
+			_ = os.Remove(ownerPath)
+		} else if err := os.WriteFile(ownerPath, originalOwner, 0600); err != nil {
+			t.Error("restore original disposable owner", err)
+		}
+	})
+	intent := &agentServiceIntent{RequestID: p.RequestID, HostIdentity: p.HostIdentity, ObservationHash: servicePermit.ObservationHash}
+	if err = resumeAgentServiceIncusMaintenance(ctx, intent, &servicePermit); err != nil {
+		t.Fatal("original interrupted service Incus reload", err)
+	}
+	retained, err := readAgentMaintenanceReceipt()
+	if err != nil || retained.Phase != "applying" || retained.PrepareHash != receipt.PrepareHash || string(retained.Plan) != string(receipt.Plan) {
+		t.Fatal("Incus resume replanned or falsely completed the original services writer", err)
 	}
 	status, request, _ = incusCompatibilityStatus(ctx)
 	if status != "verified" || request != p.RequestID {
 		t.Fatal("mapped library reload not confirmed", status)
 	}
-	t.Log("PASS actual mapped LXC library replacement: original permit graceful reloads same Incus binary; kernel peer and loaded code confirmed")
+	t.Log("PASS actual mapped LXC library replacement: original interrupted service writer resumes only its exact Incus reload; loaded code confirmed, original service checkpoint retained")
 }

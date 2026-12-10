@@ -1840,7 +1840,7 @@ export default async function agentRoutes(fastify: FastifyInstance) {
     const hostProtocol = await prisma.host.findUniqueOrThrow({ where: { id: agent.hostId }, select: { portProtocol: true, portProtocolRevision: true, singleTenant: true } })
     const instructions = {
       poolHostBbr: hostProtocol.singleTenant,
-      maintenanceCoordination: currentHostMaintenanceCoordination() ? { version: 2 } : null,
+      maintenanceCoordination: currentHostMaintenanceCoordination() ? { version: 2, incusCompatBaselineVersion: 1 } : null,
       legacyWorld: await legacyApkWorldPermit(agent, normalizeCapabilities(request.body.capabilities)).catch(() => null),
       incusCompat: await readHostMaintenanceInstruction(currentHeartbeat).catch(()=>null),
       heartbeatFallback: await hostHeartbeatFallback(currentHeartbeat).catch(()=>null),

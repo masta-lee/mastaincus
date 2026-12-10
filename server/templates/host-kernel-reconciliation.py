@@ -276,7 +276,7 @@ def prove_package_drift(kernel, state, value, current):
         locator = kernel['kernel_cache_locator'](indexes, package, change['after'], value['architecture'])
         archive = cache / (package + '-' + change['after'] + '.apk')
         if not kernel['journal_present'](archive):
-            kernel['command']([*base, 'fetch', '--output', str(cache), package + '=' + change['after']], timeout=10, value=value)
+            kernel['command']([*base, 'fetch', '--output', str(cache), package], timeout=10, value=value)
             private_cache(kernel, cache)
         if not kernel['journal_present'](archive):
             fail('HARDENING_KERNEL_RECONCILIATION_REQUIRED')

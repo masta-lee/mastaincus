@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { Prisma, type Host, type HostMaintenanceInstructionTask } from '@prisma/client'
 import { prisma } from '../db/prisma.js'
 import { incusCompatibilityPermit } from './incus-compatibility.js'
-import { readHostServiceObservation } from './host-service-security.js'
+import { hostServiceIncusContinuation, readHostServiceObservation } from './host-service-security.js'
 import { transferHostIdentity } from '../lib/transfer-host-identity.js'
 import { lockCurrentHostAgent, type HostAgentRecord } from '../lib/host-agent-credentials.js'
 import { hostRebootMaintenanceBlocked } from '../lib/host-maintenance-gate.js'
@@ -14,7 +14,7 @@ import { HOST_INSTRUCTION_LOG_MODULE, hostInstructionFailureReason, hostInstruct
 
 const object = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {}
 const digest = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex')
-const maintenanceCapabilities = ['incus-sysinfo-compat-v1', 'maintenance-coordination-v2', 'host-service-security-v1']
+const maintenanceCapabilities = ['incus-sysinfo-compat-v1', 'incus-compat-baseline-v1', 'maintenance-coordination-v2', 'host-service-security-v1']
 // A stored permission belongs to the current protocol capabilities as well as
 // the credential. A capability removed by a newer report revokes old delivery.
 const credential = (a: HostAgentRecord) => digest([a.id, a.agentId, a.secretHash, a.secretEncrypted,
@@ -25,9 +25,10 @@ let controller: AbortController | undefined
 
 /** Timestamps and metrics refresh the report, never the identity of actual work. */
 export function hostMaintenanceReportKey(report: unknown): string {
-  const p = object(object(report).hostProvisioningStatus), s = object(p.serviceSecurity)
+  const p = object(object(report).hostProvisioningStatus), s = object(p.serviceSecurity), verified = object(p.compatVerified)
   return digest([p.incusCompat, p.compatRequest || '', p.compatHash || '', s.version, s.state,
-    s.observationHash || '', s.appliedObservationHash || '', Array.isArray(s.pending) ? [...s.pending].sort() : null])
+    s.observationHash || '', s.appliedObservationHash || '', s.originalObservationHash || '', Array.isArray(s.pending) ? [...s.pending].sort() : null,
+    p.compatError || '', verified.version, verified.phase || '', verified.requestId || '', verified.hostIdentity || '', verified.binaryHash || '', verified.guests || null])
 }
 
 export function hostMaintenanceWorkNeeded(agent: HostAgentRecord, host: Host, now = Date.now()): boolean {
@@ -125,7 +126,7 @@ export async function readHostMaintenanceInstruction(agent: HostAgentRecord): Pr
     const instruction = object(task.instruction), fence = object(object(host.securityHardening).incusCompat)
     const report = object(object(latest.lastReport).hostProvisioningStatus)
     if (fence.version !== 1 || instruction.requestId !== fence.requestId || instruction.hostIdentity !== fence.hostIdentity || fence.phase !== 'prepared' ||
-        fence.hostIdentity !== task.hostIdentity || fence.binaryHash !== report.compatHash ||
+        fence.hostIdentity !== task.hostIdentity || fence.binaryHash !== report.compatHash || instruction.binaryHash !== fence.binaryHash ||
         typeof instruction.expiresAt !== 'string' || Date.parse(instruction.expiresAt) <= now || !Number.isFinite(Date.parse(instruction.expiresAt))) return null
     const guests = await tx.instance.findMany({ where: { hostId: host.id, status: { not: 'deleted' } }, orderBy: { id: 'asc' } })
     const baseline = Array.isArray(fence.instances) ? fence.instances.map(object) : [], permitted = Array.isArray(instruction.guests) ? instruction.guests.map(object) : []
@@ -137,7 +138,8 @@ export async function readHostMaintenanceInstruction(agent: HostAgentRecord): Pr
           state !== saved.state && !(saved.state === 'Running' && state === 'Stopped')) return null
     }
     if (instruction.purpose === 'host-service-security' && (instruction.observationHash !== fence.observationHash ||
-        fence.purpose !== 'host-service-security' || guests.length || readHostServiceObservation(report.serviceSecurity, now)?.observationHash !== fence.observationHash)) return null
+        fence.purpose !== 'host-service-security' || guests.length || readHostServiceObservation(report.serviceSecurity, now)?.observationHash !== fence.observationHash&&
+        !hostServiceIncusContinuation(latest, fence, report, readHostServiceObservation(report.serviceSecurity, now)))) return null
     return task.instruction as Awaited<ReturnType<typeof incusCompatibilityPermit>>
   }, { maxWait: 250, timeout: 1500 })
 }

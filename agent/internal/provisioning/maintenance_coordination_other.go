@@ -22,3 +22,7 @@ func readProvisioningResourceVisibility(context.Context) error {
 func ensureCoordinatedDiskSupport(context.Context) error    { return fmt.Errorf("Linux host required") }
 func readOnlyProvisioningDiskSupport(context.Context) error { return fmt.Errorf("Linux host required") }
 func readAgentMaintenanceSafety(context.Context) error      { return fmt.Errorf("Linux host required") }
+func readMaintenanceWriteDeferral(context.Context) error    { return fmt.Errorf("Linux host required") }
+func resumeAgentServiceIncusMaintenance(context.Context, *agentServiceIntent, *CompatPermit) error {
+	return fmt.Errorf("Linux host required")
+}

@@ -53,7 +53,7 @@ else
 fi
 if test "${INCUDAL_COMPAT_RELOAD_SCENARIO:-}" = empty-pool; then
   printf '%s\n' "$old" > /run/incus/incusd.pid
-  /out/provisioning-test -test.run '^(TestCompatibilityStartingDaemonRequiresCurrentExecutable|TestCompatibilityRejectsPublishedBinaryWithOldRunningInode|TestCompatibilityRetiresOnlyExitedPIDReceipt|TestNativeCompatibilityEmptyPoolReload)$' -test.v
+  /out/provisioning-test -test.run '^(TestCompatibilityStartingDaemonRequiresCurrentExecutable|TestCompatibilityObservationLocksRejectBusyOrUnsafeFiles|TestCompatibilityRejectsPublishedBinaryWithOldRunningInode|TestCompatibilityRetiresOnlyExitedPIDReceipt|TestNativeCompatibilityEmptyPoolReload)$' -test.v
   /out/provisioning-test -test.run '^TestNativeCompatibilityStatusAllocations$' -test.v
   test "$(/out/provisioning-test -test.list '^TestNativeMuslInterruptedOfflineReplay$')" = TestNativeMuslInterruptedOfflineReplay
   INCUDAL_SECURITY_MUSL_REPLAY_TEST=disposable /out/provisioning-test -test.run '^TestNativeMuslInterruptedOfflineReplay$' -test.v

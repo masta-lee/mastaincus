@@ -367,11 +367,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        baseline_version: [v1.0.17, v1.0.18]
+        baseline_version: [v1.0.17, v1.0.18, v1.0.19]
         arch: [amd64, arm64]
         scenario: [normal, empty-lock, bad-response-mac]
         exclude:
           - baseline_version: v1.0.18
+            scenario: empty-lock
+          - baseline_version: v1.0.19
             scenario: empty-lock
         include:
           - arch: amd64
@@ -397,7 +399,7 @@ jobs:
           mkdir -- old-agent
           release_arch=x86_64; if [[ '${{ matrix.arch }}' == arm64 ]]; then release_arch=aarch64; fi
           baseline_version='${{ matrix.baseline_version }}'
-          case "$baseline_version" in v1.0.17|v1.0.18) ;; *) exit 1 ;; esac
+          case "$baseline_version" in v1.0.17|v1.0.18|v1.0.19) ;; *) exit 1 ;; esac
           gh release download "agent-${baseline_version}" --repo "$GITHUB_REPOSITORY" --pattern "incudal-agent-${release_arch}-${baseline_version}" --pattern publisher-manifest.json --dir old-agent
       - name: Verify formal target when running the final tag
         if: github.ref_type == 'tag'
@@ -560,6 +562,30 @@ jobs:
             runner: ubuntu-24.04-arm
             baseline_version: v1.8.16
             scenario: rollback
+          - arch: amd64
+            runner: ubuntu-24.04
+            baseline_version: v1.8.17
+            scenario: clean
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.17
+            scenario: clean
+          - arch: amd64
+            runner: ubuntu-24.04
+            baseline_version: v1.8.17
+            scenario: migrated-atomic
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.17
+            scenario: migrated-atomic
+          - arch: amd64
+            runner: ubuntu-24.04
+            baseline_version: v1.8.17
+            scenario: rollback
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.17
+            scenario: rollback
     permissions:
       contents: read
     steps:
@@ -579,7 +605,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           baseline_version='${{ matrix.baseline_version }}'
-          case "$baseline_version" in v1.8.14|v1.8.15|v1.8.16) ;; *) exit 1 ;; esac
+          case "$baseline_version" in v1.8.14|v1.8.15|v1.8.16|v1.8.17) ;; *) exit 1 ;; esac
           legacy_archive="incudal-${baseline_version}-linux-${{ matrix.arch }}.tar.gz"
           legacy_patterns=(--pattern "$legacy_archive" --pattern "$legacy_archive.sha256")
           if [[ "$baseline_version" != v1.8.14 ]]; then legacy_patterns+=(--pattern "$legacy_archive.sig"); fi

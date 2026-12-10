@@ -1,6 +1,6 @@
 {
   "name": "server",
-  "version": "1.8.17",
+  "version": "1.8.18",
   "description": "PayIncus backend service",
   "type": "module",
   "main": "dist/app.js",
@@ -24,6 +24,8 @@
     "test:host-security-maintenance": "node --import tsx scripts/test-host-security-maintenance.ts",
     "test:host-kernel-maintenance-plan": "node --import tsx scripts/test-host-kernel-maintenance-plan.ts",
     "test:maintenance-recovery-protocol": "node --import tsx scripts/test-maintenance-recovery-protocol.ts",
+    "test:incus-compatibility-upgrade": "node --import tsx scripts/test-incus-compatibility-upgrade.ts",
+    "test:host-kernel-apk-native": "python3 -I -B ../scripts/test-host-kernel-apk-native.py",
     "test:maintenance-diagnostics": "node --import tsx scripts/test-maintenance-diagnostics.ts",
     "test:maintenance-queue-integration": "node --import tsx scripts/test-maintenance-queue-integration.ts",
     "test:maintenance-diagnostics-ui": "node --import tsx scripts/test-maintenance-diagnostics-ui.ts",

@@ -201,3 +201,19 @@ func TestServiceUnknownCrashCannotResetAttemptsOrForgeCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceOriginalIntentIsSeparateFromCurrentObservation(t *testing.T) {
+	intent := &agentServiceIntent{RequestID: maintenanceTestRequest, HostIdentity: strings.Repeat("c", 64), ObservationHash: strings.Repeat("a", 64)}
+	current := ServiceSecurityStatus{Version: 1, State: "unknown", ObservationHash: strings.Repeat("b", 64), Pending: []string{"dns"}}
+	status := serviceStatusWithOriginalIntent(current, intent, true)
+	if status.OriginalObservationHash != intent.ObservationHash || status.ObservationHash != current.ObservationHash || status.AppliedObservationHash != "" || current.OriginalObservationHash != "" {
+		t.Fatal("original in-flight intent replaced the actual observation or claimed completion")
+	}
+	if serviceStatusWithOriginalIntent(current, intent, false).OriginalObservationHash != "" || serviceStatusWithOriginalIntent(current, nil, true).OriginalObservationHash != "" {
+		t.Fatal("legacy controller or absent writer received continuation authority")
+	}
+	current.State = "checked"
+	if serviceStatusWithOriginalIntent(current, intent, true).OriginalObservationHash != "" {
+		t.Fatal("completed service retained write continuation")
+	}
+}

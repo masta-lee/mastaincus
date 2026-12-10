@@ -24,6 +24,9 @@ on:
       - 'scripts/test-agent-package-signature.mjs'
       - 'scripts/test-agent-installer.mjs'
       - 'scripts/test-agent-installer.sh'
+      - 'server/templates/host-kernel-maintenance.py'
+      - 'server/templates/host-kernel-reconciliation.py'
+      - 'scripts/test-host-kernel-apk-native.py'
       - '.github/workflows/agent-release.yml'
   pull_request:
     branches:
@@ -43,6 +46,9 @@ on:
       - 'scripts/test-agent-package-signature.mjs'
       - 'scripts/test-agent-installer.mjs'
       - 'scripts/test-agent-installer.sh'
+      - 'server/templates/host-kernel-maintenance.py'
+      - 'server/templates/host-kernel-reconciliation.py'
+      - 'scripts/test-host-kernel-apk-native.py'
       - '.github/workflows/agent-release.yml'
   workflow_dispatch:
     inputs:
@@ -78,6 +84,14 @@ jobs:
       - name: Retain original HTTP settings during actual signed HTTPS security update
         run: |
           docker run --rm -v /tmp/incudal-provisioning-tests:/test:ro -e INCUDAL_SYSINFO_COMPAT_TEST=disposable alpine:3.24 sh -ec 'apk add --no-cache openssl curl rsync rsync-openrc python3; mkdir -p /var/lib/incudal-agent; chmod 700 /var/lib/incudal-agent; /test -test.run "TestNativeSecurityPackageInventoryAndUpdate|TestNativeSecurityPythonSplitRecovery|TestSecurityPythonSplitOnlyAdoptsMatchingReviewedCompanion|TestSecurityRepositoriesRetainLegacySettingsWithIndependentHTTPS|TestSecurityPackagePlanRejectsUnrelatedRemovalAndMajorChange" -test.v'
+      - name: Prove the exact original kernel package drift using native signed APK
+        run: |
+          docker run --rm \
+            -v "$PWD/server/templates/host-kernel-maintenance.py:/fixture/host-kernel-maintenance.py:ro" \
+            -v "$PWD/server/templates/host-kernel-reconciliation.py:/fixture/host-kernel-reconciliation.py:ro" \
+            -v "$PWD/scripts/test-host-kernel-apk-native.py:/fixture/test-host-kernel-apk-native.py:ro" \
+            -e INCUDAL_KERNEL_APK_RECONCILIATION_TEST=disposable alpine:3.24 \
+            sh -ec 'apk add --no-cache python3 libseccomp sqlite-libs xz xz-libs; python3 -I -B /fixture/test-host-kernel-apk-native.py'
       - name: Recover the original signed cloud Python split without changing world
         run: |
           set -euo pipefail

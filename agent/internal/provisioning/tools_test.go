@@ -2,8 +2,58 @@ package provisioning
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestHeartbeatCompatibilityPermitBindsAuthenticatedTarget(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	permit := &CompatPermit{RequestID: "11111111-1111-4111-8111-111111111111", Guests: []CompatGuestPermit{{Name: "original", UUID: "original"}}}
+	for _, authenticated := range []bool{false, true} {
+		for _, reported := range []string{"", "invalid", strings.ToUpper(hash), hash} {
+			bound := BindHeartbeatCompatPermit(permit, reported, authenticated)
+			if authenticated && reported == hash {
+				if bound == nil || bound.BinaryHash != hash || bound.RequestID != permit.RequestID {
+					t.Fatal("original nonce-authenticated target was not bound")
+				}
+				bound.Guests[0].Name = "changed"
+				if permit.Guests[0].Name != "original" || permit.BinaryHash != "" {
+					t.Fatal("binding mutated the original response")
+				}
+			} else if bound != nil {
+				t.Fatal("unauthenticated or invalid target received a permit")
+			}
+		}
+	}
+	for _, explicit := range []string{"invalid", strings.Repeat("b", 64), hash} {
+		permit.BinaryHash = explicit
+		bound := BindHeartbeatCompatPermit(permit, hash, true)
+		if (bound != nil) != (explicit == hash) {
+			t.Fatal("explicit target mismatch was not refused", explicit)
+		}
+	}
+	if BindHeartbeatCompatPermit(nil, hash, true) != nil {
+		t.Fatal("absent permission was invented")
+	}
+}
+
+func TestCompatibilityGenerationForOldAndNewControllers(t *testing.T) {
+	baseline := &CompatVerifiedStatus{Version: 1, Phase: "verified", RequestID: "original", BinaryHash: strings.Repeat("a", 64)}
+	status := Status{IncusCompat: "needed", CompatRequest: "original", CompatHash: strings.Repeat("b", 64), CompatVerified: baseline}
+	for _, ready := range []bool{false, true} {
+		modern := reportCompatibilityGeneration(status, true, ready)
+		if modern.CompatHash != status.CompatHash || modern.IncusCompat != "needed" {
+			t.Fatal("new controller lost the explicit candidate")
+		}
+		legacy := reportCompatibilityGeneration(status, false, ready)
+		if legacy.CompatHash != baseline.BinaryHash || legacy.CompatRequest != baseline.RequestID || (legacy.IncusCompat == "verified") != ready {
+			t.Fatal("old controller received an uninstalled target or unactivated libraries")
+		}
+	}
+	if status.CompatHash != strings.Repeat("b", 64) || baseline.BinaryHash != strings.Repeat("a", 64) {
+		t.Fatal("wire selection rewrote the original evidence")
+	}
+}
 
 func TestToolDriftSelectsOnlyBrokenOwnerPackages(t *testing.T) {
 	if !reflect.DeepEqual(brokenToolPackages([]string{"aa-exec"}, true), []string{"apparmor-utils"}) || !reflect.DeepEqual(brokenToolPackages([]string{"aa-exec"}, false), []string{"apparmor"}) {

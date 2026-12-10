@@ -1,0 +1,47 @@
+# 机器池兼容组件升级接续修复
+
+记录日期：2026-12-10（北京时间）。目标源码版本为面板 v1.8.18、Agent v1.0.20；本文当前记录本地及只读取证，尚未宣称正式发行或生产生效。工作分支 `codex/incus-compat-upgrade-recovery`，基线 `ca212afc8d4da2a4adddaa2a7aa13f45eb7b4f55`。Owner要求正式更新主控及Agent后解决兼容维护造成的不可售，保留真实故障、原身份、客户与维护保护。
+
+## 原因与项目修复
+
+2026-12-10 17:47:35库存为208在线、106可售、10已分配、92不可售。其中55台候选摘要与原维护目标不同，36台摘要匹配且已有许可但未执行完成；另有#93原内核 `restoring`。这是已保存的离散样本，不声明此后库存持续不变。
+
+20:03的原生Go只读检查在#85、#92取得有效旧Incus运行回执，发现 `HOST_MAINTENANCE_LEGACY_TERMINAL_UNCONFIRMED`：数据库原内核为 `verified`，宿主缺少持久所有权完成确认，新的维护写入因此拒绝。#93仍为真实在途，报告 `HOST_MAINTENANCE_COORDINATION_PENDING`。三台原配置、维护文件与Incus PID均保持；SSH逐台核原登记pin。20:09主控只读复核#93为 `restoring/HARDENING_KERNEL_PREPARE_FAILED`，没有完成确认，不清其保护。
+
+随后只读复核#93：原journal仍为reboot-intent，实际已经启动原候选 `6.18.66-0-virt`，与原boot不同；Incus/LXCFS运行、chrony正常，原内核APK验签通过。四项已审阅的同大版本包变化为libseccomp、sqlite-libs、xz及xz-libs。补验器使用非递归 `apk fetch 包名=版本`，真实APK拒绝该表达式。在复制签名索引的独立root scratch中，旧表达式exit 1、裸包名exit 0，libseccomp归档51085字节与签名索引相同，原生APK验签、包内版本/架构及当前文件全部通过；只下载，没有安装包、修改原内核/owner记录或重启。源码改用裸包名后，仍要求确切目标文件名、索引大小、签名、manifest和当前文件一致。
+
+修复内容：
+
+- Agent将当前签名候选与已安装组件回执分开；回执严格绑定原request/宿主身份、实际磁盘与运行程序、Unix peer、当前全项目客户清单和终态journal。只读观察按全局锁→工具锁顺序，缺失、忙、链接、权限或内容异常拒绝。
+- 主控使用原内核身份和完整bootProof补齐完成确认。先登记pending finalization，再调用受信root `complete`，确认后才允许另一个维护写者；确认丢失由原恢复流程续接。不重复prepare/reboot，不重置原hash、期限或重启屏障。
+- 旧prepared目标已经实际完成时，把原prepared及其已完成回执保留到历史，在同一事务发布新prepared目标及明确许可，不先将机器标为可售再撤回。旧目标尚未激活或已回滚时，须有新鲜、已认证、无在途操作的运行回执和当前客户/远程API核验，将原prepared fence完整保留到历史，再规划明确的新目标；不能把未完成候选标为verified。
+- 许可加入明确binaryHash；队列读取再次核对原fence、当前报告、凭据、协议能力、客户及恢复hold。Agent对旧控制器无hash的许可只从同一nonce认证心跳的报告补绑定；未认证或目标不符的回复不给许可。坏响应MAC/解码即使仍为旧兼容HTTP 2xx也撤销缓存维护许可。
+- 主控在认证回复中声明baseline协议；Agent先于主控升级时继续报告已验证的旧组件，避免将新构建目标套给旧控制器。三语诊断保留具体固定原因，历史最多8条完整fence。
+- 库更新后尚未加载时仍能证明已安装的旧组件代际，正常就绪核验继续要求实际加载；原服务writer未完成时报告其旧Incus目标。服务已完成而候选已经改变时，原applied observation及旧运行回执核验后，原完成记录与新prepared目标原子发布。
+- Agent若在原服务内Incus重载期间退出，当前观察与原服务许可关联分别报告。主控仅在同request/身份/hash、原服务prepared和新鲜认证关联下续发原许可；原daemon暂时退出不使续接永久依赖其API可达。Agent严格核原持久writer、dns/packages原计划、同boot/节点/架构、空客户及reloading原Incus目标后，复用原执行锁继续同一重载，不重做未知服务步骤、不规划新目标。未知/冲突journal、新hash/身份、占用与恢复hold仍拒绝。
+
+相关源码：`agent/internal/provisioning/{tools.go,incus_compat_linux.go}`、`agent/cmd/incudal-agent/main.go`、主控 `host-provisioning-tools`、`incus-compatibility`、`host-kernel-maintenance`、`host-maintenance-instruction-queue`、`host-service-security`及三语维护诊断。没有生产补丁、数据库手改、凭据轮换或客户操作。
+
+## 当前验证证据
+
+| 验证 | 当前结果与范围 |
+|---|---|
+| 严格协议、回执、时钟与队列工作身份 | 45项Incus代际/回执/时钟/队列守卫及最后维护协议回归通过；包含无错误的坏MAC回复撤权入口、原服务关联与当前观察分开 |
+| 真实PostgreSQL/mTLS/队列/relay | 最终57项通过；A→B→C、未启动候选、回滚、坏/缺失hash、原服务中断/跨代、真实认证心跳保存原关联、身份/能力/占用/hold/取消、重复nonce及失败暂停 |
+| 1000台实际HMAC心跳 | 最终24并发，P95=1250.0ms、P99=1667.6ms；首轮964.6/1184.7ms保留；只在本机隔离fixture，不代替公网实效 |
+| 原内核完成确认与恢复 | 真实PG回归通过；原字段/期限/重启屏障保持、确认丢失及客户占用拒绝 |
+| 类型与双端/后端构建 | 最终server类型/构建通过；首轮完整 `pnpm build`及双端dist边界通过 |
+| 诊断与三语 | 77项纯守卫通过，66原固定硬化错误与新维护原因完整翻译；Chrome18组三语/明暗/三宽、历史/失败保留/单次重试/焦点/44px通过 |
+| Agent | 最终Windows `go test -work ./...` 全包自然0，保留自己的临时测试目录；前一次全包断言通过但临时panel.test.exe清理被Windows拒绝、整体exit1保留。最终双Linux测试包编译自然0，运行需同源CI；Linux只读诊断已在三台执行 |
+| 全量守卫 | 首轮258项四分片全部自然0；最终改动后四维护守卫与45项Incus代际守卫已复验自然0，平台专用skip保留 |
+| APK补验回归 | Windows直接执行生产prove_package_drift/manifest的10组控制通过；新增双架构native APK门槛待CI，不把synthetic kernel context说成真实内核恢复 |
+| 发行来源守卫 | 双架构原包下载、有限重试、实际checksum拒绝及私有清理通过；原v17 pin与已发行验证文档一致 |
+| 同源CI、完整双架构旧包/原生、正式资产、生产OTA | 尚待，不能从本地通过推断完成 |
+
+本轮私有证据在仓库外 `C:/Users/adminuser/.codex/private/payincus/controller-compat-upgrade-repair-20261210-r1`，不进入Git、Release或CI artifact。第一次来源守卫漏识别v17、PowerShell的pnpm分片参数被拒绝而未启动测试，均保留日志；已修正测试入口，直接执行原 `scripts/run-tests.mjs`，没有删/跳过产品守卫。
+
+## 正式交付门槛
+
+发行矩阵保留全部原场景，新增当前v1.8.17双架构原worker clean/migrated-atomic/late rollback共6场景，合计28；旧Agent监督升级加入原正式19，原17空锁迁移保持，19使用原公开来源 `a34594709d38a5f7d24f10c462bd4ac2d3bd06ef`。先核同完整SHA的源码CI、具名semver发行预览、双架构实际组件/旧Agent/原worker及原生启动回退，再安全同步main并跟完其CI、正式发行和匿名资产/签名/来源核验，最后正常更新主控与Agent并观察逐台库存、客户和原身份。
+
+不通过清故障标绿、替换原journal/hash/期限、跳过DB/支付校验或重建客户达成验收。#93原恢复单独处理；全池48h、B1/ARM历史失败、hold/72h/OCIWorker、真实OSS与公网整机灾备、历史秘密撤销及整机可信重建的未验范围保持。软件发行与短时库存改善不能替代这些独立证据。

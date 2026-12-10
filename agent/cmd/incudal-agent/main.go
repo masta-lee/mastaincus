@@ -255,10 +255,10 @@ func sendHeartbeat(ctx context.Context, client *panel.Client, heartbeatIntervalS
 			log.Printf("HEARTBEAT_DIAGNOSTICS_UNAVAILABLE")
 		}
 	}
+	if result.Diagnostics.FailureStage == panel.HeartbeatStageTLS || result.Diagnostics.FailureStage == panel.HeartbeatStageAuthentication || result.Diagnostics.FailureStage == panel.HeartbeatStageResponseMAC || result.Diagnostics.FailureStage == panel.HeartbeatStageResponseDecode {
+		provisioningTools.InvalidateMaintenancePermits()
+	}
 	if err != nil {
-		if result.Diagnostics.FailureStage == panel.HeartbeatStageTLS || result.Diagnostics.FailureStage == panel.HeartbeatStageAuthentication || result.Diagnostics.FailureStage == panel.HeartbeatStageResponseMAC {
-			provisioningTools.InvalidateMaintenancePermits()
-		}
 		return result, err
 	}
 	if result.HeartbeatFallback != nil {
@@ -268,10 +268,13 @@ func sendHeartbeat(ctx context.Context, client *panel.Client, heartbeatIntervalS
 	}
 	if result.PoolHostBBR != nil {
 		provisioningTools.SetMaintenanceCoordination(result.MaintenanceCoordination != nil && result.MaintenanceCoordination.Version == 2)
+		provisioningTools.SetCompatBaselineSupport(result.Authenticated && result.MaintenanceCoordination != nil &&
+			result.MaintenanceCoordination.IncusCompatBaselineVersion == 1)
 		tcpPerformance.SetPoolHost(*result.PoolHostBBR)
 		provisioningTools.SetPoolHost(*result.PoolHostBBR)
 		provisioningTools.SetGuests(result.ResourceGuests)
-		provisioningTools.SetCompatPermit(result.IncusCompat)
+		status, _ := payload["hostProvisioningStatus"].(provisioning.Status)
+		provisioningTools.SetCompatPermit(provisioning.BindHeartbeatCompatPermit(result.IncusCompat, status.CompatHash, result.Authenticated))
 		provisioningTools.SetLegacyWorldPermit(result.LegacyWorld)
 	}
 	abusePolicy.Sync(ctx, result.AbusePolicy)
