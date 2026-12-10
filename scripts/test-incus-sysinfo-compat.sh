@@ -23,6 +23,8 @@ fi
 /out/provisioning-test -test.run '^TestNativeSecurityPackageInventoryAndUpdate$' -test.v
 /out/provisioning-test -test.run '^TestLegacyWorld' -test.v
 INCUDAL_LEGACY_WORLD_NATIVE_TEST=disposable /out/provisioning-test -test.run '^TestNativeLegacyWorld' -test.v
+test ! -e /etc/incudal-onboarding-id
+test ! -e /var/lib/incudal-hardening/agent-maintenance-v2.json
 if test -n "${INCUDAL_NATIVE_OLD_DAEMON:-}"; then
   test -n "${INCUDAL_NATIVE_OLD_SHA256:-}"
   printf '%s  %s\n' "$INCUDAL_NATIVE_OLD_SHA256" "$INCUDAL_NATIVE_OLD_DAEMON" | sha256sum -c -

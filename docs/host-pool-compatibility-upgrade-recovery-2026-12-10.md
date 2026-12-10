@@ -45,3 +45,11 @@
 发行矩阵保留全部原场景，新增当前v1.8.17双架构原worker clean/migrated-atomic/late rollback共6场景，合计28；旧Agent监督升级加入原正式19，原17空锁迁移保持，19使用原公开来源 `a34594709d38a5f7d24f10c462bd4ac2d3bd06ef`。先核同完整SHA的源码CI、具名semver发行预览、双架构实际组件/旧Agent/原worker及原生启动回退，再安全同步main并跟完其CI、正式发行和匿名资产/签名/来源核验，最后正常更新主控与Agent并观察逐台库存、客户和原身份。
 
 不通过清故障标绿、替换原journal/hash/期限、跳过DB/支付校验或重建客户达成验收。#93原恢复单独处理；全池48h、B1/ARM历史失败、hold/72h/OCIWorker、真实OSS与公网整机灾备、历史秘密撤销及整机可信重建的未验范围保持。软件发行与短时库存改善不能替代这些独立证据。
+
+## cd6daf17首轮CI与实际四包补验
+
+源码`cd6daf17343ee2b3269b534c65967dc158d7f0e1`已提交推送并核远端，五条同源流水线为CI48563141050、Agent预览48563148216、组件原生48563155447、原内核维护48563162584、具名v1.8.18-test.cd6daf1预览48563169802。没有合入main、正式tag/Release或生产OTA。
+
+Agent预览终态6成功/2失败/发行skip：两个新增native APK容器缺`/boot`，在原资源检查中退出，尚未进入取包/验签。仅补齐一次性容器目录，真实资源/签名/精确版本检查保持。组件原生终态2构建成功/12运行失败：原legacy-world夹具完成迁移后移除临时节点身份却留着自己的finished tools writer，后续Incus维护正确报`HOST_MAINTENANCE_JOURNAL_CONFLICT`。仅在明确disposable、原writer不存在的夹具里，核自己的完整finished legacy-world记录后移除该测试记录，再移除临时身份；原生产身份与journal守卫不改。首轮完整失败日志和终态保留，其他原CI/预览/内核仍跟进，不把这些失败抹除或标绿。
+
+同时经原SSH pin在#93实际执行生产`prove_package_drift`，所有下载/证明只放独立`/root` scratch，原内核/owner/Incus记录只读。libseccomp2.6.2-r0、sqlite-libs3.54.1-r0、xz及xz-libs5.8.5-r0四项原生签名、精确归档和当前文件全部通过，原文件和完整已安装清单保持；原kernel仍reboot-intent且当前boot不同，未宣称原内核恢复已完成。首个缺stderr的诊断返回READ_ONLY_RESULT_INVALID，保留；补有限私密stderr的第二个诊断自然0，proof SHA为e5496e502dd1970a8c3f4709fc892688ece943235042e4c796afd2813e49d069。准备最小夹具修正后，继续核新完整来源的必要CI/发行门槛。

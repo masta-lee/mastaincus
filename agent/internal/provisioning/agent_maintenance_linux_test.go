@@ -20,6 +20,7 @@ func TestServiceIncusResumeKeepsOriginalWriterTargetAndBoot(t *testing.T) {
 	r.Plan = maintenanceTestJSON(t, map[string]any{"observationHash": strings.Repeat("a", 64), "pending": []string{"dns"}})
 	r.PrepareHash = agentMaintenanceHash(r)
 	r.Architecture = runtime.GOARCH
+	r.PrepareHash = agentMaintenanceHash(r)
 	i := agentServiceIntent{RequestID: r.RequestID, HostIdentity: r.IdentityHash, ObservationHash: strings.Repeat("a", 64)}
 	p := CompatPermit{RequestID: i.RequestID, HostIdentity: i.HostIdentity, ObservationHash: i.ObservationHash,
 		Purpose: "host-service-security", BinaryHash: strings.Repeat("b", 64), ExpiresAt: time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)}

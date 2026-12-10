@@ -175,11 +175,35 @@ func TestNativeLegacyWorldUsesAPKLockAndPreservesInstalledPackages(t *testing.T)
 	if _, err := os.Stat(nodePath); !os.IsNotExist(err) {
 		t.Fatal("fixture must have no real enrollment")
 	}
+	ownerPath := filepath.Join(maintenanceRoot, agentMaintenanceJournal)
+	if _, err := os.Lstat(ownerPath); !os.IsNotExist(err) {
+		t.Fatal("fixture must have no pre-existing agent writer")
+	}
 	world, err := os.ReadFile("/etc/apk/world")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		// The migration writes its own persistent tools receipt. Remove only a
+		// proved completed receipt belonging to this disposable enrollment before
+		// removing that enrollment; otherwise later native cases must fail closed.
+		if receipt, err := readAgentMaintenanceReceipt(); err != nil {
+			t.Error("read disposable legacy-world writer", err)
+			return
+		} else if receipt != nil {
+			var plan struct {
+				Operation string `json:"operation"`
+			}
+			if receipt.Kind != "tools" || receipt.Phase != "finished" || receipt.NodeID != "11111111-1111-4111-8111-111111111111" ||
+				json.Unmarshal(receipt.Plan, &plan) != nil || plan.Operation != "legacy-world" {
+				t.Error("unconfirmed disposable legacy-world writer retained")
+				return
+			}
+			if err := os.Remove(ownerPath); err != nil {
+				t.Error("remove completed disposable legacy-world writer", err)
+				return
+			}
+		}
 		_ = os.WriteFile("/etc/apk/world", world, 0644)
 		_ = os.Remove(nodePath)
 		_ = os.Remove("/var/lib/incudal-agent/legacy-apk-world-v1.json")
