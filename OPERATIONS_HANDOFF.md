@@ -4,7 +4,7 @@
 
 ## 维护来源与正式资产
 
-唯一仓库：[masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，PUBLIC，默认main。最新正式[v1.8.16](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.16)及配套[Agent v1.0.18](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.18)均固定来源fbe4d68acccea5b2ab9494de313a47b2385345ea。源码CI30/30、正式Agent9/9、面板正式29必需成功／候选准备预期skip、双签名包及8面板／6Agent公开资产的实际下载、签名、API摘要大小与双OTA清单核验均已完成，见HANDOFF与[发行验证](docs/release-v1.8.16-validation.md)。原v1.8.15／v1.8.14及Agent17／16资产、签名与tag保持；原Debian13 ARM实际安装事实仍见[v1.8.15验证](docs/release-v1.8.15-validation.md)，不能按新发行推断该机已经升级。本批未OTA生产，真实云OSS／公网灾备及整机可信重建未验范围保持。
+唯一仓库：[masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，PUBLIC，默认main。最新正式[v1.8.17](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.17)及配套[Agent v1.0.19](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.19)固定产品来源`a34594709d38a5f7d24f10c462bd4ac2d3bd06ef`。源码/main CI30/30、Agent正式9/9、面板正式39成功/候选准备预期skip；双签名包、8面板/6Agent公开资产匿名下载、原签名负控/API摘要大小及双OTA清单独立通过，见[发行验证](docs/release-v1.8.17-validation.md)。旧tag/资产/签名保持，历史Debian13 ARM安装仍见[v1.8.15验证](docs/release-v1.8.15-validation.md)，不按新发行推断测试机或生产已升级。208台现场版本/能力、全池48h、真实OSS/公网整机失联及整机可信重建未验范围保持。
 
 匿名首装：
 
@@ -30,7 +30,7 @@ INCUDAL_AGENT_RELEASE_REPOSITORY=masta-lee/mastaincus
 - Node24 LTS / pnpm9.14.2 / PostgreSQL16；运行版本与已加载库须实证，不按安装版本推断全部生效。
 - 安装/OTA/签名组件或发行前必读[v1.8.7事故复盘](docs/postmortem-v1.8.7-upgrade-2026-11-12.md)，保留双架构原旧worker正常升级、已迁移状态、后半程故障回退再升级和实际tar完整核验。
 
-当前本轮已完成v1.8.16／Agent v1.0.18的源码、候选／正式发行及公开资产核验。本次正式发布不授权生产OTA、SSH／DNS／数据库／宿主或客户操作；主控现场源码/配置补丁、人工清故障标绿、放宽未知身份及生产还原不在此次范围。后续生产动作仍需owner明确指示并保留完整签名、DB／支付就绪、原身份与客户保护。RUN_DB_CHECKS=0只能在owner明确批准时使用。
+当前本轮已完成v1.8.17／Agent v1.0.19的源码、同源CI、候选／正式发行及公开资产核验。本次正式发布不授权生产OTA、SSH／DNS／数据库／宿主或客户操作；主控现场源码/配置补丁、人工清故障标绿、放宽未知身份及生产还原不在此次范围。后续生产动作仍需owner明确指示并保留完整签名、DB／支付就绪、原身份与客户保护。RUN_DB_CHECKS=0只能在owner明确批准时使用。
 
 ## Private Backend Must Run As A Single Instance
 
@@ -45,6 +45,8 @@ The private backend at `127.0.0.1:3001` must run as exactly one Node.js process.
 5. 最后沿正式发行授权tag/Release并核公开资产。固定源码交付授权不包括正式发行/生产，Release预期skipped、台账提交、静态测试或候选包不代表正式发行或生产生效。
 
 测试窗口须先备好可执行修复/继续入口，再启动。原失败/旧窗口保留；不要因观察超时就重复启动或用新测试预算放宽产品限制。
+
+签名面板候选的旧worker验收须明确传入与该提交绑定的semver版本：`gh workflow run release.yml --ref <已验证源码分支> -f tag=v<package.json版本>-test.<完整SHA前7位>`。源码分支的该输入不会发布Release，正式发行仍要求真实`refs/tags/v*`及全部必需门槛成功。留空生成的`preview-<SHA7>`不能被旧worker夹具重新标为稳定版本；签名绑定的版本与OTA清单目标必须相同。2026-12-10首轮漏传标签造成12项正确验签拒绝及独立读取版本门禁拒绝，原日志保留，随后在同一SHA用明确semver输入重新构建验证；不得改包、重seal或放宽校验。
 
 ## 连接、备份与资料
 
