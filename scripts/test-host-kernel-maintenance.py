@@ -2339,7 +2339,7 @@ class KernelFreshCacheProofTests(unittest.TestCase):
         with self.fixture() as f:
             for leaf in ('APKINDEX.abc.tar.gz', 'linux-virt-6.12.118-r0.apk', 'linux-virt-6.12.118-r0.d09fb3a0.apk'):
                 source, destination, wanted = f.put(leaf)
-                self.assertEqual(f.reads.count(source), 3, 'caller proof plus original checked-copy before/after source')
+                self.assertEqual(f.reads.count(source), 2, 'caller proof and fresh final source hash; copied bytes receive their own full temporary hash')
                 self.assertNotIn(destination, f.reads, 'fresh receipt reuses the fully read temporary inode')
                 self.assertIn(destination.parent/('.kernel-copy-'+leaf), f.reads)
                 self.assertEqual(f.copied[leaf][0], wanted)
@@ -2355,6 +2355,31 @@ class KernelFreshCacheProofTests(unittest.TestCase):
             module.private_cache_permissions(f.cache)
             self.assertEqual(f.reads.count(destination) - before, 2)
             self.assertEqual((f.chmod.call_count-chmod, f.sync.call_count-sync, f.directory_sync.call_count-directory_sync), (1, 1, 1))
+
+    def test_copy_rejects_source_substitution_before_open_even_with_identical_bytes(self):
+        with self.fixture() as f:
+            source=f.shared/'linux-virt-6.12.118-r0.apk';source.write_bytes(b'original source binding')
+            wanted=f.proof(source);destination=f.cache/source.name;original_open=os.open;changed=[]
+            def substitute(path,flags,*args,**kwargs):
+                if Path(path)==source and flags==os.O_RDONLY|getattr(os,'O_NOFOLLOW',0) and not changed:
+                    source.rename(f.shared/'retained-original.apk');source.write_bytes(b'original source binding');changed.append(True)
+                return original_open(path,flags,*args,**kwargs)
+            with patch.object(module.os,'open',side_effect=substitute),self.assertRaisesRegex(ValueError,'^HARDENING_KERNEL_SOURCE_CHANGED$'):
+                module.copy_checked(source,destination,wanted,receipts=f.copied)
+            self.assertTrue(changed);self.assertFalse(destination.exists());self.assertNotIn(source.name,f.copied)
+
+    def test_copy_keeps_fresh_source_hash_after_destination_read_with_restored_timestamps(self):
+        with self.fixture() as f:
+            source=f.shared/'linux-virt-6.12.118-r0.apk';source.write_bytes(b'original source bytes')
+            wanted=f.proof(source);destination=f.cache/source.name;original_proof=module.file_proof;before=source.stat();changed=[]
+            def mutate(path,*args,**kwargs):
+                result=original_proof(path,*args,**kwargs)
+                if Path(path).name.startswith('.kernel-copy-') and not changed:
+                    source.write_bytes(b'x'*before.st_size);os.utime(source,ns=(before.st_atime_ns,before.st_mtime_ns));changed.append(True)
+                return result
+            with patch.object(module,'file_proof',side_effect=mutate),self.assertRaisesRegex(ValueError,'^HARDENING_KERNEL_SOURCE_CHANGED$'):
+                module.copy_checked(source,destination,wanted,receipts=f.copied)
+            self.assertTrue(changed);self.assertFalse(destination.exists());self.assertNotIn(source.name,f.copied)
 
     def test_fresh_full_temporary_read_has_an_already_held_matching_fd(self):
         with self.fixture() as f:
@@ -2451,7 +2476,7 @@ class KernelFreshCacheProofTests(unittest.TestCase):
             with patch.object(module,'file_proof',side_effect=proof),patch.object(module.os,'replace',side_effect=replace):
                 module.kernel_cache_replica(archive,native,value,fresh=True)
             self.assertEqual(len(renames),2);self.assertEqual(renames[-1],native)
-            self.assertEqual(f.reads.count(archive),5,'caller, helper wanted, source before/after copy, helper source post')
+            self.assertEqual(f.reads.count(archive),4,'caller, helper wanted, fresh source after copy, helper source post')
             self.assertEqual(f.reads.count(renames[0]),0,'complete held temporary proof replaces redundant staged hash')
             self.assertEqual(f.reads.count(native),0,'held FD crosses the second rename; no redundant native hash')
             self.assertEqual(native.read_bytes(),archive.read_bytes())
@@ -2463,7 +2488,7 @@ class KernelFreshCacheProofTests(unittest.TestCase):
             directory=f.root/('kernel-cache-copy-'+wanted['sha256']);directory.mkdir()
             staged=directory/native.name
             module.kernel_cache_replica(archive,native,value,fresh=True)
-            self.assertEqual(f.reads.count(archive),5)
+            self.assertEqual(f.reads.count(archive),4)
             self.assertEqual(f.reads.count(staged),1)
             self.assertEqual(f.reads.count(native),1)
 
@@ -5605,7 +5630,7 @@ class KernelSourcePrefixTests(unittest.TestCase):
             recent = flow.fs.reads[reads:]
             for name in flow.names:
                 self.assertEqual((flow.fs.cache/name).read_bytes(), (flow.shared/name).read_bytes())
-                self.assertEqual(recent.count(flow.shared/name), 4, 'full shared checks bracket the original before/after copy SHA')
+                self.assertEqual(recent.count(flow.shared/name), 3, 'full shared validation, copied-byte verification and fresh final source SHA remain')
                 self.assertEqual(recent.count(flow.fs.cache/('.kernel-copy-'+name)), 1)
             flow.payload.assert_not_called(); flow.command.assert_not_called(); flow.journal.assert_not_called()
 

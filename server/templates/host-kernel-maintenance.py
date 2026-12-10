@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Fixed empty-host kernel transaction; authenticated gateway, immutable journal, native boot gate."""
 import fcntl
 import base64
 import gzip
@@ -162,7 +161,8 @@ def copy_checked(source,destination,wanted,mode=None,gid=None,*,receipts=None,ke
   if receipts is not None and(type(receipts)is not dict or type(receipts.get(''))is not tuple or len(receipts[''])!=9 or destination.name in receipts or mode is not None or gid is not None or type(wanted)is not dict or tuple(map(wanted.get,('mode','uid','gid')))!=(0o600,0,0)):
     fail(CACHE_CHANGED)
   if receipts is not None and cache_stat(destination.parent,True)[:6]!=receipts[''][:6]:fail(CACHE_CHANGED)
-  if file_proof(source)!=wanted:
+  source_before=module_alias_identity(protected(source))
+  if (source_before[6],stat.S_IMODE(source_before[2]),*source_before[3:5])!=tuple(wanted.get(key)for key in('size','mode','uid','gid')):
     fail('HARDENING_KERNEL_SOURCE_CHANGED')
   protected(destination.parent,directory=True)
   if destination.exists()or destination.is_symlink():
@@ -173,7 +173,6 @@ def copy_checked(source,destination,wanted,mode=None,gid=None,*,receipts=None,ke
     copied=file_proof(temporary)
     if copied['size']>wanted['size']or copied['mode']!=wanted_mode or copied['gid']!=wanted_gid:
       fail('HARDENING_KERNEL_COPY_CHANGED')
-    # Only authenticated copy prefixes.
     with source.open('rb')as original,temporary.open('rb')as partial:
       while True:
         chunk=partial.read(1024*1024)
@@ -184,6 +183,7 @@ def copy_checked(source,destination,wanted,mode=None,gid=None,*,receipts=None,ke
   input_fd=os.open(source,os.O_RDONLY|os.O_NOFOLLOW);output_fd=os.open(temporary,os.O_CREAT|os.O_WRONLY|os.O_TRUNC|os.O_NOFOLLOW,0o600);receipt_fd=None;held=lambda:module_alias_identity(os.fstat(receipt_fd))
   try:
     with os.fdopen(input_fd,'rb')as src,os.fdopen(output_fd,'wb')as dst:
+      if module_alias_identity(os.fstat(src.fileno()))!=source_before:fail('HARDENING_KERNEL_SOURCE_CHANGED')
       os.fchmod(dst.fileno(),wanted_mode);os.fchown(dst.fileno(),0,wanted_gid)
       shutil.copyfileobj(src,dst,1024*1024)
       dst.flush();os.fsync(dst.fileno())
@@ -208,7 +208,6 @@ def copy_checked(source,destination,wanted,mode=None,gid=None,*,receipts=None,ke
       try:os.close(receipt_fd)
       except OSError:
         if error is None:raise
-    # Retain interrupted-copy evidence.
     pass
 
 
