@@ -31,6 +31,12 @@ func TestNativeGatewayDNSPythonSecurityActivation(t *testing.T) {
 	if os.Getenv("INCUDAL_SYSINFO_COMPAT_TEST") != "disposable" || os.Getenv("INCUDAL_COMPAT_RELOAD_SCENARIO") != "empty-pool" {
 		t.Skip("disposable original OpenRC gateway DNS service only")
 	}
+	// The preceding package and clock fixtures retain completed writers for this
+	// same node. Changing its identity would invalidate those original records.
+	node, _, err := readLegacyWorldFile("/etc/incudal-onboarding-id", false)
+	if err != nil || string(node) != "11111111-1111-4111-8111-111111111111\n" {
+		t.Fatal("original empty-host fixture identity unavailable", err)
+	}
 	helperPath := "/out/gateway-dns-helper"
 	expectedHelperHash := gatewayDNSSecurityHelperHash
 	if os.Getenv("INCUDAL_GATEWAY_DNS_LEGACY_TEST") == "1" {
@@ -53,7 +59,7 @@ func TestNativeGatewayDNSPythonSecurityActivation(t *testing.T) {
 	// A literal endpoint never invokes wg set in this fixture. The original
 	// daemon and supervisor are real; all private identity files stay unchanged.
 	config := "[Interface]\nAddress = 10.253.240.2/32\nPrivateKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n[Peer]\nPublicKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\nAllowedIPs = 10.253.240.1/32\nEndpoint = 8.8.4.4:51820\nPersistentKeepalive = 25\n"
-	for path, data := range map[string]string{"/usr/local/libexec/incudal-gateway-dns": string(helper), "/etc/init.d/incudal-gateway-dns": gatewayDNSSecurityUnit, "/etc/wireguard/incudal-mgmt.conf": config, "/etc/incudal-onboarding-id": "11111111-1111-4111-8111-111111111111\n", "/etc/incudal-gateway-dns.json": "{}\n"} {
+	for path, data := range map[string]string{"/usr/local/libexec/incudal-gateway-dns": string(helper), "/etc/init.d/incudal-gateway-dns": gatewayDNSSecurityUnit, "/etc/wireguard/incudal-mgmt.conf": config, "/etc/incudal-gateway-dns.json": "{}\n"} {
 		mode := os.FileMode(0600)
 		if path == "/usr/local/libexec/incudal-gateway-dns" || path == "/etc/init.d/incudal-gateway-dns" {
 			mode = 0755

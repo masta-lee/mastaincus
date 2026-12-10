@@ -26,7 +26,9 @@ INCUDAL_LEGACY_WORLD_NATIVE_TEST=disposable /out/provisioning-test -test.run '^T
 test ! -e /etc/incudal-onboarding-id
 test ! -e /var/lib/incudal-hardening/agent-maintenance-v2.json
 if test "${INCUDAL_COMPAT_RELOAD_SCENARIO:-}" = empty-pool; then
-  printf '33333333-3333-4333-8333-333333333333\n' > /etc/incudal-onboarding-id
+  # One identity must cover the entire empty-host sequence and its completed
+  # maintenance writers. Later service fixtures verify it without replacing it.
+  printf '11111111-1111-4111-8111-111111111111\n' > /etc/incudal-onboarding-id
   chmod 600 /etc/incudal-onboarding-id
 fi
 if test -n "${INCUDAL_NATIVE_OLD_DAEMON:-}"; then
