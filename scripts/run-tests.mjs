@@ -404,7 +404,7 @@ const EXCLUDED_FROM_SUITE = new Map([
   ['test:gateway-abuse-ui', 'requires Chrome/Edge and local Vite; actual administrator bulk policy and three-role domain controls, stale receipts and responsive layouts'],
   ['test:agent-report-identity', 'integration test requiring an isolated PostgreSQL database'],
   ['test:maintenance-queue-integration', 'requires a fresh loopback *_pool_test PostgreSQL schema, OpenSSL and Python; real HMAC/mTLS/limited TLS relay, queue races and 1000-host latency; run in pool-delivery CI'],
-  ['test:maintenance-diagnostics-ui', 'requires Chrome/Edge and local Vite; actual admin client and retained diagnostic dialog in three locales, desktop/phone/light/dark/keyboard; only authentication/read APIs are fixtures'],
+  ['test:maintenance-diagnostics-ui', 'requires Chrome/Edge and local Vite; actual admin client, retained diagnostics and guarded retry interactions in three locales, desktop/phone/light/dark/keyboard; authentication/status/retry APIs are local fixtures'],
   ['test:host-ip-backup-roundtrip', 'requires dedicated loopback PG 55453 and pg_dump/pg_restore; encrypted database migration roundtrip'],
   ['test:host-public-ip-integration', 'integration test needing live infrastructure'],
   ['test:host-public-ipv6-integration', 'integration test needing live infrastructure'],

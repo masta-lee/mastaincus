@@ -24,6 +24,7 @@ const { encryptSensitiveData } = await import('../src/lib/security.js')
 const { closeAllClients } = await import('../src/lib/incus/incus-pool.js')
 const { recoveryHeld } = await import('../src/services/platform-backup-core.js')
 const { default: agentRoutes } = await import('../src/routes/agent.js')
+const { default: securityHardeningRoutes } = await import('../src/routes/security-hardening.js')
 globalThis.setInterval = timers
 
 const tag = 'maintenance-queue-' + randomUUID().slice(0, 8), root = await mkdtemp(join(tmpdir(), tag))
@@ -52,8 +53,10 @@ await new Promise<void>(resolve => remote.listen(0, '127.0.0.1', resolve))
 const remoteUrl = `https://127.0.0.1:${(remote.address() as any).port}`
 const owner = await prisma.user.create({ data: { username: tag, passwordHash: 'unusable-isolated-fixture', role: 'admin' } })
 const hosts: number[] = [], secrets = new Map<number, string>(), app = Fastify({ logger: false })
-for (const name of ['authenticate','authenticateAdmin']) app.decorate(name, async () => {})
+app.decorate('authenticate',async()=>{})
+app.decorate('authenticateAdmin',async(request:any)=>{request.user={id:Number(request.headers['x-fixture-actor']||owner.id),role:'admin'}})
 await app.register(agentRoutes, { prefix: '/api/agent' })
+await app.register(securityHardeningRoutes, { prefix: '/api/hosts' })
 await app.listen({ host: '127.0.0.1', port: 0 })
 let relay: ChildProcessWithoutNullStreams | undefined
 const holdRoot = process.env.PLATFORM_BACKUP_STATE_DIR || join(root, 'empty-recovery')
@@ -148,6 +151,7 @@ try {
       else stop.abort()
     }
     await queue.processHostMaintenanceInstruction(target.host.id, (await task(target.host.id)).generation, stop.signal)
+    if(change==='cancel')assert.equal((await task(target.host.id)).attempts,0,'shutdown does not consume a failed-work retry')
     assert.equal((await state(target.host.id))?.incusCompat, undefined, 'obsolete result cannot ghost-write a fence: ' + change)
     if(change==='credential')await assert.rejects(queue.readHostMaintenanceInstruction(target.agent),/AGENT_DISABLED/)
     else assert.equal(await queue.readHostMaintenanceInstruction(target.agent), null)
@@ -188,6 +192,44 @@ try {
   await queue.enqueueHostMaintenanceInstruction(failed.agent)
   const failedReads=remoteReads; await processTask(failed.host.id)
   assert.equal(remoteReads,failedReads); assert.equal((await task(failed.host.id)).status,'blocked'); cases++
+
+  const manual=await makeHost();await queue.enqueueHostMaintenanceInstruction(manual.agent)
+  const paused=await prisma.hostMaintenanceInstructionTask.update({where:{hostId:manual.host.id},data:{status:'blocked',attempts:6,
+    error:'HARDENING_KERNEL_CHANNEL_UPGRADE_REQUIRED',instruction:{private:'must-clear'},expiresAt:new Date(Date.now()+60000)}})
+  const beforeManual=JSON.stringify(await state(manual.host.id)),retryUrl=`/api/hosts/${manual.host.id}/security-hardening/instruction-retry`
+  assert.equal((await app.inject({method:'POST',url:retryUrl,payload:{force:true}})).statusCode,400)
+  for(const data of [{role:'user' as const},{role:'admin' as const,status:'banned' as const}]){
+    await prisma.user.update({where:{id:owner.id},data})
+    assert.equal((await app.inject({method:'POST',url:retryUrl,payload:{}})).statusCode,403)
+    assert.equal((await task(manual.host.id)).generation,paused.generation);cases++
+  }
+  await prisma.user.update({where:{id:owner.id},data:{role:'admin',status:'active'}})
+  await mkdir(holdRoot,{recursive:true});await writeFile(holdFile,'{}')
+  assert.equal((await app.inject({method:'POST',url:retryUrl,payload:{}})).statusCode,503)
+  assert.equal((await task(manual.host.id)).status,'blocked');await rm(holdFile);cases++
+  const retried=await Promise.all([app.inject({method:'POST',url:retryUrl,payload:{}}),app.inject({method:'POST',url:retryUrl,payload:{}})])
+  assert.deepEqual(retried.map(response=>response.statusCode).sort(),[200,409])
+  const requeued=await task(manual.host.id)
+  assert.equal(requeued.generation,paused.generation+1);assert.equal(requeued.status,'pending');assert.equal(requeued.attempts,0)
+  assert.equal(requeued.instruction,null);assert.equal(requeued.expiresAt,null);assert.equal(requeued.error,null)
+  assert.equal(JSON.stringify(await state(manual.host.id)),beforeManual);assert.equal(await queue.readHostMaintenanceInstruction(manual.agent),null);cases++
+  const manualView=(await app.inject({method:'GET',url:`/api/hosts/${manual.host.id}/security-hardening`})).json()
+  assert.equal(manualView.instructionQueue.status,'pending');assert.equal(manualView.instructionQueue.reason,null);assert.equal(manualView.instructionQueue.history[0].kind,'retry')
+  assert.equal(manualView.instructionQueue.history[0].reason,paused.error)
+  assert.doesNotMatch(JSON.stringify(manualView),/must-clear|credentialHash|leaseToken|secretEncrypted/);cases++
+  for(const reason of ['HOST_MAINTENANCE_INSTRUCTION_STALE','HARDENING_KERNEL_CHANNEL_UPGRADE_REQUIRED']){
+    const target=await makeHost();await queue.enqueueHostMaintenanceInstruction(target.agent)
+    const failureAt=Date.now()-5000
+    const waiting=await prisma.hostMaintenanceInstructionTask.update({where:{hostId:target.host.id},data:{status:'blocked',attempts:6,error:reason,
+      report:{hostProvisioningStatus:(target.agent.lastReport as any).hostProvisioningStatus,failedAt:new Date(failureAt).toISOString()}}})
+    target.agent=await prisma.hostAgent.update({where:{id:target.agent.id},data:{lastReport:{...(target.agent.lastReport as any),signedAt:failureAt-1},lastSeenAt:new Date()}})
+    await queue.enqueueHostMaintenanceInstruction(target.agent);assert.equal((await task(target.host.id)).status,'blocked','late report cannot rearm waiting')
+    const payload=body(target.agent),headers=sign(target.agent,payload),response=await app.inject({method:'POST',url:'/api/agent/heartbeat',headers,payload})
+    assert.equal(response.statusCode,200);verifyMac(target.agent,headers['x-incudal-nonce'],response)
+    assert.equal((await task(target.host.id)).status,'pending');assert.equal((await task(target.host.id)).generation,waiting.generation+1)
+    assert.equal((await task(target.host.id)).error,null)
+    assert.equal((await state(target.host.id))?.incusCompat,undefined);cases++
+  }
 
   await prisma.hostMaintenanceInstructionTask.deleteMany({ where: { hostId: { in: hosts } } })
   const batch = await Promise.all(Array.from({length:18},()=>makeHost()))

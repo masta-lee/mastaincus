@@ -10,6 +10,7 @@ import { recoveryHeld } from './platform-backup-core.js'
 import { WorkerActivity } from '../workers/worker-activity.js'
 import { refreshHostMaintenanceCoordination, currentHostMaintenanceCoordination } from './host-maintenance-coordination.js'
 import { registeredGuestIdentity } from '../lib/registered-guest-identity.js'
+import { HOST_INSTRUCTION_LOG_MODULE, hostInstructionFailureReason, hostInstructionLogContent } from '../lib/host-maintenance-instruction-diagnostics.js'
 
 const object = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {}
 const digest = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex')
@@ -59,8 +60,24 @@ export async function enqueueHostMaintenanceInstruction(agent: HostAgentRecord):
     }
     const saved = await tx.hostMaintenanceInstructionTask.findUnique({ where: { hostId: host.id } })
     const fingerprint = credential(current), identity = transferHostIdentity(target), now = new Date()
-    const report = { hostProvisioningStatus: object(current.lastReport).hostProvisioningStatus || null }
+    const failedAt = object(saved?.report).failedAt, failureTime = typeof failedAt === 'string' && failedAt.length <= 32 ? Date.parse(failedAt) : NaN
+    const report = { hostProvisioningStatus: object(current.lastReport).hostProvisioningStatus || null,
+      ...(Number.isFinite(failureTime) ? { failedAt: new Date(failureTime).toISOString() } : {}) }
     if (saved && saved.workHash === key && saved.credentialHash === fingerprint && saved.hostIdentity === identity) {
+      const signedAt = object(current.lastReport).signedAt
+      const recovered = saved.error === 'HOST_MAINTENANCE_INSTRUCTION_STALE' ||
+        saved.error === 'HARDENING_KERNEL_CHANNEL_UPGRADE_REQUIRED' && currentHostMaintenanceCoordination()
+      // A new authenticated report AND the current original authority may
+      // revive stale waiting. A timer, late report or ordinary failure cannot.
+      if (saved.status === 'blocked' && recovered && Number.isFinite(failureTime) && typeof signedAt === 'number' &&
+          signedAt > failureTime && signedAt <= now.getTime() + 5000 && current.lastSeenAt && current.lastSeenAt.getTime() > failureTime && currentAgent(current, saved, now.getTime())) {
+        const resumed = await tx.hostMaintenanceInstructionTask.updateMany({ where: { hostId: host.id, generation: saved.generation, status: 'blocked' }, data: {
+          report: report as Prisma.InputJsonValue, status: 'pending', generation: { increment: 1 }, attempts: 0, nextAttemptAt: now,
+          startedAt: null, leaseToken: null, leaseUntil: null, instruction: Prisma.DbNull, expiresAt: null, error: null } })
+        if (resumed.count) await tx.log.create({ data: { module: HOST_INSTRUCTION_LOG_MODULE, action: 'instruction_resumed',
+          content: hostInstructionLogContent(host.id, 'resumed', saved.attempts, saved.error), result: 'queued' } })
+        return
+      }
       // Preserve queue position, current lease, failures and valid instruction.
       const retry = saved.status === 'completed' && saved.nextAttemptAt <= now &&
         (!saved.expiresAt || saved.expiresAt.getTime() <= now.getTime() + 5000)
@@ -177,12 +194,48 @@ export async function processHostMaintenanceInstruction(hostId: number, generati
         attempts: 0, nextAttemptAt: new Date(Date.now() + 30_000), instruction: instruction ? instruction as Prisma.InputJsonValue : Prisma.DbNull,
         expiresAt: instruction ? new Date(instruction.expiresAt) : null, error: null } })
     }, { maxWait: 1000, timeout: 3000 })
-  } catch {
-    const attempts = Math.min(6, task.attempts + 1), delay = Math.min(15 * 60_000, 15_000 * 2 ** attempts)
-    await prisma.hostMaintenanceInstructionTask.updateMany({ where, data: { status: attempts >= 6 ? 'blocked' : 'pending', startedAt: null, leaseToken: null, leaseUntil: null,
-      nextAttemptAt: new Date(Date.now() + delay), attempts,
-      error: signal?.aborted ? 'HOST_MAINTENANCE_INSTRUCTION_CANCELED' : attempts >= 6 ? 'HOST_MAINTENANCE_INSTRUCTION_BLOCKED' : 'HOST_MAINTENANCE_INSTRUCTION_RETRY' } })
+  } catch (error) {
+    const canceled = Boolean(signal?.aborted), attempts = canceled ? task.attempts : Math.min(6, task.attempts + 1)
+    const delay = canceled ? 15_000 : Math.min(15 * 60_000, 15_000 * 2 ** attempts)
+    const reason = hostInstructionFailureReason(canceled ? Error('HOST_MAINTENANCE_INSTRUCTION_CANCELED') : error)
+    await prisma.$transaction(async tx => {
+      const updated = await tx.hostMaintenanceInstructionTask.updateMany({ where, data: { status: !canceled && attempts >= 6 ? 'blocked' : 'pending',
+        startedAt: null, leaseToken: null, leaseUntil: null, nextAttemptAt: new Date(Date.now() + delay), attempts, error: reason,
+        report: { ...object(task.report), failedAt: new Date().toISOString() } as Prisma.InputJsonValue } })
+      if (updated.count && !canceled && attempts >= 6) await tx.log.create({ data: { module: HOST_INSTRUCTION_LOG_MODULE,
+        action: 'instruction_blocked', content: hostInstructionLogContent(hostId, 'blocked', attempts, reason), result: 'blocked' } })
+    }, { maxWait: 1000, timeout: 3000 })
   }
+}
+
+/** A current administrator may restart only a paused planner. Original host
+ * fences, work/credential binding and remote maintenance receipts stay intact. */
+export async function retryHostMaintenanceInstruction(hostId: number, actorId: number): Promise<{ hostId: number; queued: true }> {
+  if (recoveryHeld()) throw Error('HOST_MAINTENANCE_INSTRUCTION_RECOVERY_HELD')
+  return prisma.$transaction(async tx => {
+    await tx.$executeRaw`SET LOCAL lock_timeout='250ms'`
+    await tx.$queryRaw`SELECT id FROM users WHERE id=${actorId} FOR SHARE`
+    const actor = await tx.user.findUnique({ where: { id: actorId }, select: { role: true, status: true } })
+    if (!actor || actor.role !== 'admin' || actor.status !== 'active') throw Error('HOST_MAINTENANCE_INSTRUCTION_ACTOR_REVOKED')
+    await tx.$queryRaw`SELECT id FROM hosts WHERE id=${hostId} FOR UPDATE`
+    const host = await tx.host.findUnique({ where: { id: hostId } })
+    if (!host) throw Error('HOST_NOT_FOUND')
+    const candidate = await tx.hostMaintenanceInstructionTask.findUnique({ where: { hostId } })
+    const agent = candidate && await tx.hostAgent.findUnique({ where: { id: candidate.agentRecordId } })
+    if (!candidate || !agent) throw Error('HOST_MAINTENANCE_INSTRUCTION_RETRY_UNAVAILABLE')
+    await lockCurrentHostAgent(tx, agent)
+    await tx.$queryRaw`SELECT host_id FROM host_maintenance_instruction_tasks WHERE host_id=${hostId} FOR UPDATE`
+    const task = await tx.hostMaintenanceInstructionTask.findUnique({ where: { hostId } })
+    if (!task || task.status !== 'blocked' || !currentAgent(agent, task) || task.hostIdentity !== transferHostIdentity(host) ||
+        !hostMaintenanceWorkNeeded(agent, host) || recoveryHeld()) throw Error('HOST_MAINTENANCE_INSTRUCTION_RETRY_UNAVAILABLE')
+    const updated = await tx.hostMaintenanceInstructionTask.updateMany({ where: { hostId, generation: task.generation, status: 'blocked' }, data: {
+      status: 'pending', generation: { increment: 1 }, attempts: 0, nextAttemptAt: new Date(), startedAt: null,
+      leaseToken: null, leaseUntil: null, instruction: Prisma.DbNull, expiresAt: null, error: null } })
+    if (updated.count !== 1) throw Error('HOST_MAINTENANCE_INSTRUCTION_RETRY_UNAVAILABLE')
+    await tx.log.create({ data: { userId: actorId, module: HOST_INSTRUCTION_LOG_MODULE, action: 'instruction_retry',
+      content: hostInstructionLogContent(hostId, 'retry', task.attempts, task.error), result: 'queued' } })
+    return { hostId, queued: true }
+  }, { maxWait: 1000, timeout: 3000 })
 }
 
 function pause(signal: AbortSignal): Promise<void> {

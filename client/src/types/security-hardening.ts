@@ -7,10 +7,13 @@ export type HardeningHeartbeatRound = { startedAt:string; channel:string; attemp
     timings:{dnsMs:number;tcpMs:number;tlsMs:number;firstByteMs:number;readMs:number;totalMs:number}}>; retryAfterMs?:number;retryAt?:string }
 export type HardeningHeartbeatDiagnostics = { version:1;consecutiveFailures:number;last:HardeningHeartbeatRound;lastFailure?:HardeningHeartbeatRound;lastSuccessAt?:string;
   lastServer?:{version:1;requestId:string;timings:Record<string,number>} }
+export type HardeningInstructionQueue = { status:string;observedAt:string;attempts:number|null;requestedAt:string|null;startedAt:string|null;
+  nextAttemptAt:string|null;reason:string|null;history:Array<{kind:'blocked'|'retry'|'resumed';at:string;attempts:number|null;reason:string}> }
 export type HardeningView = {
   heartbeat?: HardeningHeartbeatContext
   readiness?: HardeningReadinessContext
   heartbeatDiagnostics?: HardeningHeartbeatDiagnostics|null
+  instructionQueue?: HardeningInstructionQueue|null
   revision: string | null; status: string; fresh: boolean; phase: string | null; checkedAt: string | null; nextCheckAt: string | null
   attempts: number; updateAttempts: number
   host: { preflight: HardeningCheckView; apparmor: HardeningCheckView; ssh: HardeningCheckView } | null

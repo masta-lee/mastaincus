@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
@@ -11,11 +11,12 @@ const props=defineProps<{ hostId:number; hostName:string; initial?:HardeningView
 const emit=defineEmits<{close:[]}>()
 const {t,te,locale}=useI18n(),auth=useAuthStore(),route=useRoute()
 const dialog=ref<HTMLDialogElement|null>(null),opened=ref(false),report=ref(props.initial),failed=ref(false),loading=ref(false)
+const retrying=ref(false),retryFailed=ref(false)
 const authentication=auth.captureAuthentication(),originalRoute=route.fullPath,originalHostId=props.hostId
 const now=ref(Date.now())
-let alive=true,sequence=0,timer:ReturnType<typeof setTimeout>|undefined
+let alive=true,sequence=0,retrySequence=0,timer:ReturnType<typeof setTimeout>|undefined
 const current=()=>alive&&props.hostId===originalHostId&&authentication.aligned&&authentication.current()&&auth.user?.role==='admin'&&route.fullPath===originalRoute
-function close(){alive=false;sequence++;clearTimeout(timer);opened.value=false;dialog.value?.close();emit('close')}
+function close(){alive=false;sequence++;retrySequence++;clearTimeout(timer);opened.value=false;dialog.value?.close();emit('close')}
 useDialogFocus(dialog,()=>opened.value,close)
 const label=(code:string,prefix='')=>te(`securityHardening.${prefix}${code}`)?t(`securityHardening.${prefix}${code}`):t('securityHardening.unknown')
 const nextAction=()=>{
@@ -54,6 +55,17 @@ const heartbeatDiagnostics=computed(()=>{
   return{last,lastFailure,consecutiveFailures:value.consecutiveFailures,lastServer:serverTimings}
 })
 const freshContext=(observedAt?:string)=>{const at=timestamp(observedAt);return at!==null&&at<=now.value+1000&&now.value-at<=90000}
+const instructionQueue=computed(()=>{
+  const value=report.value?.instructionQueue
+  if(!value||!['none','unknown','pending','processing','completed','blocked'].includes(value.status)||timestamp(value.observedAt)===null||
+    value.attempts!==null&&count(value.attempts,6)==='—'||!Array.isArray(value.history)||value.history.length>6)return null
+  const safeReason=(reason:unknown)=>typeof reason==='string'&&reason.length<=128&&
+    (te(`securityHardening.reasons.${reason}`)||te(`securityHardening.instructionReasons.${reason}`))?reason:null
+  return{...value,reason:safeReason(value.reason),history:value.history.flatMap(event=>event&&['blocked','retry','resumed'].includes(event.kind)&&
+    timestamp(event.at)!==null&&(event.attempts===null||count(event.attempts,6)!=='—')?[{...event,reason:safeReason(event.reason)}]:[])}
+})
+const instructionState=computed(()=>!failed.value&&instructionQueue.value&&freshContext(instructionQueue.value.observedAt)?instructionQueue.value.status:'unknown')
+const instructionReason=(code:string)=>te(`securityHardening.instructionReasons.${code}`)?label(code,'instructionReasons.'):label(code,'reasons.')
 const heartbeatContext=computed(()=>!failed.value&&report.value?.heartbeat&&(!props.heartbeat||Number(timestamp(report.value.heartbeat.observedAt))>=Number(timestamp(props.heartbeat.observedAt)))?report.value.heartbeat:props.heartbeat)
 const readinessContext=computed(()=>!failed.value&&report.value?.readiness&&(!props.readiness||Number(timestamp(report.value.readiness.observedAt))>=Number(timestamp(props.readiness.observedAt)))?report.value.readiness:props.readiness)
 const heartbeatState=computed(()=>{
@@ -78,15 +90,34 @@ async function refresh(){
     if(!current()||generation!==sequence)return
     if(value.hostId!==props.hostId||!['pending','retry','needs-maintenance','verified'].includes(value.status)||!Array.isArray(value.instances))throw Error('Invalid status')
     report.value=value;failed.value=false
+    if(value.instructionQueue?.status!=='blocked')retryFailed.value=false
   }catch{if(current()&&generation===sequence)failed.value=true}
   finally{if(current()&&generation===sequence){loading.value=false;timer=setTimeout(refresh,15000)}}
+}
+function refreshInstruction(){clearTimeout(timer);void refresh()}
+async function retryInstruction(){
+  if(!current())return close()
+  if(retrying.value||instructionState.value!=='blocked')return
+  const generation=++retrySequence
+  sequence++;clearTimeout(timer);loading.value=false;retrying.value=true;retryFailed.value=false
+  let refreshed=false
+  try{
+    const value=await api.hostOnboarding.retryMaintenanceInstruction(originalHostId)
+    if(!current()||generation!==retrySequence)return
+    if(value.hostId!==originalHostId||value.queued!==true)throw Error('Invalid retry result')
+    refreshed=true;await refresh()
+  }catch{if(current()&&generation===retrySequence)retryFailed.value=true}
+  finally{if(current()&&generation===retrySequence){retrying.value=false;if(!refreshed){clearTimeout(timer);timer=setTimeout(refresh,15000)}else{
+    await nextTick()
+    if(current()&&generation===retrySequence)dialog.value?.querySelector<HTMLButtonElement>('[data-hardening-instructions] .instruction-actions button')?.focus({preventScroll:true})
+  }}}
 }
 watch([()=>auth.token,()=>auth.user?.id,()=>auth.user?.role,()=>route.fullPath,()=>props.hostId],()=>{if(!current())close()},{flush:'sync'})
 watch([()=>props.heartbeat?.observedAt,()=>props.readiness?.observedAt],()=>{now.value=Date.now()},{flush:'sync'})
 function storageChanged(event:StorageEvent){if((event.key===null||event.key==='token')&&!current())close()}
 onMounted(()=>{if(!current())return close();opened.value=true;dialog.value?.showModal();window.addEventListener('storage',storageChanged);void refresh()})
 onDeactivated(close)
-onBeforeUnmount(()=>{alive=false;sequence++;clearTimeout(timer);window.removeEventListener('storage',storageChanged);dialog.value?.close()})
+onBeforeUnmount(()=>{alive=false;sequence++;retrySequence++;clearTimeout(timer);window.removeEventListener('storage',storageChanged);dialog.value?.close()})
 </script>
 
 <template>
@@ -102,6 +133,25 @@ onBeforeUnmount(()=>{alive=false;sequence++;clearTimeout(timer);window.removeEve
         <h3>{{t('securityHardening.reason')}}</h3><p>{{label(report.diagnostic.reason,'reasons.')}}</p>
         <p v-if="report.diagnostic.instanceId">{{t('securityHardening.guest',{id:report.diagnostic.instanceId})}}</p>
         <h3>{{t('securityHardening.nextAction')}}</h3><p>{{nextAction()}}</p>
+      </section>
+      <section v-if="report?.instructionQueue" class="diagnostic" data-hardening-instructions :aria-busy="retrying">
+        <h3>{{t('securityHardening.instructionTitle')}}</h3>
+        <strong :class="instructionState==='blocked'?'failure':instructionState==='pending'||instructionState==='processing'?'retry':''">{{label(instructionState,'instructionStates.')}}</strong>
+        <dl><dt>{{t('securityHardening.instructionAttempts')}}</dt><dd>{{instructionQueue?.attempts===null?'—':count(instructionQueue?.attempts,6)}} / 6</dd>
+          <dt>{{t('securityHardening.instructionQueuedAt')}}</dt><dd>{{time(instructionQueue?.requestedAt??null)}}</dd>
+          <dt>{{t('securityHardening.instructionNextAt')}}</dt><dd>{{time(instructionState==='pending'?instructionQueue?.nextAttemptAt??null:null)}}</dd></dl>
+        <p v-if="instructionQueue?.reason">{{instructionReason(instructionQueue.reason)}}</p>
+        <p v-if="instructionState==='unknown'">{{t('securityHardening.contextUnconfirmed')}}</p>
+        <p v-if="retryFailed" class="failure" role="alert">{{t('securityHardening.instructionRetryFailed')}}</p>
+        <p>{{t('securityHardening.instructionHelp')}}</p>
+        <div class="instruction-actions">
+          <button type="button" :disabled="retrying||loading" @click="refreshInstruction">{{t('securityHardening.instructionRefresh')}}</button>
+          <button v-if="instructionQueue?.status==='blocked'" type="button" :disabled="retrying||instructionState!=='blocked'" @click="retryInstruction" data-instruction-retry>{{t(retrying?'securityHardening.instructionRetrying':'securityHardening.instructionRetry')}}</button>
+        </div>
+        <details v-if="instructionQueue?.history.length" class="instruction-history"><summary>{{t('securityHardening.instructionHistory')}}</summary>
+          <ul class="action-history"><li v-for="(event,index) in instructionQueue.history" :key="`${event.at}-${index}`"><time>{{time(event.at)}}</time>
+            <p>{{label(event.kind,'instructionHistoryKinds.')}} · {{event.attempts===null?'—':count(event.attempts,6)}} / 6</p><p v-if="event.reason">{{instructionReason(event.reason)}}</p></li></ul>
+        </details>
       </section>
       <section data-hardening-heartbeat>
         <h3>{{t('securityHardening.heartbeatTitle')}}</h3><strong>{{label(heartbeatState,'heartbeatStates.')}}</strong>
@@ -199,10 +249,12 @@ onBeforeUnmount(()=>{alive=false;sequence++;clearTimeout(timer);window.removeEve
 .hardening-details{width:min(620px,calc(100% - 24px));max-height:calc(100dvh - 24px);margin:auto;padding:24px;border:1px solid #d4d4d4;border-radius:12px;background:#fff;color:#171717;overflow-y:auto}
 .hardening-details::backdrop{background:rgb(0 0 0 / .55)}
 .heartbeat-diagnostics summary{min-height:44px;display:list-item;align-content:center;cursor:pointer;font-size:14px}.heartbeat-diagnostics summary:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+.instruction-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}.instruction-actions button{margin-left:0}.instruction-actions button:disabled{cursor:wait}.instruction-history summary{min-height:44px;display:list-item;align-content:center;cursor:pointer;font-size:14px}.instruction-history summary:focus-visible{outline:2px solid currentColor;outline-offset:3px}
 .diagnostic+.diagnostic{margin-top:12px}.diagnostic.diagnostic-failure{border-color:#b91c1c}.diagnostic-failure>h3:first-child{color:#b91c1c}
 :global(.dark .hardening-details .diagnostic.diagnostic-failure){border-color:#f87171}:global(.dark .hardening-details .diagnostic-failure>h3:first-child){color:#f87171}
 .action-history{list-style:none;padding:0}.action-history li{padding:8px 0}.action-history time{color:#737373;font-size:12px;font-variant-numeric:tabular-nums}.action-history p{margin:4px 0}
 h2{font-size:20px;font-weight:600;margin:0}h3{font-size:14px;font-weight:600;margin:16px 0 8px}p,dl,li{font-size:14px;line-height:1.6;overflow-wrap:anywhere}p{color:#525252;margin:8px 0}dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:8px 16px;margin:16px 0}dt{color:#525252}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}.checks{padding:0;list-style:none;margin:16px 0}.checks li{padding:12px 0;border-top:1px solid #e5e5e5}.checks li>div{display:flex;justify-content:space-between;gap:12px}.checks strong{font-size:13px;font-weight:500}.diagnostic{border:1px solid #d4d4d4;padding:0 16px 8px;border-radius:8px}.verified{color:#166534}.retry,.needs-maintenance{color:#92400e}.failure{color:#b91c1c}footer{border-top:1px solid #e5e5e5;padding-top:12px}button{display:block;margin-left:auto;min-height:44px;padding:8px 16px;border:1px solid #d4d4d4;border-radius:6px;background:transparent;color:inherit;font-size:14px}button:focus-visible{outline:2px solid currentColor;outline-offset:3px}
 :global(.dark .hardening-details){background:#171717;color:#f5f5f5;border-color:#525252}:global(.dark .hardening-details p),:global(.dark .hardening-details dt){color:#bdbdbd}:global(.dark .hardening-details .checks li),:global(.dark .hardening-details footer){border-color:#404040}:global(.dark .hardening-details .diagnostic),:global(.dark .hardening-details button){border-color:#525252}:global(.dark .hardening-details .verified){color:#4ade80}:global(.dark .hardening-details .retry),:global(.dark .hardening-details .needs-maintenance){color:#fbbf24}:global(.dark .hardening-details .failure){color:#f87171}
+:global(.dark .hardening-details .action-history time){color:#bdbdbd}
 @media(max-width:480px){.hardening-details{padding:18px}dl{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:8px}}
 </style>

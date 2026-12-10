@@ -5,6 +5,7 @@ import ts from 'typescript'
 import { SECURITY_HARDENING_REVISION, hardeningDiagnostic, hardeningFailure, hardeningPhaseLabel, hardeningReason } from '../src/lib/security-hardening.js'
 import { HOST_MAINTENANCE_REVISION, readHostMaintenanceIntent } from '../src/lib/host-maintenance-plan.js'
 import { HOST_KERNEL_MAINTENANCE_RECIPE, HOST_KERNEL_STATE_REVISION, readHostKernelInspection, readHostKernelIntent } from '../src/lib/host-kernel-maintenance-plan.js'
+import { hostInstructionPublicView, hostInstructionLogContent, hostInstructionFailureReason } from '../src/lib/host-maintenance-instruction-diagnostics.js'
 import { zhCN, en, zhTW } from '../../client/src/locales/security-hardening.js'
 
 // Evaluate the actual pure gate/view bodies, excluding imports and DB-only
@@ -256,6 +257,19 @@ for(const [name,messages] of Object.entries(locales)) test(`${name}: every fixed
 })
 console.log(`Three-language diagnostic contract: ${fixedCodes.length} fixed codes and all field/next-action keys passed`)
 
+test('instruction snapshots expose only safe status and keep exact-host durable history',()=>{
+  const task={status:'blocked',attempts:6,requestedAt:new Date(at),startedAt:null,nextAttemptAt:new Date(at),error:'HARDENING_KERNEL_CHANNEL_UPGRADE_REQUIRED',
+    credentialHash:'private-sentinel',instruction:{secret:'private-sentinel'},leaseToken:'private-sentinel'}
+  const events=[{action:'instruction_blocked',content:hostInstructionLogContent(93,'blocked',6,task.error),createdAt:new Date(at)},
+    {action:'instruction_retry',content:hostInstructionLogContent(930,'retry',6,task.error),createdAt:new Date(at)}]
+  const view=hostInstructionPublicView(task,events,93,at)!
+  assert.equal(view.status,'blocked');assert.equal(view.attempts,6);assert.equal(view.history.length,1)
+  assert.equal(view.reason,task.error);assert.doesNotMatch(JSON.stringify(view),/private-sentinel|credentialHash|instruction"|leaseToken/)
+  assert.equal(hostInstructionPublicView(null,events,93,at)?.status,'none')
+  assert.equal(hostInstructionPublicView(null,[],93,at),null)
+  assert.equal(hostInstructionFailureReason(Error('https://private-sentinel/?token=private-sentinel')),'HARDENING_CHECK_FAILED')
+})
+
 // Run the real setup helpers and Vue computed/watch behavior without a DOM or
 // a server. Timers and the one existing administrative read are controlled.
 const clientRequire=createRequire(new URL('../../client/package.json',import.meta.url)),vue=clientRequire('vue')
@@ -267,19 +281,39 @@ function controller(initial=hardeningPublicView({...receipt,maintenance:kernelIn
   const authSnapshot={aligned:true,current:()=>true},deactivated:Array<()=>void>=[],unmounted:Array<()=>void>=[]
   let closes=0,timers=0
   let read=async (_hostId:number)=>({hostId:93,...initial})
+  let retry=async (hostId:number)=>({hostId,queued:true}),writes=0
   const scope=vue.effectScope()
-  const context=scope.run(()=>new Function('exports','computed','onMounted','onBeforeUnmount','onDeactivated','ref','watch','useI18n','useRoute','useAuthStore',
+  const context=scope.run(()=>new Function('exports','computed','nextTick','onMounted','onBeforeUnmount','onDeactivated','ref','watch','useI18n','useRoute','useAuthStore',
     'useDialogFocus','api','defineProps','defineEmits','window','setTimeout','clearTimeout',javascript(script!) +
-    ';return {report,failed,loading,now,heartbeatState,inventoryState,recordedInventory,recordedHostStatus,heartbeatDiagnostics,duration,count,correlation,nextAction,current,refresh,close}')(
-    {},vue.computed,()=>{},(fn:()=>void)=>unmounted.push(fn),(fn:()=>void)=>deactivated.push(fn),vue.ref,vue.watch,
+    ';return {report,failed,loading,now,heartbeatState,inventoryState,recordedInventory,recordedHostStatus,heartbeatDiagnostics,duration,count,correlation,nextAction,current,refresh,close,instructionQueue,instructionState,retrying,retryFailed,retryInstruction}')(
+    {},vue.computed,vue.nextTick,()=>{},(fn:()=>void)=>unmounted.push(fn),(fn:()=>void)=>deactivated.push(fn),vue.ref,vue.watch,
     ()=>({t:(key:string)=>key.split('.').slice(1).reduce((value:any,part:string)=>value?.[part],zhCN) || key,
       te:(key:string)=>typeof key.split('.').slice(1).reduce((value:any,part:string)=>value?.[part],zhCN)==='string',locale:vue.ref('zh-CN')}),
-    ()=>route,()=>Object.assign(auth,{captureAuthentication:()=>authSnapshot}),()=>{}, {hostOnboarding:{securityHardening:(hostId:number)=>read(hostId)}},
+    ()=>route,()=>Object.assign(auth,{captureAuthentication:()=>authSnapshot}),()=>{}, {hostOnboarding:{securityHardening:(hostId:number)=>read(hostId),retryMaintenanceInstruction:(hostId:number)=>{writes++;return retry(hostId)}}},
     ()=>props,()=>()=>{closes++},{addEventListener:()=>{},removeEventListener:()=>{}},()=>++timers,()=>{}))
   context.now.value=now
-  return {context,props,auth,route,authSnapshot,deactivated,setRead:(fn:typeof read)=>{read=fn},closes:()=>closes,timers:()=>timers,
+  return {context,props,auth,route,authSnapshot,deactivated,setRead:(fn:typeof read)=>{read=fn},setRetry:(fn:typeof retry)=>{retry=fn},writes:()=>writes,closes:()=>closes,timers:()=>timers,
     dispose:()=>{unmounted.forEach(fn=>fn());scope.stop()}}
 }
+await asyncTest('actual setup: retry is single, retains failed reads and cannot update a changed route',async()=>{
+  const blocked=hostInstructionPublicView({status:'blocked',attempts:6,requestedAt:new Date(at),startedAt:null,nextAttemptAt:new Date(at),error:'HOST_MAINTENANCE_INSTRUCTION_BLOCKED'},[],93,at)
+  const initial={...hardeningPublicView(receipt),instructionQueue:blocked} as any
+  const app=controller(initial)
+  let release!:(value:{hostId:number;queued:boolean})=>void
+  app.setRetry(()=>new Promise(resolve=>{release=resolve}))
+  const first=app.context.retryInstruction();await app.context.retryInstruction()
+  assert.equal(app.writes(),1);assert.equal(app.context.retrying.value,true)
+  release({hostId:93,queued:true});await first;assert.equal(app.context.retrying.value,false)
+  app.setRetry(async()=>{throw Error('private-sentinel')});await app.context.retryInstruction()
+  assert.equal(app.context.retryFailed.value,true);assert.equal(app.context.report.value.instructionQueue.attempts,6)
+  app.dispose()
+  const changed=controller(initial)
+  changed.setRetry(()=>new Promise(resolve=>{release=resolve}))
+  const pending=changed.context.retryInstruction();changed.route.fullPath='/admin/another-host'
+  const polls=changed.timers();release({hostId:93,queued:true});await pending
+  assert.equal(changed.timers(),polls);assert.equal(changed.context.current(),false)
+  changed.dispose()
+})
 test('actual setup: absent context is unknown, never inferred from a hardening receipt',()=>{
   const app=controller(hardeningPublicView(receipt))
   assert.equal(app.context.heartbeatState.value,'unknown')

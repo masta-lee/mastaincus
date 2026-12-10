@@ -1,4 +1,4 @@
-/** Real admin client and dialog; only authentication/read APIs use local fixtures. */
+/** Real admin client and dialog; authentication/status/retry APIs use local fixtures. */
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -18,8 +18,11 @@ process.env.TASTE_SKILL_TMP=resolve(out,'profiles');process.env.NODE_ENV='test'
 process.env.DATABASE_URL='postgresql://fixture:fixture@127.0.0.1:1/maintenance_ui_pool_test'
 process.env.JWT_SECRET=randomBytes(32).toString('hex');process.env.VITE_APP_ENTRY='admin';process.env.VITE_API_BASE_URL='/api'
 const {hardeningPublicView}=await import('../src/lib/hardening-view.js')
+const {hostInstructionPublicView,hostInstructionLogContent}=await import('../src/lib/host-maintenance-instruction-diagnostics.js')
 const {closePrismaDatabase}=await import('../src/db/prisma.js')
 const uuid='11111111-1111-4111-8111-111111111111',hash='a'.repeat(64),plan={status:'available',branch:'3.24',flavor:'linux-virt',bootloader:'grub',runningRelease:'6.18.58-0-virt',installedVersion:'6.18.58-r0',candidateVersion:'6.18.66-r0',candidateRelease:'6.18.66-0-virt',planHash:hash,reason:null}
+let queueEnabled=false,queuePaused=true,failedRetry=false,retryRequests=0,releaseRetry:(()=>void)|undefined
+const queueHistory:Array<{action:string;content:string;createdAt:Date}>=[]
 function report(){
   const now=Date.now(),at=new Date(now).toISOString(),startedAt=new Date(now-60000).toISOString()
   const value=hardeningPublicView({revision:SECURITY_HARDENING_REVISION,status:'verified',phase:'finished',checkedAt:at,nextCheckAt:new Date(now+86400000).toISOString(),
@@ -28,6 +31,8 @@ function report(){
   const attempt={attempt:1,channel:'primary',startedAt:at,statusCode:200,connectionReused:false,requestId:'a'.repeat(16),timings:{dnsMs:0,tcpMs:2,tlsMs:5,firstByteMs:9,readMs:1,totalMs:18}}
   const round={startedAt:at,attempts:1,channel:'primary',totalMs:18,attemptDetails:[attempt]}
   return{hostId:93,...value,heartbeat:{lastSeenAt:new Date(now-30000).toISOString(),status:'online',observedAt:at},readiness:{stock:'unavailable',observedAt:at},
+    instructionQueue:queueEnabled?hostInstructionPublicView({status:queuePaused?'blocked':'pending',attempts:queuePaused?6:0,requestedAt:new Date(now-60000),startedAt:null,
+      nextAttemptAt:new Date(now+30000),error:queuePaused?'HOST_MAINTENANCE_INSTRUCTION_BLOCKED':null},queueHistory,93,at):null,
     heartbeatDiagnostics:{version:1,consecutiveFailures:0,last:round,lastFailure:{...round,startedAt:new Date(now-120000).toISOString(),failureStage:'dns',failureCode:'timeout'},lastServer:{version:1,requestId:'b'.repeat(16),timings:{signature:1,nonce:2,heartbeatCommit:4,optionalInstructions:0,total:9}}}}
 }
 function inventory(){const r=report();return{id:93,name:'#93 新加坡 · 本地验证',accountLabel:null,publicIp:null,managementAddress:'fixture-local',countryCode:'SG',machineGroup:'OCI',regionGroup:'新加坡',architecture:'x86_64',status:'online',isInstalled:true,instanceCount:0,agentLastSeenAt:r.heartbeat.lastSeenAt,machineGroupId:1,regionGroupId:1,resourcePreset:'E2',customerDiskGiB:30,cpuAllowanceMax:200,memoryMax:768,storageSize:34,resourceSnapshot:null,singleTenant:true,stock:'unavailable',sellReason:'not-ready',instances:[],securityHardening:r,portProtocol:{requested:'tcp_udp',applied:'tcp_udp',status:'applied'}}}
@@ -41,6 +46,13 @@ api.get('/api/system-config/public',async()=>({brandName:'OCI',brandSubtitle:'�
 api.get('/api/avatar/*',async(_r,reply)=>reply.type('image/svg+xml').send('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="gray"/></svg>'))
 api.get('/api/host-onboarding/inventory',async()=>({hosts:[inventory()],total:1,page:1,pageSize:20,machineGroups:['OCI'],regionGroups:['新加坡'],groups:[{id:1,name:'OCI',counts:{total:1,available:0,assigned:0,unavailable:1},regions:[{id:1,machineGroupId:1,name:'新加坡',countryCode:'SG',counts:{total:1,available:0,assigned:0,unavailable:1}}]}],summary:{total:1,available:0,assigned:0,unavailable:1},ungrouped:{total:0,available:0,assigned:0,unavailable:0},sellable:0}))
 api.get('/api/hosts/93/security-hardening',async(_r,reply)=>{reads++;return failedRead?reply.code(503).send({code:'LOCAL_FIXTURE_READ_FAILED'}):report()})
+api.post('/api/hosts/93/security-hardening/instruction-retry',async(_r,reply)=>{
+  retryRequests++
+  if(failedRetry)return reply.code(503).send({code:'HOST_MAINTENANCE_INSTRUCTION_RETRY_UNAVAILABLE'})
+  await new Promise<void>(resolve=>{releaseRetry=resolve})
+  queuePaused=false;queueHistory.unshift({action:'instruction_retry',content:hostInstructionLogContent(93,'retry',6,'HOST_MAINTENANCE_INSTRUCTION_BLOCKED'),createdAt:new Date()})
+  return{hostId:93,queued:true}
+})
 api.get('/api/hosts/abuse-policy',async(_r,reply)=>reply.code(503).send({code:'LOCAL_FIXTURE_POLICY_UNAVAILABLE'}))
 api.setNotFoundHandler(async(request,reply)=>request.method==='GET'?{success:true,total:0,page:1,pageSize:20,groups:[],hosts:[],batches:[],retirements:[],configured:false,summary:{scanStatus:'pending',unresolved:0,recovering:0,affectedInstances:null,deliveryFailures:0},incidents:[],items:[],data:[],messages:[],notifications:[],enabled:true}:reply.code(405).send({code:'FIXTURE_WRITE_FORBIDDEN'}))
 await api.listen({host:'127.0.0.1',port:0})
@@ -91,7 +103,45 @@ try{
     assert.ok(await page.eval(()=>document.querySelector('dialog[open] details')!.textContent!.includes('0 ms')))
     await key(page,'Escape','Escape',27);await until(()=>page.eval(()=>!document.querySelector('dialog[open]')))
     assert.equal(await page.eval(()=>document.activeElement?.getAttribute('title')),text.detail)
-    frames.push({locale,theme,width,...metrics,inspection});await page.close()
+    queueEnabled=true;queuePaused=true;failedRetry=true;queueHistory.length=0
+    queueHistory.push({action:'instruction_blocked',content:hostInstructionLogContent(93,'blocked',6,'HOST_MAINTENANCE_INSTRUCTION_BLOCKED'),createdAt:new Date()})
+    await page.eval((title:string)=>Array.from(document.querySelectorAll('button')).find(b=>b.title===title)!.click(),text.detail)
+    await until(()=>page.eval(()=>!!document.querySelector<HTMLButtonElement>('dialog[open] [data-instruction-retry]:not(:disabled)')))
+    const queued=await page.eval(()=>{
+      const section=document.querySelector<HTMLElement>('dialog[open] [data-hardening-instructions]')!,button=section.querySelector<HTMLButtonElement>('[data-instruction-retry]')!
+      return{state:section.querySelector('strong')!.textContent,text:section.textContent!,retryHeight:button.getBoundingClientRect().height,
+        overflow:Array.from(section.querySelectorAll<HTMLElement>('p,dl,dd,h3,summary,button')).filter(el=>el.clientWidth>0&&el.scrollWidth>el.clientWidth+1).map(el=>el.tagName)}
+    })
+    assert.equal(queued.state,text.instructionStates.blocked);assert.ok(queued.text.includes(text.instructionHistory));assert.ok(queued.retryHeight>=44);assert.deepEqual(queued.overflow,[])
+    const queueInspection=await page.eval((source:string)=>new Function('return ('+source+')()')(),componentProbe)
+    assert.deepEqual(queueInspection.color.lowContrast,[],`paused queue contrast: ${locale}/${theme}/${width}`)
+    await page.eval(()=>document.querySelector<HTMLElement>('dialog[open] [data-hardening-instructions] summary')!.focus());await key(page,'Enter','Enter',13)
+    await until(()=>page.eval(()=>!!document.querySelector('dialog[open] .instruction-history[open]')))
+    await page.eval(()=>document.querySelector<HTMLElement>('dialog[open] [data-instruction-retry]')!.focus());await key(page,'Enter','Enter',13)
+    await until(()=>page.eval(()=>!!document.querySelector('dialog[open] [data-hardening-instructions] [role="alert"]')))
+    assert.ok(await page.eval((message:string)=>document.querySelector('dialog[open] [data-hardening-instructions]')!.textContent!.includes(message),text.instructionRetryFailed))
+    assert.equal(await page.eval(()=>document.querySelector('dialog[open] [data-hardening-instructions] strong')!.textContent),text.instructionStates.blocked)
+    assert.ok(await page.eval(()=>document.querySelector('dialog[open] [data-hardening-instructions]')!.textContent!.includes('6 / 6')))
+    await page.screenshot({path:resolve(out,`queue-failure-${locale}-${theme}-${width}.png`),format:'png'})
+    failedRetry=false;releaseRetry=undefined;const previousRetries=retryRequests
+    await page.eval(()=>document.querySelector<HTMLElement>('dialog[open] [data-instruction-retry]')!.focus());await key(page,'Enter','Enter',13)
+    await until(()=>Promise.resolve(!!releaseRetry))
+    assert.equal(await page.eval(()=>document.querySelector<HTMLButtonElement>('dialog[open] [data-instruction-retry]')!.disabled),true)
+    await page.eval(()=>document.querySelector<HTMLButtonElement>('dialog[open] [data-instruction-retry]')!.click())
+    assert.equal(retryRequests,previousRetries+1,'a pending retry cannot send a second write')
+    releaseRetry!();releaseRetry=undefined
+    await until(()=>page.eval((state:string)=>document.querySelector('dialog[open] [data-hardening-instructions] strong')?.textContent===state,text.instructionStates.pending))
+    await until(()=>page.eval(()=>document.activeElement===document.querySelector('dialog[open] [data-hardening-instructions] .instruction-actions button')))
+    assert.equal(await page.eval((reason:string)=>Array.from(document.querySelectorAll('dialog[open] [data-hardening-instructions] > p')).some(p=>p.textContent===reason),text.instructionReasons.HOST_MAINTENANCE_INSTRUCTION_BLOCKED),false)
+    assert.ok(await page.eval((reason:string)=>document.querySelector('dialog[open] .instruction-history')!.textContent!.includes(reason),text.instructionReasons.HOST_MAINTENANCE_INSTRUCTION_BLOCKED))
+    assert.equal(await page.eval(()=>!!document.querySelector('dialog[open] [data-instruction-retry]')),false)
+    assert.equal(await page.eval(()=>document.querySelector('dialog[open] [data-hardening-readiness] strong')!.textContent),text.readinessStates.unavailable)
+    assert.ok(await page.eval((reason:string)=>document.querySelector('dialog[open] [data-hardening-diagnostic]')!.textContent!.includes(reason),text.reasons.HARDENING_KERNEL_PACKAGE_INVENTORY_CHANGED))
+    await page.screenshot({path:resolve(out,`queue-resumed-${locale}-${theme}-${width}.png`),format:'png'})
+    await key(page,'Escape','Escape',27);await until(()=>page.eval(()=>!document.querySelector('dialog[open]')))
+    assert.equal(await page.eval(()=>document.activeElement?.getAttribute('title')),text.detail)
+    queueEnabled=false
+    frames.push({locale,theme,width,...metrics,inspection,queue:{...queued,inspection:queueInspection,retryFailureRetained:true,singleRetry:true,originalMaintenanceRetained:true}});await page.close()
     console.log(`Maintenance UI ${locale}/${theme}/${width} passed`)
   }
   const page=await browser.newPage({width:390,height:844,mobile:true,reducedMotion:true})
@@ -105,7 +155,7 @@ try{
   await page.screenshot({path:resolve(out,'retained-failure-dark-390.png'),format:'png'});failedRead=false
   await page.eval(async()=>{const element=document.querySelector('dialog[open]') as any;await element.__vueParentComponent.setupState.refresh()})
   await until(()=>page.eval(()=>!!document.querySelector('[data-hardening-heartbeat-diagnostics]')&&!document.querySelector('dialog[open] [role="alert"]')))
-  await writeFile(resolve(out,'receipt.json'),JSON.stringify({scope:'real admin app/dialog, local authentication and read fixtures, no PG/host/production',frames,reads,readFailureRetained:true,keyboardAndFocus:true},null,2))
-  console.log('PASS 18 real Chrome views: three locales, 1440/768/390px, light/dark, 44px close, timing disclosure keyboard, Escape focus, failed read retention and recovery; '+out)
+  await writeFile(resolve(out,'receipt.json'),JSON.stringify({scope:'real admin app/dialog, local authentication/status/retry fixtures, no PG/host/production',frames,reads,retryRequests,readFailureRetained:true,keyboardAndFocus:true},null,2))
+  console.log('PASS 18 real Chrome views: three locales, 1440/768/390px, light/dark, 44px close/retry, timing/history keyboard, Escape focus, failed read/retry retention, single pending retry and original maintenance protection; '+out)
 }catch(error){if(activePage){await activePage.screenshot({path:resolve(out,'failed-ui.png'),format:'png'}).catch(()=>{});console.log(JSON.stringify({requests,visible:await activePage.eval(()=>({path:location.pathname,text:document.body.innerText.slice(0,1800),errors:(window as any).__maintenanceTestErrors})).catch(()=>null)}))}throw error
-}finally{failedRead=false;await browser?.close();await vite.close();await api.close();await closePrismaDatabase()}
+}finally{failedRead=false;releaseRetry?.();await browser?.close();await vite.close();await api.close();await closePrismaDatabase()}
