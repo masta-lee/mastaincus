@@ -367,8 +367,11 @@ func TestNativeCompatibilityAutomaticReload(t *testing.T) {
 		if readErr != nil || string(beforeLegacy) != string(afterLegacy) {
 			t.Fatal("same-generation recovery rewrote the original journal")
 		}
-		if current, readErr := os.ReadFile("/run/incus/incusd.pid"); readErr != nil || string(current) != string(raw) {
+		if current, readErr := os.ReadFile("/run/incus/incusd.pid"); readErr != nil || strings.TrimSpace(string(current)) != strconv.Itoa(pid) {
 			t.Fatal("old generation recovery changed the running original daemon")
+		}
+		if current, err := compatProcessStart(pid); err != nil || current != start {
+			t.Fatal("old generation recovery replaced the original process identity", err)
 		}
 	}
 	if os.Getenv("INCUDAL_COMPAT_RELOAD_SCENARIO") == "prepared-resume" {

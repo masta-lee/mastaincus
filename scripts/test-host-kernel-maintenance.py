@@ -6214,6 +6214,32 @@ class KernelCopyDescriptorFilesystemTests(KernelModuleBackupDirectoryFilesystemT
         apparmor_module.kernel_copy_bind(module.__dict__)
         return result
 
+    def test_directory_cache_remains_bounded_without_permanent_slow_fallback(self):
+        stack,root,source,target,manifest=self.fixture()
+        with stack:
+            paths=[]
+            for index in range(300):
+                directory=source/('branch-'+str(index));directory.mkdir(mode=0o755)
+                path=directory/'original.ko';path.write_bytes(b'original-module');path.chmod(0o644);paths.append(path)
+            fallbacks=[];original=module.file_proof
+            def fallback(*args,**kwargs):
+                fallbacks.append(args[0]);return original(*args,**kwargs)
+            before=len(os.listdir('/proc/self/fd'))
+            reader,close=apparmor_module.kernel_copy_file_reader(module.__dict__,fallback)
+            try:
+                for path in paths:
+                    self.assertEqual(reader(path),original(path))
+                    self.assertLessEqual(len(os.listdir('/proc/self/fd')),before+257)
+                self.assertEqual(fallbacks,[],'exhausting old cached branches must not force every later read through the slow path')
+                old=paths[0].stat();paths[0].write_bytes(b'changed-module');os.utime(paths[0],ns=(old.st_atime_ns,old.st_mtime_ns))
+                self.assertEqual(reader(paths[0]),original(paths[0]))
+                paths[0].parent.chmod(0o777)
+                with patch.object(apparmor_module,'kernel_fd_file',side_effect=AssertionError('untrusted ancestor cannot read data')):
+                    with self.assertRaisesRegex(ValueError,'HARDENING_KERNEL_UNTRUSTED_PATH'):reader(paths[0])
+            finally:
+                paths[0].parent.chmod(0o755);close()
+            self.assertEqual(len(os.listdir('/proc/self/fd')),before)
+
     def test_every_read_hashes_actual_bytes_even_when_mtime_is_restored(self):
         stack,root,source,target,manifest=self.fixture()
         with stack:

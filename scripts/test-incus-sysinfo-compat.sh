@@ -25,6 +25,10 @@ fi
 INCUDAL_LEGACY_WORLD_NATIVE_TEST=disposable /out/provisioning-test -test.run '^TestNativeLegacyWorld' -test.v
 test ! -e /etc/incudal-onboarding-id
 test ! -e /var/lib/incudal-hardening/agent-maintenance-v2.json
+if test "${INCUDAL_COMPAT_RELOAD_SCENARIO:-}" = empty-pool; then
+  printf '33333333-3333-4333-8333-333333333333\n' > /etc/incudal-onboarding-id
+  chmod 600 /etc/incudal-onboarding-id
+fi
 if test -n "${INCUDAL_NATIVE_OLD_DAEMON:-}"; then
   test -n "${INCUDAL_NATIVE_OLD_SHA256:-}"
   printf '%s  %s\n' "$INCUDAL_NATIVE_OLD_SHA256" "$INCUDAL_NATIVE_OLD_DAEMON" | sha256sum -c -

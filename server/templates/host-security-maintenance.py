@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Fixed host maintenance recipe. Native acceptance is required before activation.
-
-Only stdin JSON from the pinned onboarding gateway is accepted. No caller can
-provide shell text, filesystem paths, package names or replacement identities.
-"""
+"""Fixed recipes need native acceptance. Pinned gateway JSON only; no caller shell, paths, packages or identities."""
 import fcntl
 import hashlib
 import http.client
@@ -942,7 +938,11 @@ def kernel_copy_file_reader(k,original):
   if path in c:return c[path]
   held=None if path.parent==path else directory(path.parent)
   if path.parent!=path and held is None:return None
-  if len(c)==256:return None
+  if len(c)==256:
+   keep={row[0]for row in held[1]}if held else set()
+   for name in list(c):
+    if name not in keep:o.close(c.pop(name)[0])
+   if len(c)==256:return None
   parent=None if held is None else held[0]
   i=path.lstat()if parent is None else o.stat(path.name,dir_fd=parent,follow_symlinks=False);t(i)
   fd=o.open(path if parent is None else path.name,o.O_RDONLY|o.O_DIRECTORY|o.O_NOFOLLOW,**({}if parent is None else{'dir_fd':parent}))

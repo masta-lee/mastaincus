@@ -9,7 +9,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import runpy
 import shutil
 import subprocess
 import tempfile
@@ -23,7 +22,8 @@ def main():
     for path in ['/opt/incudal', '/etc/incudal-onboarding-id', '/var/lib/incudal-hardening', '/var/lib/incus/database']:
         assert not Path(path).exists(), 'existing enrollment, kernel journal or guest database is forbidden'
     fixture = Path('/fixture')
-    kernel = runpy.run_path(str(fixture / 'host-kernel-maintenance.py'), run_name='incudal_native_kernel_fixture')
+    kernel = {'__name__': 'incudal_native_kernel_fixture'}
+    exec(compile((fixture / 'host-kernel-maintenance.py').read_text(), 'incudal_native_kernel_fixture', 'exec'), kernel)
     spec = importlib.util.spec_from_file_location('incudal_native_reconciliation', fixture / 'host-kernel-reconciliation.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -46,6 +46,7 @@ def main():
     original_state = module.encoded(state)
     with tempfile.TemporaryDirectory(prefix='incudal-kernel-apk-native-', dir='/root') as scratch:
         root = Path(scratch)
+        kernel['ROOT'] = root
         kernel['run_directory'] = lambda _: root
         record = root / 'synthetic-original-journal.json'
         kernel['atomic'](record, original_state)

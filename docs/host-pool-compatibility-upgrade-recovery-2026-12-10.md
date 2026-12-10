@@ -53,3 +53,9 @@
 Agent预览终态6成功/2失败/发行skip：两个新增native APK容器缺`/boot`，在原资源检查中退出，尚未进入取包/验签。仅补齐一次性容器目录，真实资源/签名/精确版本检查保持。组件原生终态2构建成功/12运行失败：原legacy-world夹具完成迁移后移除临时节点身份却留着自己的finished tools writer，后续Incus维护正确报`HOST_MAINTENANCE_JOURNAL_CONFLICT`。仅在明确disposable、原writer不存在的夹具里，核自己的完整finished legacy-world记录后移除该测试记录，再移除临时身份；原生产身份与journal守卫不改。首轮完整失败日志和终态保留，其他原CI/预览/内核仍跟进，不把这些失败抹除或标绿。
 
 同时经原SSH pin在#93实际执行生产`prove_package_drift`，所有下载/证明只放独立`/root` scratch，原内核/owner/Incus记录只读。libseccomp2.6.2-r0、sqlite-libs3.54.1-r0、xz及xz-libs5.8.5-r0四项原生签名、精确归档和当前文件全部通过，原文件和完整已安装清单保持；原kernel仍reboot-intent且当前boot不同，未宣称原内核恢复已完成。首个缺stderr的诊断返回READ_ONLY_RESULT_INVALID，保留；补有限私密stderr的第二个诊断自然0，proof SHA为e5496e502dd1970a8c3f4709fc892688ece943235042e4c796afd2813e49d069。准备最小夹具修正后，继续核新完整来源的必要CI/发行门槛。
+
+## a3f852ba与原生边界收口
+
+cd6daf17源码CI最终30/30成功、具名预览49成功/发行skip；原ARM内核在pre-rollback的59秒请求末尾过期，原AMD成功、ARM失败及日志保持。最小夹具修正来源a3f852baf1cc46c7a815e6f753c49636c637cd2d已推送：Agent48568018373仍6成功/2资源目录漏项失败/发行skip；资源检查读取模块全局ROOT，不能只改run_directory，本次将整个synthetic kernel namespace固定到自己的scratch，真实根/boot/scratch资源检查保留。组件48568026214的10成功/4失败已核：空机主测试及原服务Incus中断接续均实际通过，后续musl测试缺自己的临时登记；上一代恢复测试把已规范化PID文件与带换行旧内容作字节比较，原journal实际保持。空机夹具在已核无身份/原writer后提供固定临时登记贯穿后续测试；PID比较规范数字并再核原process start，客户/原目标/身份检查不放宽。
+
+a3f原ARM在prepare-activation的stage_boot末尾再次HARDENING_REQUEST_EXPIRED，59秒、20分钟原准备预算及重启屏障不改。核出目录FD缓存满256后对后续所有路径永久回退；本次关闭不再使用的目录FD、保留当前完整祖先链再继续有界缓存，不缓存内容或省略逐次hash/前后身份/权限检查。新增300目录、FD上限/关闭、内容变化/恢复mtime及不可信祖先回归；Windows340控制自然0（135条件skip保留）。在#93独立scratch的真实320目录对比：旧67回退、新0回退，CPU112.13→79.83ms；wall149.89→182.30ms，两方FD与原文件保持，不能把该AMD短样本说成ARM TCG或完整准备已通过。host-security模板65516B、kernel130926B仍在64/128KiB原上限内；原生双架构与新完整来源CI/预览继续。
