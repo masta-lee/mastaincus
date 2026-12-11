@@ -140,6 +140,29 @@ assert.ok(read('scripts/smoke-legacy-online-upgrade.sh').includes('stage=actual-
   'both v18 clean baselines must exercise the installed candidate CLI against a real signed release with ordinary PATH and preserved identity')
 
 const cliDrill = read('scripts/smoke-current-cli-online-update.mjs')
+const cliTrace = cliDrill.match(/const releaseTrace = `([\s\S]*?)`\r?\nconst tracedNodeOptions/)?.[1]
+assert.ok(cliTrace, 'actual CLI transport diagnostics must remain independently verifiable')
+for (const failure of [null, Object.assign(new Error('DO_NOT_EMIT_MESSAGE'), { code: 'ECONNRESET' }),
+  Object.assign(new Error('DO_NOT_EMIT_MESSAGE'), { code: 'DO_NOT_EMIT_CODE' })]) {
+  const calls = [], messages = []
+  const response = Object.freeze({ status: 403, body: 'DO_NOT_EMIT_BODY' })
+  const signal = new AbortController().signal
+  const options = Object.freeze({ headers: Object.freeze({ authorization: 'DO_NOT_EMIT_TOKEN' }), signal })
+  const input = 'https://api.github.com/repos/masta-lee/mastaincus/releases/tags/v1.8.18'
+  const scope = { URL, console: { error: message => messages.push(message) }, fetch: async (...args) => {
+    calls.push(args); if (failure) throw failure; return response
+  } }
+  runInNewContext(cliTrace, scope, { timeout: 1000 })
+  if (failure) await assert.rejects(scope.fetch(input, options), error => error === failure)
+  else assert.equal(await scope.fetch(input, options), response)
+  assert.equal(calls.length, 1); assert.equal(calls[0][0], input); assert.equal(calls[0][1], options)
+  assert.equal(calls[0][1].signal, signal)
+  assert.equal(messages.length, 1)
+  assert.ok(!messages[0].includes('DO_NOT_EMIT') && !messages[0].includes(input), 'trace cannot disclose bodies, credentials, URLs or arbitrary exception text')
+  const diagnostic = JSON.parse(messages[0].slice('CLI_RELEASE_TRANSPORT '.length))
+  assert.deepEqual(diagnostic, failure ? { route: 'release-metadata', errorCode: failure.code === 'ECONNRESET' ? 'ECONNRESET' : 'transport-error' } :
+    { route: 'release-metadata', status: 403 })
+}
 const cliAppResolver = cliDrill.match(/^async function installedAppDir\([\s\S]*?^\}/m)?.[0]
 assert.ok(cliAppResolver)
 for (const scenario of ['atomic', 'flat', 'denied', 'loop', 'outside', 'flat-link']) {

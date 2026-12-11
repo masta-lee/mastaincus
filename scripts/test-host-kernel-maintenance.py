@@ -6015,7 +6015,8 @@ class KernelNativeInspectionRetryTests(unittest.TestCase):
         self.calls, self.output = [], io.StringIO()
         self.subject = types.SimpleNamespace(execute=self.execute, fail=module.fail)
         namespace = {'module': self.subject, 'time': types.SimpleNamespace(time=lambda: 123),
-                     'json': json, 'sys': types.SimpleNamespace(stderr=self.output), 're': re}
+                     'json': json, 'sys': types.SimpleNamespace(stderr=self.output), 're': re, 'uuid': uuid}
+        self.namespace = namespace
         exec(compile(ast.Module(body=[node], type_ignores=[]), 'native-inspection-retry', 'exec'), namespace)
         self.inspect = namespace['inspect_native_source']
         self.responses = []
@@ -6035,11 +6036,15 @@ class KernelNativeInspectionRetryTests(unittest.TestCase):
         for reason in ['HARDENING_KERNEL_STEP_TIMEOUT', 'HARDENING_REQUEST_EXPIRED']:
             self.calls.clear(); self.output.seek(0); self.output.truncate()
             self.responses = [self.blocked(reason), self.blocked('HARDENING_KERNEL_SOURCE_PREPARED'), available]
-            result, step = self.inspect(self.wire)
+            result, step, selected = self.inspect(self.wire)
             self.assertEqual((result, step), (available, 1))
             self.assertEqual(len(self.calls), 3); self.assertEqual(self.wire, original)
+            self.assertEqual(len({call['requestId'] for call in self.calls}), 3)
+            self.assertEqual(selected, self.calls[-1], 'prepare must bind the accepted inspection request')
             for call in self.calls:
-                self.assertEqual(call, {**original, 'expiresAt': 123000 + 59000})
+                self.assertEqual({key: value for key, value in call.items() if key != 'requestId'},
+                                 {key: value for key, value in {**original, 'expiresAt': 123000 + 59000}.items() if key != 'requestId'})
+            self.assertEqual(self.calls[0]['requestId'], original['requestId'])
             self.assertEqual(self.output.getvalue().count('E04_NATIVE_INSPECTION_RETRY '), 1)
 
     def test_persistent_timeout_exits_after_six_calls_with_original_reason(self):
@@ -6054,6 +6059,27 @@ class KernelNativeInspectionRetryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_SOURCE_PREPARED$'):
             self.inspect(self.wire)
         self.assertEqual(len(self.calls), 2); self.assertEqual(self.output.getvalue(), '')
+
+    def test_retry_obeys_actual_source_cache_request_replay_guard(self):
+        with KernelSourcePrefixTests().fixture() as flow:
+            self.namespace['time'] = module.time
+            def execute(current):
+                self.calls.append(copy.deepcopy(current))
+                try: candidate = flow.invoke(current)
+                except ValueError as error:
+                    return self.blocked(str(error))
+                return {'phase': 'inspected', 'plan': {'status': 'available', 'candidateVersion': candidate}}
+            self.subject.execute = execute
+            before = copy.deepcopy(flow.value)
+            result, step, selected = self.inspect(flow.value)
+            self.assertEqual(result['plan']['candidateVersion'], '6.12.118-r0')
+            self.assertEqual(step, 1); self.assertEqual(len(self.calls), 2)
+            self.assertNotEqual(self.calls[0]['requestId'], self.calls[1]['requestId'])
+            self.assertEqual(selected, self.calls[1]); self.assertEqual(flow.value, before)
+            source = module.strict_json(flow.path.read_bytes())
+            self.assertEqual(source['sourceRequestId'], self.calls[0]['requestId'])
+            self.assertFalse((flow.fs.root / 'kernel-maintenance.json').exists())
+            self.assertEqual(flow.calls, ['signed-source'])
 
     def test_security_or_plan_refusals_and_direct_exceptions_never_retry(self):
         for reason in ['HARDENING_IDENTITY_CHANGED', 'HARDENING_KERNEL_PACKAGE_PLAN_CHANGED',

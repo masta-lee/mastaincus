@@ -508,11 +508,13 @@ if not module.VERSION.fullmatch(expected):
     module.fail('HARDENING_KERNEL_NATIVE_EXPECTED_VERSION_REQUIRED')
 evidence = Path('/var/lib/incudal-kernel-native-evidence')
 def inspect_native_source(wire):
-    # Mirror the controller's later read-only retries after a bounded timeout.
-    # No active intent exists here; retain the source cache and original input.
+    # Every read-only call gets a fresh request, as in the controller. Reusing
+    # the source's request would violate its original cache replay guard.
+    # No active maintenance intent is created or reset by these inspections.
     source_step = 0
     for attempt in range(6):
-        current = {**wire, 'expiresAt': int(time.time() * 1000) + 59000}
+        current = {**wire, 'requestId': wire['requestId'] if attempt == 0 else str(uuid.uuid4()),
+                   'expiresAt': int(time.time() * 1000) + 59000}
         inspected = module.execute(current)
         if inspected['phase'] == 'inspected' and inspected['plan']['status'] == 'blocked':
             reason = inspected['plan'].get('reason')
@@ -526,7 +528,7 @@ def inspect_native_source(wire):
                 continue
             if isinstance(reason, str) and re.fullmatch(r'HARDENING_[A-Z_]{1,90}', reason):
                 module.fail(reason)
-        return inspected, source_step
+        return inspected, source_step, current
     module.fail('HARDENING_KERNEL_NATIVE_PLAN_UNAVAILABLE')
 
 
@@ -652,7 +654,7 @@ try:
                     'identityHash': module.digest(module.encoded(module.runtime_identity())), 'bootId': module.boot(),
                     'prepareHash': module.ZERO, 'recipe': module.RECIPE, 'architecture': os.uname().machine,
                     'expiresAt': int(time.time() * 1000) + 59000, 'customers': [], 'expectedPlanHash': None}
-            inspected, source_step = inspect_native_source(wire)
+            inspected, source_step, wire = inspect_native_source(wire)
             if inspected['phase'] != 'inspected' or inspected['plan']['status'] != 'available' or inspected['plan']['candidateVersion'] != expected:
                 # Preserve the actual bounded plan that triggered this refusal.
                 # No identities, hashes, paths or transport data are published.

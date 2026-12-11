@@ -46,13 +46,34 @@ const launcherFacts = (await execute('/usr/bin/systemctl', ['show', 'incudal-onl
 console.log('CLI_LAUNCHER_FACTS ' + JSON.stringify(Object.fromEntries(launcherFacts.trim().split('\n').map(line => {
   const at = line.indexOf('='); return [line.slice(0, at), line.slice(at + 1)]
 }))))
+// Observe the installed CLI's actual public transport without changing its
+// request, response, retries or TLS checks. The root worker strips NODE_OPTIONS.
+const releaseTrace = `const original=globalThis.fetch;
+globalThis.fetch=async function(...args){let route='other';try{const u=new URL(String(args[0]));
+if(u.hostname==='api.github.com')route=u.pathname.includes('/releases/tags/')?'release-metadata':'asset-api';
+else if(u.hostname==='github.com')route='release-asset';else if(u.hostname==='release-assets.githubusercontent.com')route='asset-cdn';}catch{}
+try{const response=await original.apply(this,args);console.error('CLI_RELEASE_TRANSPORT '+JSON.stringify({route,status:response.status}));return response;}
+catch(error){const code=error?.cause?.code||error?.code;console.error('CLI_RELEASE_TRANSPORT '+JSON.stringify({route,errorCode:typeof code==='string'&&/^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|UND_ERR_(SOCKET|CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT)|ABORT_ERR)$/.test(code)?code:'transport-error'}));throw error;}};`
+const tracedNodeOptions = [process.env.NODE_OPTIONS || '', '--import=data:text/javascript;base64,' + Buffer.from(releaseTrace).toString('base64')].filter(Boolean).join(' ')
 const client = new Client({ connectionString: env.DATABASE_URL })
 await client.connect()
 try {
-  const { stdout } = await execute('/usr/bin/bash', [app + '/scripts/apply-online-update.sh', 'v1.8.18'], {
-    cwd: '/opt/incudal', env: { ...process.env, PATH: rootPath, NODE_ENV: 'production', RUN_DB_CHECKS: '1' },
-    timeout: 120000, maxBuffer: 1024 * 1024
-  })
+  let stdout
+  try {
+    const result = await execute('/usr/bin/bash', [app + '/scripts/apply-online-update.sh', 'v1.8.18'], {
+      // This runner already has a repository-scoped Agent download token.
+      // Reuse it for the supported panel metadata setting in this child only;
+      // many public CI jobs otherwise share the anonymous GitHub API quota.
+      cwd: '/opt/incudal', env: { ...process.env, PATH: rootPath, NODE_ENV: 'production', RUN_DB_CHECKS: '1', NODE_OPTIONS: tracedNodeOptions,
+        SYSTEM_UPDATE_RELEASE_TOKEN: process.env.SYSTEM_UPDATE_RELEASE_TOKEN || process.env.GITHUB_TOKEN || process.env.INCUDAL_AGENT_RELEASE_TOKEN || '' },
+      timeout: 120000, maxBuffer: 1024 * 1024
+    })
+    stdout = result.stdout
+    for (const line of result.stderr.split('\n')) if (line.startsWith('CLI_RELEASE_TRANSPORT ')) console.log(line)
+  } catch (error) {
+    for (const line of String(error.stderr || '').split('\n')) if (line.startsWith('CLI_RELEASE_TRANSPORT ')) console.error(line)
+    throw error
+  }
   const response = JSON.parse(stdout)
   assert.equal(response.task.targetVersion, 'v1.8.18')
   assert.equal(response.task.fromVersion, state.candidateVersion)
