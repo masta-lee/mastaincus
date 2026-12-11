@@ -1643,11 +1643,13 @@ def signed_output_metadata(transaction):
     if candidates[baseline['config']] != baseline['artifacts'][baseline['config']]:
         fail('HARDENING_KERNEL_BOOT_ARGUMENTS_CHANGED')
     prefix = '/lib/modules/' + transaction['plan']['candidateRelease'] + '/'
+    metadata = kernel_metadata_paths(transaction['plan']['flavor'], transaction['plan']['candidateRelease']).values()
+    tree = dtb_root(transaction['plan']['flavor'])
     signed = {}
     for path, proof in transaction['payload'].items():
-        if path == dtb_root(transaction['plan']['flavor']) or path.startswith(dtb_root(transaction['plan']['flavor']) + '/'):
+        if path == tree or path.startswith(tree + '/'):
             continue
-        elif path in kernel_metadata_paths(transaction['plan']['flavor'], transaction['plan']['candidateRelease']).values():
+        elif path in metadata:
             validate_metadata_payload(path, proof, transaction['plan'])
         elif path.startswith('/boot/'):
             before = baseline['artifacts'].get(path)

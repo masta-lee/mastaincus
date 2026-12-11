@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fixed recipes need native acceptance. Pinned gateway JSON only; no caller shell, paths, packages or identities."""
+"""Fixed native recipes; pinned JSON, no caller shell or identities."""
 import fcntl
 import hashlib
 import http.client
@@ -88,7 +88,7 @@ def identity(value):
     if any(Path(path).exists() for path in ['/opt/incudal','/usr/local/sbin/incudal-onboarding-gateway',
         '/etc/incudal-onboarding-gateway','/opt/incudal-gateway','/etc/incudal-gateway']):fail('HARDENING_CONTROL_PLANE_TARGET')
 def prepare_boot(data):
-    """One unambiguous Extlinux label; keep all other boot bytes and parameters."""
+    """Preserve one Extlinux entry and all other boot bytes."""
     text=data.decode('utf-8')
     if '\x00' in text or '\r' in text:fail('HARDENING_BOOT_LAYOUT_UNSUPPORTED')
     labels=re.findall(r'^\s*LABEL\s+([^\s]+)\s*$',text,re.I|re.M)
@@ -227,8 +227,7 @@ def apparmor_tools_ready():
     return True
 
 def ensure_grub_tools(lock_fd,state,persist,allowed=lambda:None):
- # Signed official same-branch packages only. No kernel/Incus/SSH upgrade,
- # and the child retains the root maintenance lock if transport is lost.
+ # Signed same-branch dependencies retain the root lock after transport loss.
  branch='.'.join(Path('/etc/alpine-release').read_text().strip().split('.')[:2])
  if branch not in ['3.22','3.23','3.24']:fail('HARDENING_RECIPE_UNSUPPORTED')
  if Path('/sys/module/apparmor/parameters/enabled').read_text().strip() not in ['Y','N']:fail('HARDENING_APPARMOR_KERNEL_UNSUPPORTED')
@@ -236,8 +235,7 @@ def ensure_grub_tools(lock_fd,state,persist,allowed=lambda:None):
   space=os.statvfs(path)
   if space.f_flag&os.ST_RDONLY:fail('HARDENING_FILESYSTEM_READONLY')
   if space.f_bavail*space.f_frsize<134217728 or space.f_favail<512:fail('HARDENING_DISK_LOW')
- # A completed/partially installed plan must still prove its original
- # package baseline. Tool presence alone cannot bypass that transaction.
+ # Every resume rechecks the original installed-package baseline.
  plan=state.get('dependencyPlan')
  if plan is None and apparmor_tools_ready():
   allowed()
@@ -298,17 +296,14 @@ def ensure_grub_tools(lock_fd,state,persist,allowed=lambda:None):
   if not apparmor_tools_ready():fail('HARDENING_APPARMOR_TOOLS_REQUIRED')
   if plan.get('phase')=='verified':
    clean_apparmor_package_cache(signed_cache);return False
-  # Compilation is its own bounded request after installation, never
-  # shares apk's 35-second budget. Use one worker on small hosts.
+  # Compile in a separate bounded request with one worker.
   allowed()
   command(['apparmor_parser','-Q','-T','-j','1','/etc/apparmor.d'],timeout=15)
   plan['phase']='verified';persist();clean_apparmor_package_cache(signed_cache);return True
  if plan.get('phase','planned')!='planned':fail('HARDENING_APPARMOR_TOOLS_REQUIRED')
  allowed()
- # Exact add atoms persist every dependency in world and block its next
- # security revision. The persisted full plan still pins this transaction;
- # refresh one signed private index, re-simulate and add only missing
- # reviewed AppArmor package names. Administrator constraints remain fixed.
+ # Keep the pinned plan and administrator world constraints; refresh only
+ # missing reviewed dependencies from one signed private index.
  world=apparmor_world()
  if 'worldBefore'in plan:
   baseline_world=set(plan['worldBefore'].splitlines());current_world=set(world.splitlines())
@@ -551,9 +546,7 @@ def execute(raw):
     if value['prepareHash'] not in [None,'0'*64,state['prepareHash']]:fail()
     if state.get('phase') not in ['prepared','preparing','reboot-intent','customers-restored','rolled-back']:fail()
     if state['phase']=='rolled-back':
-     # A fresh controller retry may reuse only this exact
-     # pre-reboot baseline. Never overwrite a newer boot,
-     # customer, runlevel, file mode or administrator edit.
+     # Retry only the exact original boot/customer/runlevel/config baseline.
      if boot()!=value['bootId']:fail('HARDENING_IDENTITY_CHANGED')
      if type(state.get('rolledBackAt')) is not int or time.time()*1000<state['rolledBackAt']+120000:fail('HARDENING_REMOTE_BUSY')
      retries=state.get('preparationRetries',0)
@@ -707,8 +700,7 @@ def kernel_fetch_args(kernel, args, branch, candidate, policy, value):
  return result
 
 def kernel_prefix_bind(kernel):
- # Reuse authenticated data at the initial read of a new inspect or a
- # prepare carrying the required plan hash. All write gates stay original.
+ # Reuse authenticated planning; retain every write gate.
  import sys, types
  original = kernel['boot_baseline']
  source = kernel['source_transaction']
@@ -850,7 +842,8 @@ def kernel_manifest_bind(kernel):
   import resource
   if resource.getrlimit(resource.RLIMIT_NOFILE)[0]<512:return original(path,require_modules,flavor)
   value=kernel_fd_manifest(kernel,path,require_modules,flavor)
-  return original(path,require_modules,flavor)if value is None else value
+  memo=kernel.get('_kernelProofs')
+  return original(path,require_modules,flavor,**({'verified':memo}if memo and 'verified'in original.__code__.co_varnames[:original.__code__.co_argcount]else{}))if value is None else value
  kernel['module_manifest']=manifest
 
 def kernel_fd_manifest(kernel,path,require_modules=True,flavor=None):
@@ -885,7 +878,8 @@ def kernel_fd_manifest(kernel,path,require_modules=True,flavor=None):
      proof=kernel['module_alias_proof'](path/leaf,flavor)
     else:
      if not kind.S_ISREG(info.st_mode)or info.st_uid!=0 or info.st_mode&0o022 or info.st_nlink!=1 or info.st_size>64*1024*1024:untrusted()
-     proof=kernel_fd_file(kernel,parent,leaf,info)
+     cached=kernel.get('_kernelProofs',{}).get(str(path/name))
+     proof=kernel_fd_file(kernel,parent,leaf,info,**({'cached':cached}if cached else{}))
     result[name]=proof;total+=proof['size']
     if total>kernel['MAX_TREE_BYTES']or len(result)>kernel['MAX_TREE_FILES']:kernel['fail']('HARDENING_KERNEL_DISK_LOW')
   for parent,leaf,fd,info in dirs:
@@ -914,13 +908,14 @@ def kernel_copy_bind(k,name='copy_modules'):
   import resource
   if resource.getrlimit(resource.RLIMIT_NOFILE)[0]<512:return f(*args,**kwargs)
   proof,close=kernel_copy_file_reader(k,p)
+  k['_kernelProofs']=getattr(proof,'verified',{})
   def reader(*a,**kw):return proof(*a,**kw)
   def manifest(*a,**kw):
    close()
    return m(*a,**kw)
   k['file_proof']=reader;k['module_manifest']=manifest
   try:return f(*args,**kwargs)
-  finally:k['file_proof']=p;k['module_manifest']=m;close()
+  finally:k['file_proof']=p;k['module_manifest']=m;k.pop('_kernelProofs',None);close()
  k[name]=copied
 
 
@@ -955,7 +950,7 @@ def kernel_copy_file_reader(k,original):
   held=directory(path.parent)
   if held is None:return original(path,private,limit)
   parent,chain=held;v=[];leaf=path
-  # Only paths and FDs are cached. Refresh every before/after directory fact.
+  # Recheck named paths and FDs; proofs remain local to this bound call.
   for path,a,df in chain:
    i=path.lstat()if a is None else o.stat(path.name,dir_fd=a,follow_symlinks=False);t(i)
    if h(o.fstat(df))!=h(i):x()
@@ -965,11 +960,13 @@ def kernel_copy_file_reader(k,original):
   for path,a,df,row in v:
    named=path.lstat()if a is None else o.stat(path.name,dir_fd=a,follow_symlinks=False);t(named)
    if h(named)!=h(row)or h(o.fstat(df))!=h(row):x()
+  if len(proof.verified)<k['MAX_TREE_FILES']:proof.verified[str(leaf)]=(dict(result),h(i))
   return result
+ proof.verified={}
  return proof,close
 
 
-def kernel_fd_file(k,parent,name,info,private=False,limit=64*1024*1024):
+def kernel_fd_file(k,parent,name,info,private=False,limit=64*1024*1024,cached=None):
  o=k['os'];s=k['stat']
  def facts(r):return(r.st_dev,r.st_ino,r.st_mode,r.st_uid,r.st_gid,r.st_nlink,r.st_size,r.st_mtime_ns,r.st_ctime_ns)
  def changed():k['fail']('HARDENING_KERNEL_SOURCE_CHANGED')
@@ -978,6 +975,7 @@ def kernel_fd_file(k,parent,name,info,private=False,limit=64*1024*1024):
  fd=o.open(name,o.O_RDONLY|o.O_NOFOLLOW,dir_fd=parent)
  try:
   if facts(o.fstat(fd))!=facts(info):changed()
+  if type(cached)is tuple and len(cached)==2 and cached[1]==facts(info)and facts(o.fstat(fd))==facts(info)and facts(o.stat(name,dir_fd=parent,follow_symlinks=False))==facts(info):return dict(cached[0])
   digest=k['hashlib'].sha256();count=0
   while True:
    block=o.read(fd,1024*1024)

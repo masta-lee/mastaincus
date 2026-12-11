@@ -3730,6 +3730,41 @@ class KernelModuleAliasFilesystemTests(unittest.TestCase):
             self.assertEqual(os.readlink(destination), '/boot/vmlinuz-virt')
 
 
+class KernelSignedMetadataWorkTests(unittest.TestCase):
+    def fixture(self):
+        proof={'sha256':'a'*64,'size':17,'mode':0o644,'uid':0,'gid':0};config='/boot/grub/grub.cfg'
+        release='6.18.67-0-virt';modules={'kernel/module-'+str(n)+'.ko':dict(proof)for n in range(6000)}
+        return {'plan':{'flavor':'linux-virt','candidateRelease':release},
+            'baseline':{'config':config,'artifacts':{config:dict(proof)},'deviceTree':None},
+            'candidateArtifacts':{config:dict(proof)},'candidateModules':modules,
+            'payload':{'/lib/modules/'+release+'/'+name:dict(proof)for name in modules}}
+
+    def test_large_signed_tree_keeps_every_proof_with_bounded_metadata_path_validation(self):
+        state=self.fixture();before=module.encoded(state)
+        with patch.object(module,'kernel_metadata_paths',wraps=module.kernel_metadata_paths)as metadata:
+            module.signed_output_metadata(state)
+        self.assertEqual(metadata.call_count,1);self.assertEqual(module.encoded(state),before)
+
+    def test_large_tree_still_rejects_changed_proof_unknown_payload_and_extra_module(self):
+        for change in ('proof','payload','extra','boot'):
+            state=self.fixture()
+            if change=='proof':state['candidateModules']['kernel/module-0.ko']['sha256']='b'*64
+            elif change=='payload':state['payload']['/etc/unknown']={'sha256':'a'*64,'size':17,'mode':0o644,'uid':0,'gid':0}
+            elif change=='extra':state['candidateModules']['kernel/unknown.ko']=dict(state['candidateModules']['kernel/module-0.ko'])
+            else:state['candidateArtifacts']['/boot/grub/grub.cfg']['sha256']='b'*64
+            with self.subTest(change=change),self.assertRaises(ValueError):module.signed_output_metadata(state)
+
+    def test_release_metadata_keeps_exact_body_version_and_permissions(self):
+        for invalid in (False,True):
+            state=self.fixture();body=(state['plan']['candidateRelease']+'\n').encode()
+            proof={'sha256':module.digest(body),'size':len(body),'mode':0o644,'uid':0,'gid':0}
+            if invalid:proof['sha256']='b'*64
+            state['payload']['/usr/share/kernel/virt/kernel.release']=proof
+            if invalid:
+                with self.assertRaisesRegex(ValueError,'^HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED$'):module.signed_output_metadata(state)
+            else:module.signed_output_metadata(state)
+
+
 class KernelGrubScratchTests(unittest.TestCase):
     """Execute the actual generator branch; native journal/commit tests are separate."""
     def control(self, refusal=None):
@@ -6649,6 +6684,48 @@ class KernelManifestCopyFallbackTests(unittest.TestCase):
             self.assertEqual(fallback,[True]);self.assertEqual(changed,[True])
             self.assertIs(scope['file_proof'],reading);self.assertIs(scope['module_manifest'],manifest)
         self.assertEqual(len(os.listdir('/proc/self/fd')),descriptors)
+
+    def preverified(self, scope, mutate=lambda path: None):
+        scope['mutate']=mutate
+        exec("def stage_boot(path):\n for child in sorted(path.rglob('module.ko')):file_proof(child,limit=64*1024*1024)\n mutate(path)\n return module_manifest(path,flavor='linux-virt')\n",scope)
+        apparmor_module.kernel_copy_bind(scope,'stage_boot')
+
+    def test_current_full_proofs_reuse_only_matching_inodes_with_no_global_residue(self):
+        with self.fixture()as(root,tree,baseline,scope,reading,fallback,manifest):
+            self.preverified(scope)
+            native=apparmor_module.kernel_fd_file;reads=[]
+            def complete(*args,**kwargs):reads.append(args[2]);return native(*args,**kwargs)
+            with patch.object(apparmor_module,'kernel_fd_file',side_effect=complete):
+                self.assertEqual(scope['stage_boot'](tree),baseline)
+            self.assertEqual(fallback,[True]);self.assertEqual(len(reads),270)
+            self.assertNotIn('_kernelProofs',scope)
+
+    def test_current_proof_reuse_rechecks_changed_bytes_mode_and_same_byte_replacement(self):
+        for change in ('bytes','mode','replacement'):
+            with self.subTest(change=change),self.fixture()as(root,tree,baseline,scope,reading,fallback,manifest):
+                def mutate(tree):
+                    path=tree/'part-0/module.ko';info=path.stat()
+                    if change=='bytes':path.write_bytes(b'x'*info.st_size);os.utime(path,ns=(info.st_atime_ns,info.st_mtime_ns))
+                    elif change=='mode':path.chmod(0o600)
+                    else:
+                        replacement=path.with_name('replacement');replacement.write_bytes(path.read_bytes());replacement.chmod(0o644);os.replace(replacement,path)
+                self.preverified(scope,mutate);native=apparmor_module.kernel_fd_file;reads=[]
+                def complete(*args,**kwargs):reads.append(args[2]);return native(*args,**kwargs)
+                with patch.object(apparmor_module,'kernel_fd_file',side_effect=complete):actual=scope['stage_boot'](tree)
+                self.assertEqual(len(reads),271);self.assertNotIn('_kernelProofs',scope)
+                if change=='replacement':self.assertEqual(actual,baseline)
+                else:self.assertNotEqual(actual['part-0/module.ko'],baseline['part-0/module.ko'])
+
+    def test_new_unknown_file_is_fully_read_and_current_proofs_never_cross_calls(self):
+        with self.fixture()as(root,tree,baseline,scope,reading,fallback,manifest):
+            def mutate(tree):
+                path=tree/'part-0/unknown.ko';path.write_bytes(b'unrecognized current file');path.chmod(0o644)
+            self.preverified(scope,mutate);actual=scope['stage_boot'](tree)
+            self.assertEqual(actual['part-0/unknown.ko']['sha256'],module.digest(b'unrecognized current file'))
+            self.assertNotIn('_kernelProofs',scope)
+            path=tree/'part-0/module.ko';path.write_bytes(b'later modified current bytes')
+            second=scope['module_manifest'](tree,flavor='linux-virt')
+            self.assertEqual(second['part-0/module.ko']['sha256'],module.digest(b'later modified current bytes'))
 
 
 @unittest.skipUnless(sys.platform=='linux' and getattr(os,'geteuid',lambda:1)()==0,'requires actual Linux root directory FDs')

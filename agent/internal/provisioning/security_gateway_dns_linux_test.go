@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,13 +27,23 @@ func nativeGatewayDNSFixtureProcessDiagnostic(pid int) string {
 }
 
 func reapNativeGatewayDNSFixtureProcess(ctx context.Context, pid int, start string) error {
+	return reapNativeGatewayDNSFixtureProcessWithReader(ctx, pid, start, compatProcessStart)
+}
+
+func reapNativeGatewayDNSFixtureProcessWithReader(ctx context.Context, pid int, start string, readStart func(int) (string, error)) error {
 	for {
-		current, err := compatProcessStart(pid)
+		current, err := readStart(pid)
+		// /proc can open successfully, then fail its read with ESRCH after the
+		// supervisor reaps this exact child. Re-observe its identity once; a
+		// valid changed start is never retried or reaped.
+		if err != nil && !os.IsNotExist(err) {
+			current, err = readStart(pid)
+		}
 		if os.IsNotExist(err) {
 			return nil // The original supervisor already reaped its own child.
 		}
 		if err != nil || current != start {
-			return fmt.Errorf("fixture process identity changed before reaping")
+			return fmt.Errorf("fixture process identity changed before reaping: pid=%d expected=%q current=%q read-error=%v", pid, start, current, err)
 		}
 		var status syscall.WaitStatus
 		waited, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
@@ -52,6 +63,102 @@ func reapNativeGatewayDNSFixtureProcess(ctx context.Context, pid int, start stri
 			return ctx.Err()
 		case <-time.After(5 * time.Millisecond):
 		}
+	}
+}
+
+func TestNativeGatewayDNSFixtureProcReadAfterExit(t *testing.T) {
+	binary, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := syscall.ForkExec(binary, []string{binary, "60"}, &syscall.ProcAttr{Env: os.Environ(), Files: []uintptr{0, 1, 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := compatProcessStart(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if current, err := compatProcessStart(pid); err == nil && current == start {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			var status syscall.WaitStatus
+			_, _ = syscall.Wait4(pid, &status, 0, nil)
+		}
+	})
+	handle, err := os.Open(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	var status syscall.WaitStatus
+	if waited, err := syscall.Wait4(pid, &status, 0, nil); err != nil || waited != pid {
+		t.Fatal("original parent did not reap its own child", waited, err)
+	}
+	_, readError := io.ReadAll(handle)
+	if readError == nil || os.IsNotExist(readError) {
+		t.Fatal("expected the actual opened /proc read-after-reap race", readError)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	reads := 0
+	readStart := func(pid int) (string, error) {
+		reads++
+		if reads == 1 {
+			return "", readError
+		}
+		return compatProcessStart(pid)
+	}
+	if err := reapNativeGatewayDNSFixtureProcessWithReader(ctx, pid, start, readStart); err != nil || reads != 2 {
+		t.Fatal("verified original exit was rejected", reads, err)
+	}
+}
+
+func TestNativeGatewayDNSFixtureReadFailureIdentity(t *testing.T) {
+	for _, scenario := range []string{"changed-start", "persistent-error", "live-cancelled"} {
+		t.Run(scenario, func(t *testing.T) {
+			binary, err := exec.LookPath("sleep")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, err := syscall.ForkExec(binary, []string{binary, "60"}, &syscall.ProcAttr{Env: os.Environ(), Files: []uintptr{0, 1, 2}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			start, err := compatProcessStart(pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if current, err := compatProcessStart(pid); err == nil && current == start {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+					var status syscall.WaitStatus
+					_, _ = syscall.Wait4(pid, &status, 0, nil)
+				}
+			})
+			reads := 0
+			readStart := func(pid int) (string, error) {
+				reads++
+				if reads == 1 || scenario == "persistent-error" {
+					return "", syscall.ESRCH
+				}
+				if scenario == "changed-start" {
+					return start + "0", nil
+				}
+				return compatProcessStart(pid)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if scenario == "live-cancelled" {
+				cancel()
+			}
+			if err := reapNativeGatewayDNSFixtureProcessWithReader(ctx, pid, start, readStart); err == nil || syscall.Kill(pid, 0) != nil {
+				t.Fatal("unproven identity or cancellation touched a live child", reads, err)
+			}
+		})
 	}
 }
 

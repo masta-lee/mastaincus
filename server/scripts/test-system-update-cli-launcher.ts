@@ -19,7 +19,7 @@ const ready = { LoadState: 'loaded', FragmentPath: fragment, DropInPaths: '', Us
 
 function fixture(options: { uid?: number; environment?: Record<string, string>; file?: string; metadata?: Record<string, unknown>;
   properties?: Record<string, string>; acknowledgement?: string; current?: string; helperSource?: string;
-  database?: boolean; databaseSource?: string; dropInSource?: string } = {}) {
+  database?: boolean; databaseSource?: string; dropInSource?: string; omittedProperties?: string[] } = {}) {
   const calls: { file: string; args: string[] }[] = []
   const deps = {
     uid: () => options.uid ?? 0,
@@ -39,7 +39,8 @@ function fixture(options: { uid?: number; environment?: Record<string, string>; 
       if (args[0] === 'show') {
         assert.equal(args[1], 'incudal-online-update@1.service', 'readiness must not start an existing task')
         const database = options.database ? { DropInPaths: databaseDropIn, ExecStart: ready.ExecStart.replaceAll(helper, databaseHelper) } : {}
-        return Object.entries({ ...ready, ...database, ...options.properties }).map(([key, value]) => key + '=' + value).join('\n')
+        return Object.entries({ ...ready, ...database, ...options.properties }).filter(([key]) =>
+          !options.omittedProperties?.includes(key)).map(([key, value]) => key + '=' + value).join('\n')
       }
       assert.equal(args[0], 'start')
       return ''
@@ -58,6 +59,19 @@ const database = fixture({ database: true })
 await assertProductionUpdateCliLauncher(app, '/opt/incudal', database.deps)
 await startProductionUpdateCliTask(74, database.deps)
 assert.deepEqual(database.calls.at(-1), { file: systemctl, args: ['start', '--no-block', 'incudal-online-update@74.service'] })
+for (const retained of [false, true]) {
+  const emptyArrays = fixture({ database: retained,
+    omittedProperties: ['ExecStartPre', 'ExecStartPost', 'ExecCondition', ...(retained ? [] : ['DropInPaths'])] })
+  await assertProductionUpdateCliLauncher(app, '/opt/incudal', emptyArrays.deps)
+  assert.ok(emptyArrays.calls.every(call => call.args[0] !== 'start'))
+}
+for (const missing of ['LoadState', 'FragmentPath', 'User', 'Group', 'WorkingDirectory', 'RootDirectory', 'RootImage', 'ExecStart']) {
+  const required = fixture({ omittedProperties: [missing] })
+  await assert.rejects(assertProductionUpdateCliLauncher(app, '/opt/incudal', required.deps), /fixed root launcher/)
+  assert.ok(required.calls.every(call => call.args[0] !== 'start'))
+}
+const missingRetainedOverride = fixture({ database: true, omittedProperties: ['DropInPaths'] })
+await assert.rejects(assertProductionUpdateCliLauncher(app, '/opt/incudal', missingRetainedOverride.deps), /fixed root launcher/)
 for (const options of [
   { databaseSource: 'changed executable' }, { dropInSource: databaseDropInSource + 'ExecStartPre=/tmp/hook\n' },
   { dropInSource: databaseDropInSource.replace('update %i', 'update %i extra') },

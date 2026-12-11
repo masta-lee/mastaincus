@@ -71,6 +71,11 @@ export async function assertProductionUpdateCliLauncher(appDir: string, installD
     const at = line.indexOf('=')
     if (at > 0) properties[line.slice(0, at)] = line.slice(at + 1)
   }
+  // systemctl omits empty command/drop-in arrays on some supported versions.
+  // Required scalars and the nonempty ExecStart still need explicit values.
+  for (const name of ['DropInPaths', 'ExecStartPre', 'ExecStartPost', 'ExecCondition']) {
+    if (properties[name] === undefined) properties[name] = ''
+  }
   let launcher = helper
   if (properties.DropInPaths === databaseDropIn) {
     for (const path of [databaseDropInDirectory, databaseDropIn, databaseHelper]) {
