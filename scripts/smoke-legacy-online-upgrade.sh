@@ -273,12 +273,19 @@ nginx -t
 systemctl restart nginx
 python3 - <<'PY'
 from pathlib import Path
+import os
 import re
 p=Path('/opt/incudal/.env');s=p.read_text()
 values={'FRONTEND_URL':'https://user.upgrade.test','ADMIN_FRONTEND_URL':'https://admin.upgrade.test',
         'SITE_URL':'https://user.upgrade.test','PAYMENT_CALLBACK_BASE_URL':'https://user.upgrade.test',
         'PAYMENT_CALLBACK_SKIP_IP_WHITELIST':'false','PAYMENT_CALLBACK_IP_WHITELIST_REQUIRED':'false',
         'BACKEND_URL':'http://127.0.0.1:3001'}
+# Configure the existing repository-scoped runner credential before taking
+# the original identity snapshot. Both CLI and the independent systemd worker
+# must read the same supported setting; child-only environment is insufficient.
+release_token = os.environ.get('INCUDAL_AGENT_RELEASE_TOKEN', '')
+assert re.fullmatch(r'[A-Za-z0-9_-]{20,255}', release_token)
+values['SYSTEM_UPDATE_RELEASE_TOKEN'] = release_token
 for k,v in values.items():
     if re.search(r'^'+k+'=',s,re.M):s=re.sub(r'^'+k+'=.*$',k+'='+v,s,flags=re.M)
     else:s+='\n'+k+'='+v+'\n'

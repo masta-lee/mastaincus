@@ -56,12 +56,59 @@ export async function verifySystemUpdateDownloads(): Promise<void> {
       assert.equal(requests.length, 3)
       await empty()
     }
-    for (const status of [401, 403, 206]) {
+    for (const status of [401, 206]) {
       intercept(() => new Response('', { status }))
       await assert.rejects(downloadSystemUpdateArtifact(artifact, destination, options), new RegExp(`HTTP ${status}`))
       assert.equal(requests.length, 1, 'permanent or partial responses are not retried')
       await empty()
     }
+    for (const token of [options.token, undefined]) {
+      for (const arch of ['amd64', 'arm64']) {
+        intercept(url => url === artifact.url ? new Response('', { status: 403 })
+          : url === artifact.apiUrl ? new Response(null, { status: 302, headers: { location: cdn } })
+            : new Response(payload))
+        await downloadSystemUpdateArtifact({ ...artifact, arch }, destination, { ...options, token })
+        assert.deepEqual(await readFile(destination), payload)
+        assert.deepEqual(requests.map(r => r.url), [artifact.url, artifact.apiUrl, cdn])
+        assert.equal(requests[1].headers.get('accept'), 'application/octet-stream')
+        assert.equal(requests[1].headers.get('authorization'), token ? `Bearer ${token}` : null)
+        assert.equal(requests[2].headers.get('authorization'), null, 'public browser fallback never forwards credentials to the CDN')
+        await rm(destination)
+      }
+      intercept(() => new Response('', { status: 403 }))
+      await assert.rejects(downloadSystemUpdateArtifact(artifact, destination, { ...options, token }), /HTTP 403/)
+      assert.deepEqual(requests.map(r => r.url), [artifact.url, artifact.apiUrl], 'official API 403 remains final after one bound fallback')
+      await empty()
+    }
+    for (const input of [{ ...artifact, apiUrl: undefined }, { ...artifact, url: artifact.apiUrl! }]) {
+      intercept(() => new Response('', { status: 403 }))
+      await assert.rejects(downloadSystemUpdateArtifact(input, destination, options), /HTTP 403/)
+      assert.equal(requests.length, 1, 'unbound browser and direct API 403 cannot trigger a fallback')
+      await empty()
+    }
+    intercept(url => url === artifact.url ? new Response('', { status: 403 })
+      : url === artifact.apiUrl ? new Response(null, { status: 302, headers: { location: cdn } })
+        : new Response('', { status: 403 }))
+    await assert.rejects(downloadSystemUpdateArtifact(artifact, destination, options), /HTTP 403/)
+    assert.deepEqual(requests.map(r => r.url), [artifact.url, artifact.apiUrl, cdn], 'a rejected API redirect is final')
+    await empty()
+    intercept(url => url === artifact.url ? new Response('', { status: 403 }) : new Response(Buffer.alloc(payload.length)))
+    await assert.rejects(downloadSystemUpdateArtifact(artifact, destination, options), /sha256 mismatch/)
+    assert.deepEqual(requests.map(r => r.url), [artifact.url, artifact.apiUrl], 'fallback never retries a corrupt body')
+    await empty()
+    intercept(url => url === artifact.url ? new Response('', { status: 403 }) : new Response(payload))
+    await assert.rejects(downloadSystemUpdateArtifact({ ...artifact, version: 'v1.8.4', signature: Buffer.alloc(64).toString('base64') },
+      destination, options), /publisher signature invalid/)
+    assert.deepEqual(requests.map(r => r.url), [artifact.url, artifact.apiUrl], 'a fallback body still requires the original publisher signature')
+    await empty()
+    intercept(url => url === artifact.url ? new Response('', { status: 403 })
+      : new Response(null, { status: 302, headers: { location: 'https://evil.test/package' } }))
+    await assert.rejects(downloadSystemUpdateArtifact(artifact, destination, options), /official HTTPS/)
+    assert.deepEqual(requests.map(r => r.url), [artifact.url, artifact.apiUrl], 'fallback cannot reach an untrusted redirect')
+    await empty()
+    intercept(url => url === artifact.url ? new Response('', { status: 403 }) : Response.json({ version: 'v1.8.4' }))
+    assert.deepEqual(await fetchReleaseJson(artifact.url, artifact.apiUrl, { ...options, token: undefined }), { version: 'v1.8.4' })
+    assert.equal(requests[1].headers.get('accept'), 'application/octet-stream', 'public manifests use the same official API fallback')
     for (const input of [
       { artifact, options: { ...options, token: undefined } },
       { artifact: { ...artifact, apiUrl: undefined }, options },
@@ -177,7 +224,7 @@ export async function verifySystemUpdateDownloads(): Promise<void> {
     intercept(() => new Response('x'.repeat(4 * 1024 * 1024 + 1)))
     await assert.rejects(fetchReleaseJson(manifestUrl, undefined, options), /size limit/)
     await empty()
-    console.log('OTA download regression passed: private 404/504 API fallback, credentials, integrity, retries, real disconnects/timeouts and metadata binding')
+    console.log('OTA download regression passed: public 403/private 404/504 API fallback, credentials, integrity, retries, real disconnects/timeouts and metadata binding')
   } finally {
     globalThis.fetch = originalFetch
     if (oldRepository === undefined) delete process.env.SYSTEM_UPDATE_RELEASE_REPOSITORY

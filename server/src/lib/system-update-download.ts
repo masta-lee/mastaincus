@@ -69,11 +69,12 @@ async function transfer<T>(url: string, apiUrl: string | undefined, accept: stri
       }
       if (response.status !== 200 || !response.body) {
         const message = `Failed to download OTA artifact: HTTP ${response.status}`
-        // Private browser_download_url endpoints hide even authorized assets
-        // behind 404. Only a metadata-bound asset API and a supplied token can
-        // take this one-way fallback; an API 404 remains a permanent failure.
-        const privateBrowserFallback = response.status === 404 && !!options.token && !!apiUrl && start.hostname === 'github.com'
-        if (transientStatuses.has(response.status) || privateBrowserFallback) throw new RetryableDownloadError(message)
+        // A browser/CDN 403 can reject a public asset after its metadata was
+        // read successfully. Use only the metadata-bound official asset API.
+        // Private browser 404 still requires a token; API 403/404 stay final.
+        const browserApiFallback = !!apiUrl && start.hostname === 'github.com'
+          && (response.status === 403 || (response.status === 404 && !!options.token))
+        if (transientStatuses.has(response.status) || browserApiFallback) throw new RetryableDownloadError(message)
         throw new Error(message)
       }
       return await consume(response, controller.signal)
