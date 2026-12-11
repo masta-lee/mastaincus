@@ -47,7 +47,7 @@ jobs:
             echo 'No nested KVM on ARM64 runner; testing a full ARM64 TCG guest.'
           fi
       - name: Verify actual inode proof reuse and staged commit barriers
-        run: sudo python3 -I -B scripts/test-host-kernel-maintenance.py KernelGrubScratchTests KernelModuleProofReuseTests KernelFdManifestFallbackTests KernelFdManifestTests KernelCopyBindingTests KernelCopyDescriptorFilesystemTests KernelFilesystemTests.test_grub_failures_resume_original_journal_without_polluting_staging KernelFilesystemTests.test_private_staging_checkpoint_never_skips_current_commit_baseline_or_occupancy KernelFilesystemTests.test_real_transport_manifest_binding_preserves_verified_staging_and_complete_commit
+        run: sudo python3 -I -B scripts/test-host-kernel-maintenance.py KernelGrubScratchTests KernelModuleProofReuseTests KernelFdManifestFallbackTests KernelFdManifestTests KernelManifestCopyFallbackTests KernelCopyBindingTests KernelCopyDescriptorFilesystemTests KernelFilesystemTests.test_grub_failures_resume_original_journal_without_polluting_staging KernelFilesystemTests.test_private_staging_checkpoint_never_skips_current_commit_baseline_or_occupancy KernelFilesystemTests.test_real_transport_manifest_binding_preserves_verified_staging_and_complete_commit
       - name: Run original and candidate boots, both rollbacks and subsequent patch
         env:
           TEST_ARCH: ${{ matrix.arch }}

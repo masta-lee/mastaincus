@@ -39,6 +39,13 @@ const paths = ['/var/lib/incudal-gateway-controller/signing.pem', '/var/lib/incu
 const hash = value => createHash('sha256').update(value).digest('hex')
 const original = new Map(await Promise.all(paths.map(async path => [path, hash(await readFile(path))])))
 const rootPath = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+const launcherFields = ['LoadState', 'FragmentPath', 'DropInPaths', 'User', 'Group', 'WorkingDirectory',
+  'RootDirectory', 'RootImage', 'ExecStart', 'ExecStartPre', 'ExecStartPost', 'ExecCondition']
+const launcherFacts = (await execute('/usr/bin/systemctl', ['show', 'incudal-online-update@1.service',
+  ...launcherFields.flatMap(field => ['-p', field])], { env: { PATH: rootPath, LC_ALL: 'C' }, timeout: 10000 })).stdout
+console.log('CLI_LAUNCHER_FACTS ' + JSON.stringify(Object.fromEntries(launcherFacts.trim().split('\n').map(line => {
+  const at = line.indexOf('='); return [line.slice(0, at), line.slice(at + 1)]
+}))))
 const client = new Client({ connectionString: env.DATABASE_URL })
 await client.connect()
 try {

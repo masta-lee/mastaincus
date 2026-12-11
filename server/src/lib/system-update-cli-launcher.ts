@@ -7,6 +7,10 @@ const helper = '/usr/local/libexec/incudal/incudal-online-task'
 const systemctl = '/usr/bin/systemctl'
 const unit = 'incudal-online-update@1.service'
 const fragment = '/etc/systemd/system/incudal-online-update@.service'
+const databaseHelper = '/usr/local/libexec/incudal/database-secure-task'
+const databaseDropInDirectory = fragment + '.d'
+const databaseDropIn = databaseDropInDirectory + '/zz-database-security.conf'
+const databaseDropInSource = '[Service]\nTimeoutStartSec=120min\nExecStart=\nExecStart=' + databaseHelper + ' update %i\n'
 const execFileAsync = promisify(execFile)
 const rootEnvironment = { PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL: 'C' }
 
@@ -67,12 +71,31 @@ export async function assertProductionUpdateCliLauncher(appDir: string, installD
     const at = line.indexOf('=')
     if (at > 0) properties[line.slice(0, at)] = line.slice(at + 1)
   }
+  let launcher = helper
+  if (properties.DropInPaths === databaseDropIn) {
+    for (const path of [databaseDropInDirectory, databaseDropIn, databaseHelper]) {
+      const info = await deps.lstat(path)
+      const directory = path === databaseDropInDirectory
+      if (info.uid !== 0 || info.gid !== 0 || info.mode & 0o022 ||
+          (directory ? !info.isDirectory() : !info.isFile() || info.nlink !== 1) ||
+          (info.mode & 0o7777) !== (directory || path === databaseHelper ? 0o755 : 0o644)) {
+        throw Error('Untrusted production database update launcher')
+      }
+    }
+    if (!(await deps.readFile(databaseHelper)).equals(await deps.readFile(template)) ||
+        !(await deps.readFile(databaseDropIn)).equals(Buffer.from(databaseDropInSource))) {
+      throw Error('Untrusted production database update launcher source')
+    }
+    launcher = databaseHelper
+  } else if (properties.DropInPaths !== '') {
+    throw Error('Production update systemd unit does not use the fixed root launcher')
+  }
   const command = properties.ExecStart || ''
-  if (properties.LoadState !== 'loaded' || properties.FragmentPath !== fragment || properties.DropInPaths !== '' ||
+  if (properties.LoadState !== 'loaded' || properties.FragmentPath !== fragment ||
       properties.User !== 'root' || properties.Group !== 'root' || properties.WorkingDirectory !== installDir ||
       properties.RootDirectory !== '' || properties.RootImage !== '' ||
       properties.ExecStartPre !== '' || properties.ExecStartPost !== '' || properties.ExecCondition !== '' ||
-      !command.includes(`path=${helper} ;`) || !command.includes(`argv[]=${helper} update 1 ;`) ||
+      !command.includes(`path=${launcher} ;`) || !command.includes(`argv[]=${launcher} update 1 ;`) ||
       (command.match(/\bpath=/g) || []).length !== 1 || (command.match(/argv\[\]=/g) || []).length !== 1) {
     throw Error('Production update systemd unit does not use the fixed root launcher')
   }

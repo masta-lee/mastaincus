@@ -913,12 +913,11 @@ def kernel_copy_bind(k,name='copy_modules'):
   if k['sys'].platform!='linux':return f(*args,**kwargs)
   import resource
   if resource.getrlimit(resource.RLIMIT_NOFILE)[0]<512:return f(*args,**kwargs)
-  proof,close=kernel_copy_file_reader(k,p);scanning=[False]
-  def reader(*a,**kw):return p(*a,**kw)if scanning[0]else proof(*a,**kw)
+  proof,close=kernel_copy_file_reader(k,p)
+  def reader(*a,**kw):return proof(*a,**kw)
   def manifest(*a,**kw):
-   close();scanning[0]=True
-   try:return m(*a,**kw)
-   finally:scanning[0]=False
+   close()
+   return m(*a,**kw)
   k['file_proof']=reader;k['module_manifest']=manifest
   try:return f(*args,**kwargs)
   finally:k['file_proof']=p;k['module_manifest']=m;close()

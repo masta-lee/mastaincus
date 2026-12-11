@@ -6285,6 +6285,20 @@ class KernelRestoreBindingTests(unittest.TestCase):
 
 
 class KernelCopyBindingTests(unittest.TestCase):
+    def test_manifest_fallback_retains_the_fresh_reader_and_restores_both_namespaces(self):
+        calls=[];scope={'sys':types.SimpleNamespace(platform='linux'),'calls':calls}
+        exec("def stage_boot(path):\n return module_manifest(path)\ndef module_manifest(path):\n return file_proof(path)\n",scope)
+        original_stage=scope['stage_boot'];original_manifest=scope['module_manifest'];original_proof=lambda *a,**kw:'slow-original'
+        scope['file_proof']=original_proof
+        fake=types.SimpleNamespace(RLIMIT_NOFILE=7,getrlimit=lambda _:(1024,1024))
+        def fresh(*args,**kwargs):calls.append('fresh-current-proof');return 'complete-current-hash'
+        with patch.dict(sys.modules,{'resource':fake}),patch.object(apparmor_module,'kernel_copy_file_reader',return_value=(fresh,lambda:calls.append('closed'))):
+            apparmor_module.kernel_copy_bind(scope,'stage_boot')
+            self.assertEqual(scope['stage_boot']('original-path'),'complete-current-hash')
+        self.assertEqual(calls,['closed','fresh-current-proof','closed'])
+        self.assertIs(scope['file_proof'],original_proof);self.assertIs(scope['module_manifest'],original_manifest)
+        self.assertIsNot(scope['stage_boot'],original_stage)
+
     def test_foreign_copy_namespace_is_never_replaced(self):
         foreign={};exec('def copy_modules(*a,**kw):return 1',foreign)
         original=foreign['copy_modules'];scope={'copy_modules':original,'file_proof':object(),'module_manifest':object()}
@@ -6587,6 +6601,54 @@ class KernelFdManifestFallbackTests(unittest.TestCase):
             result = eval(compile(ast.fix_missing_locations(ast.Expression(body=call)), 'actual-linux-staging-call', 'eval'), namespace)
         self.assertIs(result, marker)
         scan.assert_called_once_with(namespace, Path('/lib/modules') / '6.18.67-0-virt', True, 'linux-virt')
+
+
+@unittest.skipUnless(sys.platform=='linux' and getattr(os,'geteuid',lambda:1)()==0,'requires actual Linux root manifest fallback')
+class KernelManifestCopyFallbackTests(unittest.TestCase):
+    @contextlib.contextmanager
+    def fixture(self):
+        with tempfile.TemporaryDirectory(prefix='kernel-copy-fallback-',dir='/root')as name,ExitStack()as stack:
+            root=Path(name);root.chmod(0o700);tree=root/'modules';tree.mkdir(mode=0o755)
+            for number in range(270):
+                directory=tree/('part-'+str(number));directory.mkdir(mode=0o755)
+                path=directory/'module.ko';path.write_bytes(('current-module-'+str(number)).encode());path.chmod(0o644)
+            baseline=module.module_manifest(tree,flavor='linux-virt')
+            scope=dict(module.__dict__)
+            exec("def stage_boot(path):\n return module_manifest(path,flavor='linux-virt')\n",scope)
+            scope['module_manifest']=types.FunctionType(module.module_manifest.__code__,scope,
+                argdefs=module.module_manifest.__defaults__)
+            original=scope['file_proof'];fallback=[];native=apparmor_module.kernel_fd_manifest
+            def scan(*args,**kwargs):
+                result=native(*args,**kwargs);fallback.append(result is None);return result
+            stack.enter_context(patch.object(apparmor_module,'kernel_fd_manifest',side_effect=scan))
+            reading=stack.enter_context(patch.object(module,'file_proof',wraps=original));scope['file_proof']=reading
+            apparmor_module.kernel_manifest_bind(scope);manifest=scope['module_manifest']
+            apparmor_module.kernel_copy_bind(scope,'stage_boot')
+            yield root,tree,baseline,scope,reading,fallback,manifest
+
+    def test_large_tree_fallback_still_hashes_all_bytes_through_bounded_fresh_descriptors(self):
+        descriptors=len(os.listdir('/proc/self/fd'))
+        with self.fixture()as(root,tree,baseline,scope,reading,fallback,manifest):
+            self.assertEqual(scope['stage_boot'](tree),baseline)
+            self.assertEqual(fallback,[True]);self.assertEqual(reading.call_count,0)
+            self.assertIs(scope['file_proof'],reading);self.assertIs(scope['module_manifest'],manifest)
+        self.assertEqual(len(os.listdir('/proc/self/fd')),descriptors)
+
+    def test_fallback_rejects_same_size_changes_with_restored_mtime_and_closes_all_fds(self):
+        descriptors=len(os.listdir('/proc/self/fd'))
+        with self.fixture()as(root,tree,baseline,scope,reading,fallback,manifest):
+            native=apparmor_module.kernel_fd_file;changed=[]
+            def racing(k,parent,name,info,*args,**kwargs):
+                if fallback and name=='module.ko' and not changed:
+                    target=Path(os.readlink('/proc/self/fd/'+str(parent)))/name
+                    target.write_bytes(b'x'*info.st_size);os.utime(target,ns=(info.st_atime_ns,info.st_mtime_ns));changed.append(True)
+                return native(k,parent,name,info,*args,**kwargs)
+            with patch.object(apparmor_module,'kernel_fd_file',side_effect=racing),\
+                    self.assertRaisesRegex(ValueError,'^HARDENING_KERNEL_SOURCE_CHANGED$'):
+                scope['stage_boot'](tree)
+            self.assertEqual(fallback,[True]);self.assertEqual(changed,[True])
+            self.assertIs(scope['file_proof'],reading);self.assertIs(scope['module_manifest'],manifest)
+        self.assertEqual(len(os.listdir('/proc/self/fd')),descriptors)
 
 
 @unittest.skipUnless(sys.platform=='linux' and getattr(os,'geteuid',lambda:1)()==0,'requires actual Linux root directory FDs')
