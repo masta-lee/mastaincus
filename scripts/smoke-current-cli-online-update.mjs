@@ -11,12 +11,24 @@ import { setTimeout as delay } from 'node:timers/promises'
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
 assert.equal(process.env.UPGRADE_DRILL_BASELINE_VERSION, 'v1.8.18')
-assert.equal(process.env.UPGRADE_DRILL_SCENARIO, 'clean')
+assert.ok(['clean', 'migrated-atomic'].includes(process.env.UPGRADE_DRILL_SCENARIO))
 assert.equal(process.platform, 'linux')
 assert.equal(process.getuid(), 0)
 const stateFile = '/root/incudal-legacy-upgrade.json'
 const state = JSON.parse(await readFile(stateFile, 'utf8'))
-const app = await realpath('/opt/incudal/current')
+async function installedAppDir(realpathFn = realpath) {
+  try {
+    const current = await realpathFn('/opt/incudal/current')
+    assert.ok(current.startsWith('/opt/incudal/releases/'))
+    return current
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    const flat = await realpathFn('/opt/incudal')
+    assert.equal(flat, '/opt/incudal')
+    return flat
+  }
+}
+const app = await installedAppDir()
 assert.equal(JSON.parse(await readFile(app + '/version.json', 'utf8')).version, state.candidateVersion)
 const require = createRequire(app + '/server/package.json')
 const { Client } = require('pg')
@@ -61,7 +73,7 @@ try {
   assert.match(properties, /^ActiveState=inactive$/m)
   assert.match(properties, /^Result=success$/m)
   assert.match(properties, /^ExecMainStatus=0$/m)
-  const published = JSON.parse(await readFile('/opt/incudal/version.json', 'utf8'))
+  const published = JSON.parse(await readFile((await installedAppDir()) + '/version.json', 'utf8'))
   assert.equal(published.version, 'v1.8.18')
   assert.ok(['39b7d90e69bf', '39b7d90e69bfecdae3c0ba04fed3a091e7505345'].includes(published.gitCommit))
   for (const path of paths) assert.equal(hash(await readFile(path)), original.get(path), 'CLI keeps original identity: ' + path)
@@ -77,6 +89,6 @@ try {
   const restore = (await client.query("INSERT INTO system_update_tasks(target_version,from_version,status,started_by_user_id,updated_at) VALUES($1,$2,'pending',$3,NOW()) RETURNING id",
     [state.target, 'v1.8.18', admin.id])).rows[0]
   await writeFile(stateFile, JSON.stringify({ ...state, originalTaskId: state.taskId, publicCliTaskId: taskId,
-    taskId: restore.id, oldApp: await realpath('/opt/incudal/current') }), { mode: 0o600 })
+    taskId: restore.id, oldApp: await installedAppDir() }), { mode: 0o600 })
   console.log('PASS installed candidate CLI -> real published v1.8.18 through default root systemd path; original identities and healthy backend retained; original worker return prepared')
 } finally { await client.end() }

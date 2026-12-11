@@ -139,6 +139,31 @@ assert.ok(read('scripts/smoke-legacy-online-upgrade.sh').includes('stage=actual-
   read('scripts/smoke-current-cli-online-update.mjs').includes("original.get(path)"),
   'both v18 clean baselines must exercise the installed candidate CLI against a real signed release with ordinary PATH and preserved identity')
 
+const cliDrill = read('scripts/smoke-current-cli-online-update.mjs')
+const cliAppResolver = cliDrill.match(/^async function installedAppDir\([\s\S]*?^\}/m)?.[0]
+assert.ok(cliAppResolver)
+for (const scenario of ['atomic', 'flat', 'denied', 'loop', 'outside', 'flat-link']) {
+  const calls = []
+  const refusal = Object.assign(new Error('controlled path refusal'), { code: scenario === 'denied' ? 'EACCES' : 'ELOOP' })
+  const resolver = runInNewContext('(' + cliAppResolver + ')', { assert, realpath: async path => {
+    calls.push(path)
+    if (path === '/opt/incudal/current') {
+      if (scenario === 'denied' || scenario === 'loop') throw refusal
+      if (scenario === 'atomic') return '/opt/incudal/releases/original'
+      if (scenario === 'outside') return '/outside/original'
+      throw Object.assign(new Error('controlled missing atomic alias'), { code: 'ENOENT' })
+    }
+    assert.equal(path, '/opt/incudal')
+    return scenario === 'flat-link' ? '/outside/original' : path
+  } }, { timeout: 1000 })
+  if (scenario === 'atomic' || scenario === 'flat') assert.equal(await resolver(), scenario === 'atomic' ? '/opt/incudal/releases/original' : '/opt/incudal')
+  else await assert.rejects(resolver())
+  assert.deepEqual(calls, ['flat', 'flat-link'].includes(scenario) ? ['/opt/incudal/current', '/opt/incudal'] : ['/opt/incudal/current'])
+}
+assert.ok(read('scripts/smoke-legacy-online-upgrade.sh').includes('( $scenario == clean || $scenario == migrated-atomic )') &&
+  cliDrill.includes("['clean', 'migrated-atomic']") && cliDrill.includes("readFile((await installedAppDir()) + '/version.json'"),
+  'the actual installed CLI must run on both original layouts and verify the running release metadata without widening path trust')
+
 // Execute the actual workflow shell with local subprocess controls. Neither gh
 // nor sleep reaches the network, while checksum verification uses real coreutils.
 const legacyDownloadStep = workflow.match(/      - name: 下载并校验原发行基线包[\s\S]*?        run: \|\r?\n([\s\S]*?)      - name: 原worker升级至新包/)?.[1]

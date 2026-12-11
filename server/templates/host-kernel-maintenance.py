@@ -1522,7 +1522,6 @@ def simulate_original(transaction, directory, value, current, reinstall=False):
 def plan_public(transaction):
     return transaction['plan']
 def source_transaction(value, directory, previous=None):
-    """Signed planning; fully parse only the copied transaction archive below."""
     current_request(value)
     branch_match = re.fullmatch(r'(3\.(?:22|23|24))\.[0-9]+(?:_alpha[0-9]+)?\n?', read(Path('/etc/alpine-release'), limit=64).decode())
     if not branch_match:
@@ -2060,11 +2059,12 @@ def stage_boot(state, value):
         os.fsync(stream.fileno())
     configuration = baseline['config']
     if state['plan']['bootloader'] == 'grub':
-        output = candidate_path(state, configuration)
-        command([baseline['tools']['grub-mkconfig']['path'], '-o', str(output)], timeout=10, value=value)
-        if linux_arguments(read(output), 'grub', state['plan']['flavor']) != baseline['arguments']:
-            fail('HARDENING_KERNEL_BOOT_ARGUMENTS_CHANGED')
-        command([baseline['tools']['grub-script-check']['path'], str(output)], timeout=8, value=value)
+        with tempfile.TemporaryDirectory(prefix='grub-',dir=directory.parent) as scratch:
+            output = Path(scratch) / Path(configuration).name
+            command([baseline['tools']['grub-mkconfig']['path'], '-o', str(output)], timeout=10, value=value)
+            if linux_arguments(read(output), 'grub', state['plan']['flavor']) != baseline['arguments']:
+                fail('HARDENING_KERNEL_BOOT_ARGUMENTS_CHANGED')
+            command([baseline['tools']['grub-script-check']['path'], str(output)], timeout=8, value=value)
     else:
         help_text = command([baseline['tools']['update-extlinux']['path'], '--help'], value=value).decode()
         if '--conf' not in help_text:

@@ -346,7 +346,7 @@ fi
   fi
   /usr/local/libexec/incudal/incudal-online-task seal
 )
-if [[ $UPGRADE_DRILL_BASELINE_VERSION == v1.8.18 && $scenario == clean && $installer_source == legacy ]]; then
+if [[ $UPGRADE_DRILL_BASELINE_VERSION == v1.8.18 && ( $scenario == clean || $scenario == migrated-atomic ) && $installer_source == legacy ]]; then
   stage=actual-installed-cli-update
   # Deliberately use the ordinary root PATH. The CLI must select the fixed
   # systemd launcher itself; the previous direct-spawn/chown failure cannot be

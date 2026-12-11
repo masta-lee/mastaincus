@@ -3730,6 +3730,75 @@ class KernelModuleAliasFilesystemTests(unittest.TestCase):
             self.assertEqual(os.readlink(destination), '/boot/vmlinuz-virt')
 
 
+class KernelGrubScratchTests(unittest.TestCase):
+    """Execute the actual generator branch; native journal/commit tests are separate."""
+    def control(self, refusal=None):
+        program = ast.parse(source.read_text(encoding='utf8'))
+        stage = next(node for node in program.body if isinstance(node, ast.FunctionDef) and node.name == 'stage_boot')
+        branch = next(node for node in stage.body if isinstance(node, ast.If) and
+                      ast.unparse(node.test) == "state['plan']['bootloader'] == 'grub'")
+        code = compile(ast.Module(body=[branch], type_ignores=[]), str(source), 'exec')
+        with tempfile.TemporaryDirectory(prefix='kernel-grub-control-') as name:
+            root = Path(name); directory = root / 'original-request' / 'staging'; directory.mkdir(parents=True)
+            original = b'menuentry stable {\n linux /boot/vmlinuz-virt root=UUID=original console=ttyS0 apparmor=1\n initrd /boot/initramfs-virt\n}\n'
+            (directory / 'grub.cfg').write_bytes(original)
+            (directory / 'initramfs-virt').write_bytes(b'original staged initramfs')
+            baseline = {'arguments': module.linux_arguments(original, 'grub', 'linux-virt'),
+                        'tools': {name: {'path': '/sbin/' + name} for name in ('grub-mkconfig', 'grub-script-check')}}
+            value = {**base_request(), 'action': 'prepare', 'expectedPlanHash': 'a' * 64}
+            state = {'plan': {'bootloader': 'grub', 'flavor': 'linux-virt', 'planHash': 'a' * 64},
+                     'identity': module.identity_fields(value), 'prepareHash': module.ZERO, 'phase': 'packages-installed', 'reboot': None}
+            journal = root / 'kernel-maintenance.json'; journal.write_bytes(module.encoded(state))
+            original_state, original_request = copy.deepcopy(state), copy.deepcopy(value)
+            journal_bytes = journal.read_bytes(); staged = {path.name: path.read_bytes() for path in directory.iterdir()}
+            commands = []; failure = [refusal]; outputs = []
+            def command(args, **options):
+                commands.append(args); self.assertIs(options['value'], value)
+                if args[0] == '/sbin/grub-mkconfig':
+                    self.assertEqual(options['timeout'], 10); self.assertEqual(args[1], '-o')
+                    output = Path(args[2]); outputs.append(output)
+                    self.assertEqual(output.name, 'grub.cfg')
+                    pending = output.with_name(output.name + '.new'); pending.write_bytes(original)
+                    if failure[0] in ('expiry', 'generation'):
+                        raise ValueError('HARDENING_REQUEST_EXPIRED' if failure[0] == 'expiry' else 'HARDENING_KERNEL_PREPARE_FAILED')
+                    if failure[0] == 'arguments': pending.write_bytes(original.replace(b'root=UUID=original', b'root=UUID=changed'))
+                    os.replace(pending, output)
+                else:
+                    self.assertEqual(args, ['/sbin/grub-script-check', str(outputs[-1])]); self.assertEqual(options['timeout'], 8)
+                    if failure[0] == 'script': raise ValueError('HARDENING_KERNEL_PREPARE_FAILED')
+                return b''
+            namespace = {'tempfile': tempfile, 'Path': Path, 'directory': directory, 'baseline': baseline,
+                         'configuration': '/boot/grub/grub.cfg', 'state': state, 'value': value, 'command': command,
+                         'read': lambda path: Path(path).read_bytes(), 'linux_arguments': module.linux_arguments, 'fail': module.fail,
+                         'candidate_path': lambda *args: directory / 'grub.cfg'}
+            if refusal:
+                expected = {'expiry': 'HARDENING_REQUEST_EXPIRED', 'generation': 'HARDENING_KERNEL_PREPARE_FAILED',
+                            'arguments': 'HARDENING_KERNEL_BOOT_ARGUMENTS_CHANGED', 'script': 'HARDENING_KERNEL_PREPARE_FAILED'}[refusal]
+                with self.assertRaisesRegex(ValueError, '^' + expected + '$'): exec(code, namespace)
+                self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir()}, staged)
+                self.assertEqual(list(directory.parent.iterdir()), [directory])
+                self.assertEqual(state, original_state); self.assertEqual(value, original_request); self.assertEqual(journal.read_bytes(), journal_bytes)
+                failure[0] = None
+            exec(code, namespace)
+            self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir()}, staged)
+            self.assertEqual(list(directory.parent.iterdir()), [directory])
+            self.assertTrue(all(output.parent != directory and output.parent.parent == directory.parent for output in outputs))
+            self.assertEqual(state, original_state); self.assertEqual(value, original_request); self.assertEqual(journal.read_bytes(), journal_bytes)
+            return commands
+
+    def test_generator_expiry_and_failure_cleanup_then_resume_the_same_request(self):
+        for refusal in ('expiry', 'generation'):
+            with self.subTest(refusal=refusal):
+                self.assertEqual(len(self.control(refusal)), 3)
+
+    def test_changed_arguments_and_script_failure_still_refuse_and_leave_no_residue(self):
+        self.assertEqual(len(self.control('arguments')), 3)
+        self.assertEqual(len(self.control('script')), 4)
+
+    def test_success_preserves_the_original_staged_configuration_and_wire_budget(self):
+        self.assertEqual(len(self.control()), 2)
+
+
 @unittest.skipUnless(os.name == 'posix' and hasattr(os, 'getuid') and os.getuid() == 0, 'requires isolated Linux root filesystem fixtures')
 class KernelFilesystemTests(unittest.TestCase):
     def fixture(self, include_alias=False, include_metadata=False, include_dtbs=False, dtbs_present=True):
@@ -3934,6 +4003,49 @@ class KernelFilesystemTests(unittest.TestCase):
         request = {**value, 'action': 'prepare', 'expectedPlanHash': inspected['plan']['planHash']}
         self.assertEqual(module.execute(request)['phase'], 'prepared-artifacts')
         return request, module.strict_json((root / 'kernel-maintenance.json').read_bytes())
+
+    def test_grub_failures_resume_original_journal_without_polluting_staging(self):
+        for refusal in ('expiry', 'generation', 'arguments', 'script'):
+            stack, root, fs, value, _, _, inventory, commands, _ = self.fixture()
+            with stack, self.subTest(refusal=refusal):
+                request, _ = self.metadata_artifacts(value, root)
+                self.assertEqual(module.execute(request)['phase'], 'packages-installed')
+                journal = root / 'kernel-maintenance.json'; original = module.strict_json(journal.read_bytes())
+                original_request = copy.deepcopy(request); original_inventory = dict(inventory)
+                original_boot = {path: (fs / path).read_bytes() for path in ('boot/vmlinuz-virt', 'boot/initramfs-virt', 'boot/grub/grub.cfg')}
+                command = module.command; outputs = []
+                def interrupt(args, **options):
+                    program = Path(args[0]).name
+                    if program == 'grub-mkconfig':
+                        output = Path(args[args.index('-o') + 1]); outputs.append(output)
+                        output.with_name(output.name + '.new').write_bytes(b'interrupted native generator output')
+                        if refusal in ('expiry', 'generation'):
+                            raise ValueError('HARDENING_REQUEST_EXPIRED' if refusal == 'expiry' else 'HARDENING_KERNEL_PREPARE_FAILED')
+                    result = command(args, **options)
+                    if program == 'grub-mkconfig' and refusal == 'arguments':
+                        output.write_bytes(output.read_bytes().replace(b'root=UUID=original', b'root=UUID=changed'))
+                    if program == 'grub-script-check' and refusal == 'script': raise ValueError('HARDENING_KERNEL_PREPARE_FAILED')
+                    return result
+                expected = 'HARDENING_REQUEST_EXPIRED' if refusal == 'expiry' else \
+                    'HARDENING_KERNEL_BOOT_ARGUMENTS_CHANGED' if refusal == 'arguments' else 'HARDENING_KERNEL_PREPARE_FAILED'
+                with patch.object(module, 'command', interrupt), self.assertRaisesRegex(ValueError, '^' + expected + '$'):
+                    module.execute(request)
+                after = module.strict_json(journal.read_bytes())
+                self.assertEqual(after['phase'], 'packages-installed'); self.assertEqual(after['transaction']['staging'], {'started': True})
+                expected_journal = copy.deepcopy(original); expected_journal['transaction']['staging'] = {'started': True}
+                self.assertEqual(after, expected_journal)
+                staging = module.staging_directory(after)
+                self.assertEqual(list(staging.iterdir()), [staging / 'initramfs-virt'])
+                self.assertTrue(all(output.parent != staging and not output.parent.exists() for output in outputs))
+                self.assertEqual(request, original_request); self.assertEqual(inventory, original_inventory)
+                self.assertEqual({path: (fs / path).read_bytes() for path in original_boot}, original_boot)
+                installs = sum('fix' in args or 'upgrade' in args for args in commands)
+                self.assertEqual(module.execute(request)['phase'], 'boot-staged')
+                self.assertEqual(sum('fix' in args or 'upgrade' in args for args in commands), installs)
+                self.assertEqual(module.execute(request)['phase'], 'prepared')
+                prepared = module.strict_json(journal.read_bytes())
+                self.assertEqual(prepared['identity'], original['identity']); self.assertEqual(prepared['plan'], original['plan'])
+                self.assertIsNone(prepared['reboot']); self.assertEqual(request, original_request)
 
     def test_private_staging_checkpoint_never_skips_current_commit_baseline_or_occupancy(self):
         for changed in ('controls', 'occupancy'):
