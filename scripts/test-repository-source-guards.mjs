@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const read = path => readFileSync(resolve(root, path), 'utf8')
@@ -140,6 +141,57 @@ assert.ok(read('scripts/smoke-legacy-online-upgrade.sh').includes('stage=actual-
   'both v18 clean baselines must exercise the installed candidate CLI against a real signed release with ordinary PATH and preserved identity')
 
 const cliDrill = read('scripts/smoke-current-cli-online-update.mjs')
+// Execute the actual origins fixture in a private directory. A runner token is
+// opaque HTTP Bearer data, including long JWT/base64 forms; never truncate it
+// or turn header/config delimiters into writable dotenv records.
+const originsSource = read('scripts/smoke-legacy-online-upgrade.sh').replace(/\r\n/g, '\n')
+const originsMarker = "python3 - <<'PY'\nfrom pathlib import Path\nimport os\nimport re\np=Path('/opt/incudal/.env')"
+const originsStart = originsSource.indexOf(originsMarker)
+assert.ok(originsStart >= 0 && originsSource.indexOf(originsMarker, originsStart + 1) === -1)
+const originsEnd = originsSource.indexOf('\nPY\nsystemctl daemon-reload', originsStart)
+assert.ok(originsEnd > originsStart)
+const originsBody = originsSource.slice(originsStart + "python3 - <<'PY'\n".length, originsEnd)
+const runnerFixtureParent = realpathSync(tmpdir())
+const runnerFixture = mkdtempSync(resolve(runnerFixtureParent, 'incudal-runner-token-'))
+const parseRunnerEnv = createRequire(resolve(root, 'server/package.json'))('dotenv').parse
+try {
+  const envPath = resolve(runnerFixture, '.env')
+  const originalEnv = 'SYSTEM_UPDATE_RELEASE_TOKEN=\nINCUDAL_AGENT_RELEASE_TOKEN=retained-fixture\nJWT_SECRET=retained-identity\n'
+  const body = originsBody.replaceAll('/opt/incudal', runnerFixture.split(sep).join('/'))
+  assert.notEqual(body, originsBody)
+  for (const [valid, token] of [
+    [true, 'ghs_' + 'a'.repeat(40)], [true, 'github_pat_' + 'b'.repeat(100)],
+    [true, 'v1.' + 'a'.repeat(300) + '.' + 'b'.repeat(200)], [true, 'header.payload.signature'],
+    [true, 'opaque+base64/with_~padding=='],
+    [false, ''], [false, 'invalid space'], [false, 'invalid\nrecord'],
+    [false, 'invalid\r\nheader'], [false, '"invalid-quote"'], [false, 'invalid`execution'],
+    [false, 'invalid${substitution}']
+  ]) {
+    writeFileSync(envPath, originalEnv)
+    const result = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-I', '-'], {
+      input: body, encoding: 'utf8', windowsHide: true,
+      env: { ...process.env, INCUDAL_AGENT_RELEASE_TOKEN: token }, timeout: 10000
+    })
+    assert.equal(result.error, undefined)
+    if (valid) {
+      assert.equal(result.status, 0, 'the actual origins fixture must preserve a valid opaque runner credential')
+      const actual = parseRunnerEnv(readFileSync(envPath))
+      assert.equal(actual.SYSTEM_UPDATE_RELEASE_TOKEN, token)
+      assert.equal(actual.INCUDAL_AGENT_RELEASE_TOKEN, 'retained-fixture')
+      assert.equal(actual.JWT_SECRET, 'retained-identity')
+    } else {
+      assert.notEqual(result.status, 0, 'invalid header/config data must fail before writing the fixture')
+      assert.equal(readFileSync(envPath, 'utf8'), originalEnv)
+    }
+  }
+  console.log('PASS actual origins fixture: opaque short/long/JWT/base64 credentials preserved; missing/header/config injection rejected before writing')
+} finally {
+  const actual = realpathSync(runnerFixture)
+  assert.equal(actual, runnerFixture)
+  assert.equal(resolve(actual, '..'), runnerFixtureParent)
+  assert.ok(basename(actual).startsWith('incudal-runner-token-'))
+  rmSync(actual, { recursive: true, force: true })
+}
 const cliTrace = cliDrill.match(/const releaseTrace = `([\s\S]*?)`\r?\nconst tracedNodeOptions/)?.[1]
 assert.ok(cliTrace, 'actual CLI transport diagnostics must remain independently verifiable')
 for (const failure of [null, Object.assign(new Error('DO_NOT_EMIT_MESSAGE'), { code: 'ECONNRESET' }),

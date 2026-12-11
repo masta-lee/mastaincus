@@ -284,7 +284,7 @@ values={'FRONTEND_URL':'https://user.upgrade.test','ADMIN_FRONTEND_URL':'https:/
 # the original identity snapshot. Both CLI and the independent systemd worker
 # must read the same supported setting; child-only environment is insufficient.
 release_token = os.environ.get('INCUDAL_AGENT_RELEASE_TOKEN', '')
-assert re.fullmatch(r'[A-Za-z0-9_-]{20,255}', release_token)
+assert re.fullmatch(r'[A-Za-z0-9._~+/-]+=*', release_token), 'RUNNER_RELEASE_TOKEN_MISSING_OR_INVALID'
 values['SYSTEM_UPDATE_RELEASE_TOKEN'] = release_token
 for k,v in values.items():
     if re.search(r'^'+k+'=',s,re.M):s=re.sub(r'^'+k+'=.*$',k+'='+v,s,flags=re.M)
