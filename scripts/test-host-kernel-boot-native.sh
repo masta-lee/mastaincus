@@ -507,6 +507,29 @@ expected = os.environ.get('PAYINCUS_KERNEL_EXPECTED_CANDIDATE', '')
 if not module.VERSION.fullmatch(expected):
     module.fail('HARDENING_KERNEL_NATIVE_EXPECTED_VERSION_REQUIRED')
 evidence = Path('/var/lib/incudal-kernel-native-evidence')
+def inspect_native_source(wire):
+    # Mirror the controller's later read-only retries after a bounded timeout.
+    # No active intent exists here; retain the source cache and original input.
+    source_step = 0
+    for attempt in range(6):
+        current = {**wire, 'expiresAt': int(time.time() * 1000) + 59000}
+        inspected = module.execute(current)
+        if inspected['phase'] == 'inspected' and inspected['plan']['status'] == 'blocked':
+            reason = inspected['plan'].get('reason')
+            if reason == 'HARDENING_KERNEL_SOURCE_PREPARED' and source_step == 0:
+                source_step = 1
+                continue
+            if reason in {'HARDENING_KERNEL_STEP_TIMEOUT', 'HARDENING_REQUEST_EXPIRED'} and attempt < 5:
+                print('E04_NATIVE_INSPECTION_RETRY ' + json.dumps({'originalFailure': reason,
+                    'readOnly': True, 'maximumCalls': 6, 'wireSeconds': 59}, separators=(',', ':')),
+                    file=sys.stderr, flush=True)
+                continue
+            if isinstance(reason, str) and re.fullmatch(r'HARDENING_[A-Z_]{1,90}', reason):
+                module.fail(reason)
+        return inspected, source_step
+    module.fail('HARDENING_KERNEL_NATIVE_PLAN_UNAVAILABLE')
+
+
 def owned_preparation_retry(wire, error):
     # The controller retains this intent after a wire expiry. Exercise only
     # the original owned backup-preparation resume, without a fake receipt.
@@ -625,19 +648,11 @@ try:
                 module.atomic(archive, module.read(state_path, private=True, limit=32768))
                 state = None
         if state is None:
-            for source_step in range(2):
-                wire = {'action': 'inspect', 'nodeId': Path('/etc/incudal-onboarding-id').read_text().strip(), 'requestId': str(uuid.uuid4()),
-                        'identityHash': module.digest(module.encoded(module.runtime_identity())), 'bootId': module.boot(),
-                        'prepareHash': module.ZERO, 'recipe': module.RECIPE, 'architecture': os.uname().machine,
-                        'expiresAt': int(time.time() * 1000) + 59000, 'customers': [], 'expectedPlanHash': None}
-                inspected = module.execute(wire)
-                if inspected['phase'] == 'inspected' and inspected['plan']['status'] == 'blocked':
-                    reason = inspected['plan'].get('reason')
-                    if reason == 'HARDENING_KERNEL_SOURCE_PREPARED' and source_step == 0:
-                        continue
-                    if isinstance(reason, str) and re.fullmatch(r'HARDENING_[A-Z_]{1,90}', reason):
-                        module.fail(reason)
-                break
+            wire = {'action': 'inspect', 'nodeId': Path('/etc/incudal-onboarding-id').read_text().strip(), 'requestId': str(uuid.uuid4()),
+                    'identityHash': module.digest(module.encoded(module.runtime_identity())), 'bootId': module.boot(),
+                    'prepareHash': module.ZERO, 'recipe': module.RECIPE, 'architecture': os.uname().machine,
+                    'expiresAt': int(time.time() * 1000) + 59000, 'customers': [], 'expectedPlanHash': None}
+            inspected, source_step = inspect_native_source(wire)
             if inspected['phase'] != 'inspected' or inspected['plan']['status'] != 'available' or inspected['plan']['candidateVersion'] != expected:
                 # Preserve the actual bounded plan that triggered this refusal.
                 # No identities, hashes, paths or transport data are published.

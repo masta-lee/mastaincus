@@ -6006,6 +6006,68 @@ class KernelFetchSourceSelectionTests(unittest.TestCase):
             with self.subTest(name=name): self.assertIn(name, module.__dict__)
 
 
+class KernelNativeInspectionRetryTests(unittest.TestCase):
+    def setUp(self):
+        raw = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
+        body = raw.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+        node = next(n for n in ast.parse(body).body if isinstance(n, ast.FunctionDef) and n.name == 'inspect_native_source')
+        self.wire = {**base_request(), 'action': 'inspect', 'expectedPlanHash': None}
+        self.calls, self.output = [], io.StringIO()
+        self.subject = types.SimpleNamespace(execute=self.execute, fail=module.fail)
+        namespace = {'module': self.subject, 'time': types.SimpleNamespace(time=lambda: 123),
+                     'json': json, 'sys': types.SimpleNamespace(stderr=self.output), 're': re}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), 'native-inspection-retry', 'exec'), namespace)
+        self.inspect = namespace['inspect_native_source']
+        self.responses = []
+
+    def execute(self, wire):
+        self.calls.append(copy.deepcopy(wire))
+        response = self.responses[min(len(self.calls) - 1, len(self.responses) - 1)]
+        if isinstance(response, BaseException): raise response
+        return copy.deepcopy(response)
+
+    def blocked(self, reason):
+        return {'phase': 'inspected', 'plan': {'status': 'blocked', 'reason': reason}}
+
+    def test_later_source_inspection_recovers_timeout_with_original_input_and_bounds(self):
+        original = copy.deepcopy(self.wire)
+        available = {'phase': 'inspected', 'plan': {'status': 'available', 'candidateVersion': '6.12.118-r0'}}
+        for reason in ['HARDENING_KERNEL_STEP_TIMEOUT', 'HARDENING_REQUEST_EXPIRED']:
+            self.calls.clear(); self.output.seek(0); self.output.truncate()
+            self.responses = [self.blocked(reason), self.blocked('HARDENING_KERNEL_SOURCE_PREPARED'), available]
+            result, step = self.inspect(self.wire)
+            self.assertEqual((result, step), (available, 1))
+            self.assertEqual(len(self.calls), 3); self.assertEqual(self.wire, original)
+            for call in self.calls:
+                self.assertEqual(call, {**original, 'expiresAt': 123000 + 59000})
+            self.assertEqual(self.output.getvalue().count('E04_NATIVE_INSPECTION_RETRY '), 1)
+
+    def test_persistent_timeout_exits_after_six_calls_with_original_reason(self):
+        self.responses = [self.blocked('HARDENING_KERNEL_STEP_TIMEOUT')]
+        with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_STEP_TIMEOUT$'):
+            self.inspect(self.wire)
+        self.assertEqual(len(self.calls), 6)
+        self.assertEqual(self.output.getvalue().count('E04_NATIVE_INSPECTION_RETRY '), 5)
+
+    def test_source_prepared_can_only_be_consumed_once(self):
+        self.responses = [self.blocked('HARDENING_KERNEL_SOURCE_PREPARED')]
+        with self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_SOURCE_PREPARED$'):
+            self.inspect(self.wire)
+        self.assertEqual(len(self.calls), 2); self.assertEqual(self.output.getvalue(), '')
+
+    def test_security_or_plan_refusals_and_direct_exceptions_never_retry(self):
+        for reason in ['HARDENING_IDENTITY_CHANGED', 'HARDENING_KERNEL_PACKAGE_PLAN_CHANGED',
+                       'HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN', 'HARDENING_KERNEL_CACHE_CHANGED']:
+            self.calls.clear(); self.responses = [self.blocked(reason)]
+            with self.assertRaisesRegex(ValueError, '^' + reason + '$'): self.inspect(self.wire)
+            self.assertEqual(len(self.calls), 1)
+        original = ValueError('HARDENING_REQUEST_EXPIRED')
+        self.calls.clear(); self.responses = [original]
+        with self.assertRaises(ValueError) as error: self.inspect(self.wire)
+        self.assertIs(error.exception, original); self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.output.getvalue(), '')
+
+
 class KernelNativePreparationResumeTests(unittest.TestCase):
     def setUp(self):
         raw = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()

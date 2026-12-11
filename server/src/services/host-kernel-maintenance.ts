@@ -137,6 +137,13 @@ export async function inspectAutomaticHostKernelMaintenance(hostId: number, deps
         if (sourceStep === 0) continue
         return receipt
       }
+      if (plan.status === 'blocked' && ['HARDENING_KERNEL_STEP_TIMEOUT', 'HARDENING_REQUEST_EXPIRED'].includes(plan.reason || '')) {
+        // A bounded read-only download/check timeout is retryable. Keep the
+        // original healthy receipt and cache; do not create a maintenance fence
+        // or leave a transient observation on the six-hour blocked cadence.
+        await saveKernelSummary(target, kernelState(identityHash, 'retry', plan, plan.reason, 5 * 60_000), deps, enrollment)
+        return receipt
+      }
       let status: HostKernelState['status'] = plan.status, reason = plan.reason, delay = 6 * 60 * 60_000
       if (plan.status === 'available') {
         const occupied = await prisma.instance.count({ where: { hostId, OR: [{ status: { not: 'deleted' } },

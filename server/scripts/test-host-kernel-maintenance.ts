@@ -221,6 +221,29 @@ try {
   const sourcePrepared: HostKernelInspection = { status: 'blocked', branch: null, flavor: null, bootloader: null,
     runningRelease: null, installedVersion: null, candidateVersion: null, candidateRelease: null,
     planHash: null, reason: 'HARDENING_KERNEL_SOURCE_PREPARED' }
+  for (const reason of ['HARDENING_KERNEL_STEP_TIMEOUT', 'HARDENING_REQUEST_EXPIRED',
+    'HARDENING_KERNEL_PACKAGE_PLAN_CHANGED', 'HARDENING_IDENTITY_CHANGED']) {
+    let attempts = 0
+    const transient = ['HARDENING_KERNEL_STEP_TIMEOUT', 'HARDENING_REQUEST_EXPIRED'].includes(reason)
+    const inspectedDeps = { ...deps, accepted: () => false, command: async (host: any, operation: any) => {
+      attempts++
+      return { ...await deps.command(host, operation), plan: { ...sourcePrepared, reason } }
+    } }
+    const receipt = await inspectAutomaticHostKernelMaintenance(arm.id, inspectedDeps)
+    assert.equal(attempts, 1, 'timeout scheduling must not turn one inspection into repeated remote work')
+    assert.equal(receipt?.plan?.reason, reason)
+    const { kernel, ...primary } = await state(arm.id)
+    assert.deepEqual(primary, originalHealthy, 'read-only failures cannot replace the healthy host receipt')
+    assert.equal(kernel.status, transient ? 'retry' : 'blocked')
+    assert.equal(kernel.reason, reason)
+    assert.equal(Date.parse(kernel.nextCheckAt) - Date.parse(kernel.checkedAt), (transient ? 5 : 6 * 60) * 60_000)
+    assert.equal(hostMaintenanceBlocked(await state(arm.id)), false)
+    assert.equal(remotes.get(arm.id)!.reboots, 0)
+    assert.deepEqual(await prisma.host.findUniqueOrThrow({ where: { id: arm.id }, select: identitySelect }), originalHost)
+    await inspectAutomaticHostKernelMaintenance(arm.id, { ...deps, accepted: () => false })
+    assert.equal((await state(arm.id)).kernel.status, 'waiting-native', 'a later valid inspection uses the unchanged normal path')
+    assert.equal((await state(arm.id)).maintenance, undefined)
+  }
   for (const repeat of [false, true]) {
     const sourceRequests: string[] = []
     const sourceDeps = { ...deps, accepted: () => false, command: async (host: any, operation: any) => {
