@@ -10,7 +10,13 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
-assert.equal(process.env.UPGRADE_DRILL_BASELINE_VERSION, 'v1.8.18')
+const originalCliSources = Object.freeze({
+  'v1.8.18': '39b7d90e69bfecdae3c0ba04fed3a091e7505345',
+  'v1.8.19': '3e1f45f9644e0850b347bb7539e4791575304043'
+})
+const baselineVersion = process.env.UPGRADE_DRILL_BASELINE_VERSION
+assert.ok(Object.hasOwn(originalCliSources, baselineVersion))
+const baselineSource = originalCliSources[baselineVersion]
 assert.ok(['clean', 'migrated-atomic'].includes(process.env.UPGRADE_DRILL_SCENARIO))
 assert.equal(process.platform, 'linux')
 assert.equal(process.getuid(), 0)
@@ -60,7 +66,7 @@ await client.connect()
 try {
   let stdout
   try {
-    const result = await execute('/usr/bin/bash', [app + '/scripts/apply-online-update.sh', 'v1.8.18'], {
+    const result = await execute('/usr/bin/bash', [app + '/scripts/apply-online-update.sh', baselineVersion], {
       // This runner already has a repository-scoped Agent download token.
       // Reuse it for the supported panel metadata setting in this child only;
       // many public CI jobs otherwise share the anonymous GitHub API quota.
@@ -75,7 +81,7 @@ try {
     throw error
   }
   const response = JSON.parse(stdout)
-  assert.equal(response.task.targetVersion, 'v1.8.18')
+  assert.equal(response.task.targetVersion, baselineVersion)
   assert.equal(response.task.fromVersion, state.candidateVersion)
   assert.ok(Number.isSafeInteger(response.task.id) && response.task.id > state.taskId)
   const taskId = response.task.id
@@ -89,7 +95,7 @@ try {
   }
   assert.equal(task?.status, 'success', 'the installed default CLI must complete through its actual fixed root unit')
   assert.equal(task.from_version, state.candidateVersion)
-  assert.equal(task.target_version, 'v1.8.18')
+  assert.equal(task.target_version, baselineVersion)
   const unit = 'incudal-online-update@' + taskId + '.service'
   let properties = ''
   while (Date.now() < deadline) {
@@ -102,21 +108,21 @@ try {
   assert.match(properties, /^Result=success$/m)
   assert.match(properties, /^ExecMainStatus=0$/m)
   const published = JSON.parse(await readFile((await installedAppDir()) + '/version.json', 'utf8'))
-  assert.equal(published.version, 'v1.8.18')
-  assert.ok(['39b7d90e69bf', '39b7d90e69bfecdae3c0ba04fed3a091e7505345'].includes(published.gitCommit))
+  assert.equal(published.version, baselineVersion)
+  assert.ok([baselineSource.slice(0, 12), baselineSource].includes(published.gitCommit))
   for (const path of paths) assert.equal(hash(await readFile(path)), original.get(path), 'CLI keeps original identity: ' + path)
   await execute('/usr/bin/systemctl', ['is-active', '--quiet', 'incudal-backend'])
   const health = JSON.parse((await execute('curl', ['-fsS', '--max-time', '5', 'http://127.0.0.1:3001/api/health'])).stdout)
   assert.equal(health.status, 'ok')
   assert.equal(health.recoveryHeld, false)
 
-  // Prepare a new fixture task for the already-tested original v18 worker.
+  // Prepare a new fixture task for this baseline's already-tested original worker.
   // Earlier completed/failed tasks and the original identity snapshot remain.
   const admin = (await client.query("SELECT id FROM users WHERE role='admin' AND status='active' ORDER BY id LIMIT 1")).rows[0]
   assert.ok(admin)
   const restore = (await client.query("INSERT INTO system_update_tasks(target_version,from_version,status,started_by_user_id,updated_at) VALUES($1,$2,'pending',$3,NOW()) RETURNING id",
-    [state.target, 'v1.8.18', admin.id])).rows[0]
+    [state.target, baselineVersion, admin.id])).rows[0]
   await writeFile(stateFile, JSON.stringify({ ...state, originalTaskId: state.taskId, publicCliTaskId: taskId,
     taskId: restore.id, oldApp: await installedAppDir() }), { mode: 0o600 })
-  console.log('PASS installed candidate CLI -> real published v1.8.18 through default root systemd path; original identities and healthy backend retained; original worker return prepared')
+  console.log('PASS installed candidate CLI -> real published ' + baselineVersion + ' through default root systemd path; original identities and healthy backend retained; original worker return prepared')
 } finally { await client.end() }

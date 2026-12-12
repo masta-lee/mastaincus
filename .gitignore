@@ -96,6 +96,7 @@ coverage/
 
 # ==================== 文档 (内部) ====================
 docs/*
+!docs/release-v1.8.20-validation.md
 !docs/admin-login-button-contrast-fix-2026-12-12.md
 !docs/web-abuse-protection-2026-12-13.md
 !docs/host-pool-compatibility-upgrade-recovery-2026-12-10.md
