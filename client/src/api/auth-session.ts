@@ -50,10 +50,10 @@ function refreshToken(session: Session, redirect: () => void): Promise<string> {
   pending.promise = (async () => {
     try {
       const response = await fetch(buildApiUrl('/auth/refresh'), {
-        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, signal: controller.signal
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: controller.signal
       })
       current(session)
-      if (response.status === 401 || response.status === 400) {
+      if (response.status === 401) {
         clearSession(session, redirect)
         throw { code: 'UNAUTHORIZED', message: 'Session expired' }
       }

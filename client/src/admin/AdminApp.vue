@@ -82,6 +82,7 @@ onMounted(() => {
             method: 'POST',
             credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
+            body: '{}',
             signal: refreshController.signal
           })
         } finally {

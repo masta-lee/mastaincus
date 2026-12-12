@@ -47,7 +47,7 @@ try {
   assert.equal(await page.eval(() => window.refreshHarness.pending.length), 2, 'the fixture must observe a request admitted during refresh cooldown')
   await run(() => window.refreshHarness.pending[1].resolve({ message: 'queued', taskId: 2, status: 'pending' }))
   console.log('PASS real request admission during the existing refresh cooldown')
-  for (const client of ['user', 'admin']) for (const failure of [502, 503, 'network']) {
+  for (const client of ['user', 'admin']) for (const failure of [400, 502, 503, 'network']) {
     await fresh(); await run(client => { const h = window.refreshHarness; h.session(1, 'refresh-session', 'user', -10); return h.start(client) }, client)
     await run(failure => { const h = window.refreshHarness; if (failure === 'network') h.refreshes[0].reject(new TypeError('Controlled network failure')); else h.refreshes[0].resolve({}, failure) }, failure)
     assert.equal(await page.eval(() => window.refreshHarness.pending.length), 0, 'expired JWT must not be dispatched after unavailable refresh')
@@ -67,7 +67,7 @@ try {
   await run(() => window.refreshHarness.pending[0].reject(401))
   assert.equal(await page.eval(() => window.refreshHarness.errors[0]), 'SESSION_REFRESH_UNAVAILABLE', 'an old-JWT 401 is not proof that unavailable refresh credentials are invalid')
   assert.equal(await page.eval(() => Boolean(window.refreshHarness.auth.token)), true)
-  console.log('PASS expired-JWT 502/503/network cooldown, no obsolete transport, visibility preservation and post-refresh old-JWT 401')
+  console.log('PASS expired-JWT 400/502/503/network cooldown, no obsolete transport, visibility preservation and post-refresh old-JWT 401')
   let stale = 0
   for (const client of ['user', 'admin']) for (const mode of ['account', 'sid', 'role', 'clear', 'aba', 'storage', 'memory']) for (const failure of [false, true]) {
     await fresh(); await run(client => { const h = window.refreshHarness; h.session(1, 'refresh-session', 'user', 59); return h.start(client) }, client)

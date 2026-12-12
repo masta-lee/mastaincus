@@ -64,6 +64,9 @@ const verifyRefreshToken = new Function('prisma', 'crypto', 'getRefreshTokenStor
   compile(section(securitySource, 'export async function verifyRefreshToken(', 'export async function revokeRefreshToken(').replace('export async function', 'async function')) + '\nreturn verifyRefreshToken')(
   prisma, crypto, storageKey, 'sha256:', FinancialIntegrityError, AuthenticationIntegrityError)
 const authSource = readFileSync(new URL('../src/routes/auth.ts', import.meta.url), 'utf8')
+const clientRequire = createRequire(new URL('../../client/package.json', import.meta.url))
+const axios = clientRequire('axios')
+const clientSource = readFileSync(new URL('../../client/src/api/auth-session.ts', import.meta.url), 'utf8')
 new Function('fastify', 'recoveryHeld', 'verifyRefreshToken', 'db', 'apiError', 'ErrorCode', 'revokeRefreshToken',
   'getRefreshTokenSessionId', 'updateSessionActivity', 'getRefreshTokenCookieOptions', 'getClearCookieOptions', 'FinancialIntegrityError', 'AuthenticationIntegrityError',
   compile(section(authSource, '  // 刷新 Access Token', '  // 生成邀请码 (管理员)')))(
@@ -161,13 +164,86 @@ try {
     if (!revokeFailure) assert.match(String(response.headers['set-cookie']), /refreshToken=;/)
     else assert.equal(response.json().message, 'controlled revocation write failure', 'failed revocation is never acknowledged as success')
   }
+  // Exercise the actual fetch options against Fastify's HTTP parser. A mocked
+  // Response or cookie-only inject request cannot detect an empty JSON POST.
+  const origin = await app.listen({ host: '127.0.0.1', port: 0 })
+  const fetchWithCookie = (input: string, options: RequestInit = {}) => fetch(origin + input, {
+    ...options, headers: { ...Object.fromEntries(new Headers(options.headers)), cookie: 'refreshToken=' + encodeURIComponent(raw) }
+  })
+  reset()
+  const malformed = await fetchWithCookie('/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' } })
+  assert.equal(malformed.status, 400)
+  assert.equal((await malformed.json()).code, 'FST_ERR_CTP_EMPTY_JSON_BODY')
+  assert.equal(reads, 0, 'malformed JSON is rejected before refresh-session verification')
+  assert.equal(malformed.headers.get('set-cookie'), null, 'parser failure does not revoke the session')
+  let protocolControls = 1
+  for (const file of ['App.vue', 'admin/AdminApp.vue']) {
+    const source = readFileSync(new URL('../../client/src/' + file, import.meta.url), 'utf8').split('<script setup lang="ts">')[1].split('</script>')[0]
+    const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+    const calls: ts.CallExpression[] = []
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && node.expression.getText(parsed) === 'fetch' && node.arguments[0]?.getText(parsed) === "buildApiUrl('/auth/refresh')") calls.push(node)
+      ts.forEachChild(node, visit)
+    }
+    visit(parsed); assert.equal(calls.length, 1, file)
+    reset()
+    const response: Response = await new Function('fetch', 'buildApiUrl', 'refreshController', 'return ' + calls[0].getText(parsed))(
+      fetchWithCookie, () => '/refresh', new AbortController())
+    assert.equal(response.status, 200, file + ': the real timer request must pass JSON parsing and session verification')
+    assert.equal(app.jwt.verify<{ sid: string }>((await response.json()).token).sid, sid(raw))
+    protocolControls++
+  }
+  for (const entry of ['user', 'admin']) for (const mode of ['expired', 'near-expiry', 'reactive', 'malformed-retry', 'invalid-cookie']) {
+    reset(); role = entry
+    const expiresIn = mode === 'reactive' ? 3600 : mode === 'near-expiry' ? 30 : -10
+    let token: string | null = app.jwt.sign({ id: 1, username: 'fixture', role: entry, sid: sid(raw) }, { expiresIn })
+    if (mode === 'reactive') token = token.slice(0, token.lastIndexOf('.') + 1) + crypto.randomBytes(32).toString('base64url')
+    const original = token
+    let clears = 0, redirects = 0, refreshes = 0, clientClockOffset = 0
+    let fault = mode === 'malformed-retry'
+    absentRecord = mode === 'invalid-cookie'
+    const identity = () => token ? JSON.stringify(JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()), ['id', 'role', 'sid']) : null
+    const auth = { captureAuthentication() { const target = identity(); return { aligned: true, current: () => target === identity() } },
+      clearLocalAuth() { clears++; token = null }, syncToken() {} }
+    const exports: { bindAuthSession?: (http: any, redirect: () => void) => void } = {}
+    const modules: Record<string, unknown> = { axios: { default: axios }, '@/stores/auth': { useAuthStore: () => auth }, '@/utils/api-url': { buildApiUrl: () => '/refresh' } }
+    const clientDate = class extends Date { static now() { return Date.now() + clientClockOffset } }
+    new Function('exports', 'require', 'localStorage', 'fetch', 'Date', ts.transpileModule(clientSource, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
+    }).outputText)(exports, (name: string) => { assert.ok(modules[name], name); return modules[name] },
+      { getItem: () => token, setItem: (_key: string, value: string) => { token = value }, removeItem: () => { token = null } },
+      async (input: string, options: RequestInit) => {
+        refreshes++
+        if (fault) { fault = false; return fetchWithCookie(input, { ...options, body: undefined }) }
+        return fetchWithCookie(input, options)
+      }, clientDate)
+    const http = axios.create({ baseURL: origin, proxy: false })
+    exports.bindAuthSession!(http, () => { redirects++ })
+    if (mode === 'invalid-cookie') {
+      await assert.rejects(http.get('/access/' + entry), (error: any) => ['UNAUTHORIZED', 'AUTHENTICATION_STATE_CHANGED'].includes(error.code))
+      assert.equal(token, null); assert.equal(clears, 1); assert.equal(redirects, 1); assert.equal(handlers, 0)
+    } else {
+      if (mode === 'malformed-retry') {
+        await assert.rejects(http.get('/access/' + entry), (error: any) => error.code === 'SESSION_REFRESH_UNAVAILABLE')
+        assert.equal(token, original, 'HTTP 400 is not proof that the cookie session expired')
+        assert.equal(clears + redirects + handlers + reads, 0)
+        clientClockOffset = 6000 // Advance only the client's existing cooldown.
+      }
+      const response = await http.get('/access/' + entry)
+      assert.equal(response.role, entry); assert.equal(handlers, 1)
+      assert.equal(clears + redirects, 0); assert.notEqual(token, original)
+      const claims = app.jwt.verify<{ sid: string; role: string; exp: number; iat: number }>(token!)
+      assert.equal(claims.sid, sid(raw)); assert.equal(claims.role, entry)
+      assert.equal(claims.exp - claims.iat, entry === 'admin' ? 900 : 3600, 'refresh retains the original access-token lifetime')
+    }
+    assert.equal(refreshes, mode === 'malformed-retry' ? 2 : 1)
+    protocolControls++
+  }
+  console.log(`PASS ${protocolControls} native HTTP/Fastify parser/JWT/cookie controls: both timer requests and both clients refresh normally; parser 400 preserves identity and recovers without login; invalid cookies still sign out`)
   console.log(`PASS ${requests} real Fastify/JWT/cookie/auth-source controls: transient verification is bounded 503 without cookie loss or handler access; revocation, expiry, banning, integrity and forged credentials remain rejected; explicit logout retains cleanup and refuses failed revocation`)
 } finally { await app.close() }
 
 // Public OAuth ticket failures are not proof that an existing Web session failed.
-const clientRequire = createRequire(new URL('../../client/package.json', import.meta.url))
-const axios = clientRequire('axios')
-const clientSource = readFileSync(new URL('../../client/src/api/auth-session.ts', import.meta.url), 'utf8')
 let clientControls = 0
 for (const entry of ['user', 'admin']) for (const expires of [3600, -10]) {
   let token: string | null = 'fixture.' + Buffer.from(JSON.stringify({ id: 1, role: entry, sid: 'original-session', exp: Math.floor(Date.now() / 1000) + expires })).toString('base64url') + '.fixture'
