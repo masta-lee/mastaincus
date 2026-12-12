@@ -201,6 +201,7 @@ jobs:
           node scripts/test-publisher-installer-signatures.mjs
           node scripts/test-agent-package-signature.mjs
           pnpm --filter server test:smtp-security-transport
+          pnpm --filter server test:web-abuse-protection
           sudo python3 scripts/test-system-security-inventory.py
           python3 -I -B scripts/test-controller-runtime-lab.py
           sudo python3 scripts/test-sealed-manifest-order.py
@@ -212,6 +213,8 @@ jobs:
             HOME="$fixture_home" python3 scripts/test-system-security-inventory.py
           )
           python3 scripts/test-nginx-security.py
+          sudo apt-get install -y -qq nginx
+          python3 scripts/test-web-abuse-edge.py
           pnpm --filter server test:system-image-transport
           pnpm --filter server test:sample-seed-safety
           pnpm --filter server type-check:sample-seed

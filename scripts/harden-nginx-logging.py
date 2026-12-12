@@ -2,26 +2,46 @@
 """Tighten only installed PayIncus virtual hosts, preserving routing and TLS."""
 import os,re,pathlib,subprocess,tempfile
 
+ROBOTS_HEADER='noindex, nofollow, noarchive, nosnippet, noimageindex'
+PROBE_LOCATION=r'location ~* "(^|/)\.(git|hg|svn)(/|$)|(^|/)\.env([./]|$)|(^|/)\.DS_Store(/|$)|^/(?!api/).*\.(php[0-9]?|phtml|asp|aspx|jsp)(/|$)" { return 404; }'
+ROBOTS_LOCATION='location = /robots.txt {\n        default_type text/plain;\n        return 200 "User-agent: *\\nDisallow: /\\n";\n    }'
+
+def block_end(text,opened):
+    depth=1;position=opened+1;quote=None;comment=False
+    while position<len(text) and depth:
+        character=text[position]
+        if comment:
+            if character=='\n':comment=False
+        elif quote:
+            if character=='\\':position+=1
+            elif character==quote:quote=None
+        elif character in ['"',"'"]:quote=character
+        elif character=='#':comment=True
+        elif character=='{':depth+=1
+        elif character=='}':depth-=1
+        position+=1
+    if depth:raise ValueError('NGINX_SECURITY_LAYOUT_UNSUPPORTED')
+    return position
+
+def protect_web(block):
+    additions=[]
+    header=f'add_header X-Robots-Tag "{ROBOTS_HEADER}" always;'
+    if not re.search(r'(?m)^\s*add_header\s+X-Robots-Tag\s+',block):additions.append(header)
+    else:block=re.sub(r'(?m)^([ \t]*)add_header\s+X-Robots-Tag\s+[^;\n]+;',lambda m:m[1]+header,block)
+    robots=re.search(r'(?m)^\s*location\s*=\s*/robots[.]txt\s*\{',block)
+    if not robots:additions.append(ROBOTS_LOCATION)
+    # Preserve an existing custom robots location; do not break an otherwise supported upgrade.
+    if PROBE_LOCATION not in block:additions.append(PROBE_LOCATION)
+    if additions:
+        head=block.index('{')+1
+        block=block[:head]+'\n    '+ '\n    '.join(additions)+block[head:]
+    # HTML remains unchallenged. Only the backend can verify current Web credentials.
+    return block
+
 def harden(text):
     starts=list(re.finditer(r'(?m)^\s*server\s*\{',text));edits=[]
     for match in starts:
-        start=match.start();opened=text.index('{',match.start(),match.end());depth=1;position=opened+1
-        # Generated nginx blocks use neither braces in quoted strings nor
-        # arbitrary embedded code. Unsupported layouts stay unchanged.
-        quote=None;comment=False
-        while position<len(text) and depth:
-            character=text[position]
-            if comment:
-                if character=='\n':comment=False
-            elif quote:
-                if character=='\\':position+=1
-                elif character==quote:quote=None
-            elif character in ['"',"'"]:quote=character
-            elif character=='#':comment=True
-            elif character=='{':depth+=1
-            elif character=='}':depth-=1
-            position+=1
-        if depth:raise ValueError('NGINX_SECURITY_LAYOUT_UNSUPPORTED')
+        start=match.start();opened=text.index('{',match.start(),match.end());position=block_end(text,opened)
         block=text[start:position]
         if not re.search(r'(?m)^\s*root\s+/opt/incudal/(?:current/|releases/[A-Za-z0-9._-]+/)?client/dist/(?:user|admin)\s*;',block):continue
         # Override all per-location logging too; a more specific access/error
@@ -31,7 +51,7 @@ def harden(text):
         if '# PayIncus sensitive URL logging' not in block:
             head=block.index('{')+1
             block=block[:head]+'\n    # PayIncus sensitive URL logging\n    access_log off;\n    error_log /dev/null;'+block[head:]
-        edits.append((start,position,block))
+        edits.append((start,position,protect_web(block)))
     for start,end,block in reversed(edits):text=text[:start]+block+text[end:]
     return text
 

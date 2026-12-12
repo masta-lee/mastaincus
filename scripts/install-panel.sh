@@ -2333,6 +2333,14 @@ server {
     add_header X-Frame-Options DENY always;
     add_header Referrer-Policy strict-origin-when-cross-origin always;
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Robots-Tag "noindex, nofollow, noarchive, nosnippet, noimageindex" always;
+
+    location = /robots.txt {
+        default_type text/plain;
+        return 200 "User-agent: *\nDisallow: /\n";
+    }
+
+    location ~* "(^|/)\.(git|hg|svn)(/|\$)|(^|/)\.env([./]|\$)|(^|/)\.DS_Store(/|\$)|^/(?!api/).*\.(php[0-9]?|phtml|asp|aspx|jsp)(/|\$)" { return 404; }
 
     location = /healthz {
         add_header Content-Type text/plain;

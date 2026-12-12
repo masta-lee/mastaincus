@@ -635,6 +635,7 @@
     "test:nginx-security-config": "python ../scripts/test-nginx-security.py",
     "test:smtp-security-transport": "node --import tsx scripts/test-smtp-security-transport.ts",
     "test:security-csp-browser": "node ../scripts/test-security-csp-browser.mjs",
+    "test:web-abuse-protection": "node --import tsx scripts/test-web-abuse-protection.ts",
     "test:authentication-integrity": "node --import tsx scripts/test-authentication-integrity.ts",
     "test:oauth-integrity": "node --import tsx scripts/test-oauth-integrity.ts",
     "test:authentication-functional": "node --import tsx scripts/test-authentication-functional.ts",

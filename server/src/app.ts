@@ -67,6 +67,7 @@ import { logSerializers } from './lib/log-sanitizer.js'
 import { closeCaddyClients } from './lib/caddy-client.js'
 import { getTrustProxyConfig } from './lib/trust-proxy-config.js'
 import { getCorsOrigins } from './lib/origin-config.js'
+import { registerWebAbuseProtection } from './lib/web-abuse-protection.js'
 import {
   DEMO_READ_ONLY_MESSAGE,
   isDemoRequest,
@@ -339,6 +340,7 @@ await fastify.register(fastifyWebsocket, {
 })
 
 // 全局速率限制 (配置来自 config/rate-limit.ts)
+registerWebAbuseProtection(fastify)
 applyConfiguredRouteRateLimits(fastify)
 await fastify.register(rateLimit, {
   global: true,
