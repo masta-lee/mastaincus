@@ -4,7 +4,9 @@
 
 ## 维护来源与正式资产
 
-唯一仓库：[masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，PUBLIC，默认main。最新正式[面板v1.8.19](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.19)与[Agent v1.0.22](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.22)固定产品来源`3e1f45f9644e0850b347bb7539e4791575304043`。六条分支、三条main验证全成功；面板正式48730203719为63成功/候选准备预期skip，双首装、34旧worker/真实CLI、22原Agent首升及双包/8公开资产/OTA独审通过，Agent正式9/9及6公开资产通过。生产#74正常从18升19成功，DB/支付门禁实际执行、唯一后端健康及当前运行封存通过；全208 Agent22运行源/SSH pin/受信兼容监督器再核通过，10客户实际Running且宿主配置/boot/Incus进程/客户身份状态保持。原23旧维护不可售已自动恢复，08:55:51Z样本198可售/10已分配/0不可售、208在线；后续真实新内核维护仍按原规则短时不可售，不能承诺永不出现任何隔离或以数字结案。原#93自然完成、原prepareHash/身份/boot保持；监督器实际为兼容19。详见[本版验证](docs/release-v1.8.19-validation.md)及[完整修复/原失败记录](docs/host-pool-kernel-finalization-repair-2026-12-10.md)，旧tag/资产/失败保持。全池48h、真实OSS/公网整机失联、B1/ARM旧灾备/hold/72h/OCIWorker及历史秘密/整机可信未验范围保持。
+唯一仓库：[masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，PUBLIC，默认main。最新正式[面板v1.8.20](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.20)与[Agent v1.0.23](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.23)固定产品来源`771fbbca85f76ebe1ad390aee1e419ad2f1a2ee4`。分支/main源码CI各30/30，正式面板49012176327为73成功/候选Agent准备预期skip，双首装/40旧worker与CLI/26原Agent、8面板/6Agent公开资产/原签名负控/完整归档及双OTA清单独审通过。包含管理员刷新误退出、登录按钮对比度及正常身份保护下的反爬防护，新抓取额度默认observe；见[本版发行验证](docs/release-v1.8.20-validation.md)。本轮只修源码并发行，没有生产更新或现场操作；CI、公开资产与生产生效分开记录，旧tag/资产/失败保持。
+
+2026-12-11历史发行/生产实证：[面板v1.8.19](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.19)与[Agent v1.0.22](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.22)来源`3e1f45f9644e0850b347bb7539e4791575304043`。六条分支、三条main验证全成功；面板正式48730203719为63成功/候选准备预期skip，双首装、34旧worker/真实CLI、22原Agent首升及双包/8公开资产/OTA独审通过，Agent正式9/9及6公开资产通过。生产#74正常从18升19成功，DB/支付门禁实际执行、唯一后端健康及运行封存通过；全208 Agent22运行源/SSH pin/受信兼容监督器再核通过，10客户实际Running且宿主配置/boot/Incus进程/客户身份状态保持。原23旧维护不可售已自动恢复，08:55:51Z样本198可售/10已分配/0不可售、208在线；后续真实新内核维护仍按原规则短时不可售，不能承诺永不出现任何隔离或以数字结案。原#93自然完成、原prepareHash/身份/boot保持；监督器实际为兼容19。详见[v19验证](docs/release-v1.8.19-validation.md)及[完整修复/原失败记录](docs/host-pool-kernel-finalization-repair-2026-12-10.md)。这些为原台账事实，本轮不据此推断当前现场；全池48h、真实OSS/公网整机失联、B1/ARM旧灾备/hold/72h/OCIWorker及历史秘密/整机可信未验范围保持。
 
 匿名首装：
 
@@ -30,7 +32,9 @@ INCUDAL_AGENT_RELEASE_REPOSITORY=masta-lee/mastaincus
 - Node24 LTS / pnpm9.14.2 / PostgreSQL16；运行版本与已加载库须实证，不按安装版本推断全部生效。
 - 安装/OTA/签名组件或发行前必读[v1.8.7事故复盘](docs/postmortem-v1.8.7-upgrade-2026-11-12.md)，保留双架构原旧worker正常升级、已迁移状态、后半程故障回退再升级和实际tar完整核验。
 
-Owner当前已授权本轮项目修复、正式发行及正常主控/Agent更新；v19/Agent22已完成本轮源码/CI/发行/正常应用及原23维护接续，长期及完整灾备仍未验收。v19默认CLI与网页进入同一固定root单元，真实旧flat/atomic CLI已验证；生产首次从18接续只在正式包与原v18完整签名程序通过后使用其原root helper纠正已证实的deployedAt封存差异，原manifest保全，随后正常任务#74成功，当前v19运行封存已通过。不得照此对未知内容重新seal，主控现场源码补丁、手改维护hash/journal/期限/重启屏障、清门禁标绿、生产还原或客户操作不在范围。完整签名、DB/支付就绪、原身份与客户保护保持；RUN_DB_CHECKS=0只能在owner明确批准时使用。
+Owner本轮授权本地源码修复、Git/CI/main及完成验证后的正式发行，明确不修改主控。本次v20/Agent23发行不扩大为生产OTA、SSH/DNS、数据库、宿主或客户操作；生产更新须另有明确指示。既有原子部署沿管理员“版本更新”和原worker执行完整签名、DB/支付就绪及身份/客户保护门禁；RUN_DB_CHECKS=0只能在owner明确批准时使用。
+
+上一轮v19/Agent22已完成源码/CI/发行/正常生产应用及原23维护接续，长期及完整灾备仍未验收。v19默认CLI与网页进入同一固定root单元，真实旧flat/atomic CLI已验证；生产首次从18接续只在正式包与原v18完整签名程序通过后使用其原root helper纠正已证实的deployedAt封存差异，原manifest保全，随后正常任务#74成功，原v19运行封存已通过。不得照此对未知内容重新seal，主控现场源码补丁、手改维护hash/journal/期限/重启屏障、清门禁标绿、生产还原或客户操作不在范围。
 
 ## Private Backend Must Run As A Single Instance
 
