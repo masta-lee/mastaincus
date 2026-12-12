@@ -567,7 +567,7 @@ func TestSupervisedUpgradeActualChildrenFailuresRestoreOriginal(t *testing.T) {
 			assertProtected := startProtectedFixtureChildren(t, fixture)
 			defer assertProtected()
 			if err := fixture.runner.Apply(context.Background(), fixture.instruction, "v1.0.17"); err != nil {
-				t.Fatalf("%v; helper: %s", err, fixture.helperDiagnostic())
+				t.Fatalf("%v; unlinked file=%t; replaced state=%t; helper: %s", err, errors.Is(err, errUnlinkedUpgradeFile), errors.Is(err, errReplacedStateFile), fixture.helperDiagnostic())
 			}
 			tx := fixture.awaitResult(t)
 			if tx.Phase != "restored-running" || tx.AuthenticatedHealth || tx.Evidence == nil || tx.Evidence.SHA256 != sha256HexBytes(fixture.original) {
