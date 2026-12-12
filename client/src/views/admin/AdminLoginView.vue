@@ -461,7 +461,7 @@ function getProviderInfo(provider: string): ProviderInfo {
   border-radius: 0.6rem;
   font-size: 0.875rem;
   font-weight: 600;
-  color: #fff;
+  color: var(--kawaii-on-primary);
   background: var(--kawaii-primary);
   box-shadow: 0 10px 24px -12px color-mix(in srgb, var(--kawaii-primary) 75%, transparent);
   transition: filter 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
@@ -527,8 +527,8 @@ function getProviderInfo(provider: string): ProviderInfo {
   width: 0.9rem;
   height: 0.9rem;
   border-radius: 9999px;
-  border: 2px solid rgba(255, 255, 255, 0.4);
-  border-top-color: #fff;
+  border: 2px solid color-mix(in srgb, currentColor 40%, transparent);
+  border-top-color: currentColor;
   animation: adminAuthSpin 0.7s linear infinite;
 }
 
