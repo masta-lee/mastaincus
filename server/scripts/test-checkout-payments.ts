@@ -23,10 +23,44 @@ const { default: checkoutRoutes } = await import('../src/routes/checkout.js')
 const { default: orderRoutes } = await import('../src/routes/orders.js')
 const { default: adminBillingRoutes } = await import('../src/routes/admin-billing.js')
 const { createBalanceAdjustmentRequest, approveBalanceAdjustmentRequest } = await import('../src/db/balance.js')
+const { sealNotificationConfig } = await import('../src/lib/notification-config.js')
+const { notifyAdminCheckoutPurchase } = await import('../src/lib/admin-alerts.js')
 const prefix = `checkout-${randomUUID().slice(0,8)}`, session = { sid: randomUUID(), iat: Math.floor(Date.now()/1000) }
 const owner = await prisma.user.create({ data: { username: `${prefix}-owner`, role:'admin', passwordHash:'unusable-fixture' } })
 const buyer = await prisma.user.create({ data: { username: `${prefix}-buyer`, balance:100, passwordHash:'unusable-fixture' } })
 const other = await prisma.user.create({ data: { username: `${prefix}-other`, balance:100, passwordHash:'unusable-fixture' } })
+const financeChannel = await prisma.notificationChannel.create({ data: { userId: owner.id, name: `${prefix}-finance`,
+  type: 'telegram', enabled: true, alertCategory: 'payment',
+  config: sealNotificationConfig({ botToken: 'fixture-checkout-finance', chatId: 'checkout-finance' }) } })
+const fetchOriginal = globalThis.fetch
+const financePayloads: Array<{ chat_id: string; text: string; parse_mode: string }> = []
+let rejectFinanceDelivery = false
+globalThis.fetch = async (input, options) => {
+  assert.equal(String(input), 'https://api.telegram.org/botfixture-checkout-finance/sendMessage', 'only intercepted fixture Telegram requests are allowed')
+  assert.equal(options?.redirect, 'manual')
+  assert.ok(options?.signal)
+  financePayloads.push(JSON.parse(String(options?.body)))
+  return Response.json({ ok: !rejectFinanceDelivery, description: rejectFinanceDelivery ? 'fixture delivery failure' : undefined },
+    { status: rejectFinanceDelivery ? 503 : 200 })
+}
+async function financeAlert(orderId: string, status = 'sent') {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const logs = await prisma.notificationLog.findMany({ where: { channelId: financeChannel.id,
+      eventType: 'admin_alert.payment', message: { contains: orderId } } })
+    if (logs.length && logs.every(log => log.status !== 'pending')) {
+      assert.equal(logs.length, 1, 'one purchase alert per committed order, including concurrent retries')
+      assert.equal(logs[0].status, status)
+      return logs[0]
+    }
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  assert.fail(`committed purchase ${orderId} did not produce a completed financial alert`)
+}
+async function noFinanceAlert(orderId: string) {
+  assert.equal(await prisma.notificationLog.count({ where: { channelId: financeChannel.id,
+    eventType: 'admin_alert.payment', message: { contains: orderId } } }), 0)
+  assert.equal(financePayloads.filter(payload => payload.text.includes(orderId)).length, 0)
+}
 const group = await prisma.hostMachineGroup.create({ data: { name: prefix } })
 const region = await prisma.hostRegionGroup.create({ data: { name: prefix, machineGroupId:group.id, countryCode:'us' } })
 const image = await prisma.systemImage.create({ data: { name:prefix,remoteAlias:`${prefix}/debian`,architecture:'x86_64',instanceType:'container',icon:'debian' } })
@@ -86,6 +120,7 @@ try {
  await handleCheckoutCallback(provider.id,callback(abandonedPay.id,'replaced-late'),meta)
  assert.equal(await prisma.checkoutRefund.count({where:{orderId:abandonedId,reason:'closed_order'}}),1)
  assert.equal(await prisma.instance.count({where:{purchaseBatchId:abandonedId}}),0)
+  await noFinanceAlert(abandonedId)
  assert.equal(await balance(),expectedWallet)
  await assert.rejects(prisma.instance.create({data:{hostId:h.id,userId:other.id,name:'raw-insert',incusId:'raw-insert',image:image.remoteAlias,cpu:200,memory:768,disk:30720}}),/HOST_SINGLE_TENANT_OCCUPIED/)
  await assert.rejects(getCheckout(other.id,intent.requestId),/订单不存在/)
@@ -100,6 +135,7 @@ try {
  await assert.rejects(handleCheckoutCallback(provider.id,{...callback(ali.id,'bad'),money:'0.01'},meta),/签名/)
  await assert.rejects(handleCheckoutCallback(provider.id,callback(ali.id,'wrong-money','alipay','0.01'),meta),/金额/)
  await assert.rejects(handleCheckoutCallback(provider.id,callback(ali.id,'wrong-method','wxpay'),meta),/方式/)
+  await noFinanceAlert(intent.requestId)
  const signed=callback(ali.id,'paid-1')
  const response=await app.inject({method:'GET',url:`/api/checkout/callback/${provider.id}?${new URLSearchParams(signed).toString()}`})
  assert.equal(response.statusCode,200,response.body);assert.equal(response.body,'success')
@@ -111,6 +147,17 @@ try {
  assert.ok((await getUserDeletionBlockers(buyer.id)).checkoutOrders > 0,'purchase history blocks destructive user deletion')
  assert.equal(await prisma.rechargeRecord.count({where:{userId:buyer.id}}),0)
  assert.equal((await getCheckout(buyer.id,intent.requestId)).status,'paid','receipt commits durable fulfillment state')
+  const onlineAlert = await financeAlert(intent.requestId)
+  assert.match(onlineAlert.message, /用户购买实例付款/)
+  assert.match(onlineAlert.message, /实付金额：¥11\.00/)
+  assert.match(onlineAlert.message, /Fixture Epay \/ 支付宝/)
+  assert.match(onlineAlert.message, /数量：1 台/)
+  assert.ok(onlineAlert.message.includes(`购买了 E2：${region.name}×1`))
+  assert.ok(!onlineAlert.message.includes(intent.items[0].namePrefix), 'financial alerts omit customer instance names')
+  assert.ok(!onlineAlert.message.includes(image.remoteAlias), 'financial alerts omit image details')
+  assert.equal(await prisma.instance.count({where:{purchaseBatchId:intent.requestId}}),0,'financial alert precedes instance provisioning')
+  assert.equal(financePayloads.filter(payload => payload.text.includes(intent.requestId)).length,1)
+  assert.equal(financePayloads.find(payload => payload.text.includes(intent.requestId))?.parse_mode,'HTML')
  // A new process can materialize only from the persisted order, without a browser/session.
  await upsertPoolPrice({...priceInput,monthlyPrice:2000},owner.id)
  const materialized=await materializeCheckout(intent.requestId)
@@ -122,6 +169,8 @@ try {
  assert.equal(await balance(),expectedWallet)
  await handleCheckoutCallback(provider.id,callback(wx.id,'paid-2','wxpay'),meta)
  assert.equal(await prisma.checkoutRefund.count({where:{orderId:intent.requestId,reason:'duplicate_payment'}}),1)
+  await financeAlert(intent.requestId)
+  assert.equal(financePayloads.filter(payload => payload.text.includes(intent.requestId)).length,1,'a second paid channel refund does not announce another successful purchase')
  await Promise.all([compensateFailedInstancePurchase(instance.id,buyer.id,h.id),compensateFailedInstancePurchase(instance.id,buyer.id,h.id)])
  expectedWallet+=11
  assert.equal(await balance(),expectedWallet,'failed verified external payment credits the original payer once')
@@ -156,10 +205,20 @@ try {
  assert.equal((await getCheckout(buyer.id,cancelled.requestId)).status,'cancelled')
  assert.equal(await prisma.instance.count({where:{purchaseBatchId:cancelled.requestId}}),0)
  assert.equal(await prisma.checkoutRefund.count({where:{orderId:cancelled.requestId,reason:'closed_order'}}),1)
+  await noFinanceAlert(cancelled.requestId)
  const wallet=input();await createCheckout(buyer.id,wallet,session)
+  rejectFinanceDelivery = true
  await Promise.all([payCheckoutBalance(buyer.id,wallet.requestId,session),payCheckoutBalance(buyer.id,wallet.requestId,session)])
  assert.equal(await balance(),expectedWallet-11,'balance debited exactly once')
  assert.equal(await prisma.balanceLog.count({where:{userId:buyer.id,type:'consume'}}),1)
+  const walletAlert = await financeAlert(wallet.requestId, 'failed')
+  rejectFinanceDelivery = false
+  assert.match(walletAlert.message, /用户购买实例付款/)
+  assert.match(walletAlert.message, /实付金额：¥11\.00/)
+  assert.match(walletAlert.message, /通道：账户余额/)
+  assert.equal((await getCheckout(buyer.id,wallet.requestId)).status,'paid','Telegram failure cannot roll back a paid order')
+  await payCheckoutBalance(buyer.id,wallet.requestId,session)
+  await financeAlert(wallet.requestId, 'failed')
  // The queued paid intent survives closure/restart and refunds a revoked image
  // without browser work or a second confirmation, exactly once.
  await prisma.systemImage.update({where:{id:image.id},data:{hidden:true}})
@@ -174,6 +233,8 @@ try {
  await cancelCheckout(buyer.id,exp.requestId)
  assert.equal((await getCheckout(buyer.id,exp.requestId)).status,'expired')
  assert.equal(await prisma.checkoutReservation.count({where:{orderId:exp.requestId}}),0)
+  await assert.rejects(payCheckoutBalance(buyer.id,exp.requestId,session),/关闭/)
+  await noFinanceAlert(exp.requestId)
  // Refunds of an externally paid instance stay on its original receipt, then
  // subsequent wallet-paid renewals can return to the wallet.
  const later=input();await createCheckout(buyer.id,later,session)
@@ -248,6 +309,28 @@ try {
  const batch=input(2);await createCheckout(buyer.id,batch,session)
  const bp=(await createCheckoutPayment(buyer.id,batch.requestId,provider.id,'alipay',session)).payments[0]
  await handleCheckoutCallback(provider.id,callback(bp.id,'batch-paid','alipay','22.01'),meta)
+  const batchAlert = await financeAlert(batch.requestId)
+  assert.match(batchAlert.message, /订单金额：¥22\.00/)
+  assert.match(batchAlert.message, /手续费：¥0\.01/)
+  assert.match(batchAlert.message, /实付金额：¥22\.01/)
+  assert.match(batchAlert.message, /数量：2 台/)
+  assert.ok(batchAlert.message.includes(`购买了 E2：${region.name}×2`))
+  assert.ok(!batchAlert.message.includes(batch.items[0].namePrefix))
+  for (const count of [10, 100]) {
+    const orderId = `bulk-${randomUUID()}`
+    await notifyAdminCheckoutPurchase({ userId: buyer.id, orderId,
+      items: Array.from({ length: count }, (_, index) => ({ quantity: 1, resourcePreset: 'E2',
+        regionName: index % 10 < 2 ? '新加坡' : index % 10 < 9 ? '东京' : '悉尼',
+        namePrefix: `unneeded-name-${index}`, image: 'unneeded-image' })),
+      orderAmountCents: count * 1100, paidAmountCents: count * 1100 + 100, feeCents: 100,
+      paymentSource: 'online', providerName: 'Fixture Epay', paymentMethod: 'alipay' })
+    const groupedAlert = await financeAlert(orderId)
+    assert.ok(groupedAlert.message.includes(`购买了 E2：新加坡×${count / 10 * 2}、东京×${count / 10 * 7}、悉尼×${count / 10}`))
+    assert.ok(groupedAlert.message.includes(`数量：${count} 台`))
+    assert.ok(!/unneeded-name|unneeded-image|购买明细：|实例：|镜像：/.test(groupedAlert.message))
+    assert.ok(groupedAlert.message.length < 400, '10/100 machines remain a short grouped financial summary')
+    assert.ok(groupedAlert.message.split('\n').length <= 8, 'message lines do not grow with the number of machines')
+  }
  await materializeCheckout(batch.requestId)
  const batchInstances=await prisma.instance.findMany({where:{purchaseBatchId:batch.requestId}})
  for(const row of batchInstances)await compensateFailedInstancePurchase(row.id,buyer.id,row.hostId)
@@ -406,7 +489,11 @@ try {
  await assert.rejects(createCheckout(buyer.id,reuse,session),/重新下单/)
  await prisma.tokenInvalidation.create({data:{userId:buyer.id,sessionId:session.sid,invalidatedAt:session.iat}})
  await assert.rejects(createCheckout(buyer.id,input(),session),/登录/)
+  for (const paidOrder of await prisma.checkoutOrder.findMany({ where: { userId: buyer.id, paidAt: { not: null }, totalCents: { gt: 0 } } })) {
+    await financeAlert(paidOrder.id, paidOrder.id === wallet.requestId ? 'failed' : 'sent')
+  }
+  console.log('PASS: actual financial Telegram alerts before provisioning, balance/online payment, callback concurrency, late/duplicate rejection, fees and non-blocking delivery failure')
  console.log('PASS: purchase reservation, signature callback, wallet isolation, price snapshot, duplicate/late refunds, balance idempotency, expiration, revocation')
-} finally { await app.close(); await closePrismaDatabase() }
+} finally { await app.close(); await prisma.notificationChannel.delete({ where: { id: financeChannel.id } }); await closePrismaDatabase(); globalThis.fetch = fetchOriginal }
 // Imported security modules retain their housekeeping timer after DB shutdown.
 process.exit(0)

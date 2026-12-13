@@ -324,6 +324,51 @@ export async function notifyAdminPoolOrderPurchase(input: {
   ])
 }
 
+export async function notifyAdminCheckoutPurchase(input: {
+  userId: number
+  orderId: string
+  items: unknown
+  orderAmountCents: number
+  paidAmountCents: number
+  feeCents?: number
+  paymentSource: 'balance' | 'online'
+  providerName?: string | null
+  providerType?: string | null
+  paymentMethod?: string | null
+  paidAt?: Date | null
+}): Promise<void> {
+  if (!Number.isSafeInteger(input.paidAmountCents) || input.paidAmountCents <= 0) return
+  const user = await loadUser(input.userId)
+  const groups = new Map<string, Map<string, number>>()
+  let totalCount = 0
+  for (const item of Array.isArray(input.items) ? input.items : []) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const quantity = typeof item.quantity === 'number' && Number.isSafeInteger(item.quantity) && item.quantity > 0 ? item.quantity : 0
+    if (!quantity) continue
+    const preset = typeof item.resourcePreset === 'string' && item.resourcePreset.trim() ? item.resourcePreset.trim() : '未标明配置'
+    const region = typeof item.regionName === 'string' && item.regionName.trim() ? item.regionName.trim() : '未标明地区'
+    const regions = groups.get(preset) || new Map<string, number>()
+    regions.set(region, (regions.get(region) || 0) + quantity)
+    groups.set(preset, regions)
+    totalCount += quantity
+  }
+  const summary = [...groups].map(([preset, regions]) => `${clip(preset, 32)}：${[...regions]
+    .map(([region, count]) => `${clip(region, 40)}×${count}`).join('、')}`).join('；')
+  const channel = input.paymentSource === 'balance' ? '账户余额' : [
+    clip(input.providerName || input.providerType || '在线支付', 60),
+    clip(paymentMethodLabel(input.paymentMethod), 60)
+  ].filter(Boolean).join(' / ')
+  await dispatch('payment', '🛒 用户购买实例付款', [
+    `用户：${clip(userLine(user, `用户 #${input.userId}`), 160)}`,
+    summary ? `购买了 ${clip(summary, 320)}${summary.length > 320 ? '（完整明细见订单）' : ''}` : null,
+    `${totalCount ? `数量：${totalCount} 台 ｜ ` : ''}实付金额：${formatMoney(input.paidAmountCents / 100)}`,
+    input.feeCents && input.feeCents > 0 ? `订单金额：${formatMoney(input.orderAmountCents / 100)} ｜ 手续费：${formatMoney(input.feeCents / 100)}` : null,
+    `通道：${channel}`,
+    `订单号：${clip(input.orderId, 80)}`,
+    `付款时间：${formatTime(input.paidAt || undefined)}`,
+  ])
+}
+
 export async function notifyAdminRenew(input: {
   userId: number
   instanceName: string

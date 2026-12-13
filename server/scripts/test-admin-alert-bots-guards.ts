@@ -37,6 +37,7 @@ for (const helper of [
   'notifyAdminRecharge',
   'notifyAdminInstancePurchase',
   'notifyAdminPoolOrderPurchase',
+  'notifyAdminCheckoutPurchase',
   'notifyAdminRenew',
   'notifyAdminRenewBatch',
   'notifyAdminAutoRenewSummary',

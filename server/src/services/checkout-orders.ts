@@ -7,6 +7,7 @@ import { advisoryTransactionLock, advisoryTransactionLockString, USER_BALANCE_LO
 import { authorizeUserWrite, type WriteSession } from '../db/user-write-authorization.js'
 import { encryptSensitiveData, decryptSensitiveDataStrict } from '../lib/security.js'
 import { sanitizeObject } from '../lib/log-sanitizer.js'
+import { notifyAdminCheckoutPurchase } from '../lib/admin-alerts.js'
 import { ErrorCode } from '../lib/errors.js'
 import { lockHostGroups } from './host-groups.js'
 import { recoveryHeld } from './platform-backup-core.js'
@@ -153,7 +154,7 @@ async function releaseCheckoutReservations(tx: Prisma.TransactionClient, id: str
 
 export async function payCheckoutBalance(userId: number, id: string, session: WriteSession) {
   if (recoveryHeld()) throw new CheckoutError('系统正在恢复，请稍后重试', 503)
-  await prisma.$transaction(async tx => {
+  const paidOrder = await prisma.$transaction(async tx => {
     const order = await lockCheckout(tx, id, userId, session)
     if (order.paidAt) return
     if (!checkoutOpen(order)) throw new CheckoutError('订单已关闭，请重新下单')
@@ -164,8 +165,10 @@ export async function payCheckoutBalance(userId: number, id: string, session: Wr
     await tx.balanceLog.create({ data: { userId, type: 'consume', amount: -amount, balanceBefore: Number(user.balance) + amount,
       balanceAfter: user.balance, orderId: id, remark: `购买实例订单 ${id}` } })
     // The paid state is the durable work item, committed with the debit.
-    await tx.checkoutOrder.update({ where: { id }, data: { status: 'paid', paidAt: new Date(), paymentId: 'balance', nextAttemptAt: new Date() } })
+    return await tx.checkoutOrder.update({ where: { id }, data: { status: 'paid', paidAt: new Date(), paymentId: 'balance', nextAttemptAt: new Date() } })
   })
+  if (paidOrder) void notifyAdminCheckoutPurchase({ userId, orderId: paidOrder.id, items: paidOrder.display,
+    orderAmountCents: paidOrder.totalCents, paidAmountCents: paidOrder.totalCents, paymentSource: 'balance', paidAt: paidOrder.paidAt })
   return getCheckout(userId, id)
 }
 
@@ -174,7 +177,7 @@ export async function settleCheckoutPayment(paymentId: string, tradeNo: string, 
   if (!tradeNo.trim() || tradeNo.length > 128 || !Number.isSafeInteger(amountCents) || amountCents <= 0) throw new CheckoutError('付款凭据无效', 400)
   const payment = await prisma.checkoutPayment.findUniqueOrThrow({ where: { id: paymentId }, include: { order: true } })
   if (amountCents !== payment.payableCents) throw new CheckoutError('支付金额与订单不符', 400)
-  await prisma.$transaction(async tx => {
+  const paidOrder = await prisma.$transaction(async tx => {
     await advisoryTransactionLockString(tx, PAYMENT_SETTLEMENT_LOCK_NAMESPACE, `${payment.providerId}:${tradeNo.trim()}`)
     await assertPaymentNotDeleted(tx, payment.providerId, tradeNo)
     const order = await lockCheckout(tx, payment.orderId, payment.order.userId)
@@ -190,7 +193,7 @@ export async function settleCheckoutPayment(paymentId: string, tradeNo: string, 
       tradeNo: tradeNo.trim(), amountCents, currency, proof: sanitizeObject(proof) as Prisma.InputJsonValue } })
     await tx.checkoutPayment.update({ where: { id: paymentId }, data: { status: 'paid' } })
     if (checkoutOpen(order) && !reviewReason) {
-      await tx.checkoutOrder.update({ where: { id: order.id }, data: { status: 'paid', paidAt: new Date(), paymentId, nextAttemptAt: new Date() } })
+      return await tx.checkoutOrder.update({ where: { id: order.id }, data: { status: 'paid', paidAt: new Date(), paymentId, nextAttemptAt: new Date() } })
     } else {
       await tx.checkoutRefund.create({ data: { id: `receipt:${receipt.id}`, orderId: order.id, paymentId, receiptId: receipt.id,
         amountCents, principalCents: order.totalCents, reason: reviewReason || (order.paidAt ? 'duplicate_payment' : 'closed_order') } })
@@ -199,7 +202,11 @@ export async function settleCheckoutPayment(paymentId: string, tradeNo: string, 
         await releaseCheckoutReservations(tx, order.id)
       }
     }
+    return undefined
   })
+  if (paidOrder) void notifyAdminCheckoutPurchase({ userId: paidOrder.userId, orderId: paidOrder.id, items: paidOrder.display,
+    orderAmountCents: paidOrder.totalCents, paidAmountCents: amountCents, feeCents: payment.feeCents, paymentSource: 'online',
+    providerName: payment.providerName, providerType: payment.providerType, paymentMethod: payment.method, paidAt: paidOrder.paidAt })
 }
 
 export async function requestCheckoutRefund(tx: Prisma.TransactionClient, order: CheckoutOrder, instanceId: number | null, principalCents: number, reason: string, refundId?: string) {
