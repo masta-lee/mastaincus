@@ -352,15 +352,19 @@ export async function notifyAdminCheckoutPurchase(input: {
     groups.set(preset, regions)
     totalCount += quantity
   }
-  const summary = [...groups].map(([preset, regions]) => `${clip(preset, 32)}：${[...regions]
-    .map(([region, count]) => `${clip(region, 40)}×${count}`).join('、')}`).join('；')
+  const groupLines = [...groups].map(([preset, regions]) => `${clip(preset, 32)}：${[...regions]
+    .map(([region, count]) => `${clip(region, 40)}×${count}`).join('、')}`)
+  const visibleLines = groupLines.slice(0, ADMIN_ALERT_LIST_MAX_LINES)
+  const lineLimit = Math.max(1, Math.floor((320 - Math.max(0, visibleLines.length - 1)) / Math.max(1, visibleLines.length)) - 1)
+  const summary = visibleLines.map(line => clip(line, lineLimit)).join('\n')
+  const truncated = visibleLines.length < groupLines.length || visibleLines.some(line => line.length > lineLimit)
   const channel = input.paymentSource === 'balance' ? '账户余额' : [
     clip(input.providerName || input.providerType || '在线支付', 60),
     clip(paymentMethodLabel(input.paymentMethod), 60)
   ].filter(Boolean).join(' / ')
   await dispatch('payment', '🛒 用户购买实例付款', [
     `用户：${clip(userLine(user, `用户 #${input.userId}`), 160)}`,
-    summary ? `购买了 ${clip(summary, 320)}${summary.length > 320 ? '（完整明细见订单）' : ''}` : null,
+    summary ? `购买了 ${summary}${truncated ? '（完整明细见订单）' : ''}` : null,
     `${totalCount ? `数量：${totalCount} 台 ｜ ` : ''}实付金额：${formatMoney(input.paidAmountCents / 100)}`,
     input.feeCents && input.feeCents > 0 ? `订单金额：${formatMoney(input.orderAmountCents / 100)} ｜ 手续费：${formatMoney(input.feeCents / 100)}` : null,
     `通道：${channel}`,

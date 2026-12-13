@@ -93,6 +93,35 @@ await app.register(checkoutRoutes)
 await app.register(orderRoutes)
 await app.register(adminBillingRoutes)
 try {
+  const mixedId = `mixed-${randomUUID()}`
+  await notifyAdminCheckoutPurchase({ userId: buyer.id, orderId: mixedId,
+    items: [{ resourcePreset: 'E2', regionName: '新加坡', quantity: 2 },
+      { resourcePreset: 'ARM1C', regionName: '悉尼', quantity: 1 },
+      { resourcePreset: 'E2', regionName: '东京', quantity: 3 },
+      { resourcePreset: 'ARM2C', regionName: '东京', quantity: 2 },
+      { resourcePreset: 'ARM2C', regionName: '东京', quantity: 2 }],
+    orderAmountCents: 11000, paidAmountCents: 11100, feeCents: 100,
+    paymentSource: 'online', providerName: 'Fixture Epay', paymentMethod: 'alipay' })
+  const mixedAlert = await financeAlert(mixedId)
+  const mixedRows = ['购买了 E2：新加坡×2、东京×3', 'ARM1C：悉尼×1', 'ARM2C：东京×4']
+  assert.deepEqual(mixedAlert.message.split('\n').filter(line => /^(购买了 E2：|ARM[1-4]C：)/.test(line)), mixedRows,
+    'each purchased preset occupies its own line while regions and repeated items remain aggregated')
+  assert.ok(financePayloads.find(payload => payload.text.includes(mixedId))?.text.includes(mixedRows.join('\n')),
+    'the actual Telegram HTML payload preserves preset line breaks')
+  assert.match(mixedAlert.message, /数量：10 台/)
+  const longId = `mixed-long-${randomUUID()}`
+  const allPresets = ['E2', 'ARM1C', 'ARM2C', 'ARM3C', 'ARM4C']
+  await notifyAdminCheckoutPurchase({ userId: buyer.id, orderId: longId,
+    items: allPresets.flatMap(resourcePreset => [0, 1].map(index => ({ resourcePreset,
+      regionName: `${index ? '区域乙' : '区域甲'}`.repeat(20), quantity: 1 }))),
+    orderAmountCents: 11000, paidAmountCents: 11000, paymentSource: 'balance' })
+  const longAlert = await financeAlert(longId)
+  const longRows = longAlert.message.split('\n').filter(line => /^(购买了 E2：|ARM[1-4]C：)/.test(line))
+  assert.equal(longRows.length, allPresets.length, 'bounded summaries retain every supported preset on its own line')
+  for (const [index, preset] of allPresets.entries()) assert.ok(longRows[index].startsWith(`${index ? '' : '购买了 '}${preset}：`))
+  assert.ok(longAlert.message.includes('完整明细见订单'))
+  assert.ok(longAlert.message.length < 800, 'long region names remain bounded without hiding payment fields')
+  assert.match(longAlert.message, /数量：10 台 ｜ 实付金额：¥110\.00/)
  const h=await host(); let intent=input()
  const concurrent=await Promise.allSettled([createCheckout(buyer.id,intent,session),createCheckout(other.id,input(),session)])
  for (const result of concurrent) if (result.status === 'rejected') console.log('reservation rejection:', result.reason?.message)
