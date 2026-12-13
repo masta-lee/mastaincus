@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'crypto'
 import type { FastifyReply, FastifyRequest } from 'fastify'
-import type { PublicApiToken, User } from '@prisma/client'
+import type { OAuthClientApp, OAuthGrant, PublicApiToken, User } from '@prisma/client'
 import { prisma } from '../db/prisma.js'
 import { createLog, LogModule, LogResult } from '../db/logs.js'
 import type { PublicApiWriteAuthorization } from '../db/public-api-write-authorization.js'
@@ -213,7 +213,8 @@ type PublicApiTokenWithUser = PublicApiToken & {
 
 type OAuthAccessTokenWithUserAndApp = NonNullable<Awaited<ReturnType<typeof prisma.oAuthAccessToken.findUnique>>> & {
   user: Pick<User, 'id' | 'username' | 'email' | 'role' | 'status' | 'avatarStyle' | 'avatarBadgeId'>
-  app: { name: string; clientId: string; enabled: boolean }
+  app: Pick<OAuthClientApp, 'id' | 'name' | 'clientId' | 'enabled' | 'scopes'>
+  grant: Pick<OAuthGrant, 'id' | 'appId' | 'userId' | 'scopes' | 'revokedAt'> | null
 }
 
 function safeTimingEqual(a: string, b: string): boolean {
@@ -293,7 +294,7 @@ function serializeAuthenticatedToken(token: PublicApiTokenWithUser): Authenticat
   }
 }
 
-function serializeAuthenticatedOAuthToken(token: OAuthAccessTokenWithUserAndApp): AuthenticatedPublicApiToken {
+function serializeAuthenticatedOAuthToken(token: OAuthAccessTokenWithUserAndApp, scopes: PublicApiScope[]): AuthenticatedPublicApiToken {
   return {
     writeAuthorization: { tokenId: token.id, source: 'oauth_access_token', userId: token.userId,
       tokenHash: token.tokenHash, appId: token.appId, grantId: token.grantId },
@@ -302,7 +303,7 @@ function serializeAuthenticatedOAuthToken(token: OAuthAccessTokenWithUserAndApp)
     userId: token.userId,
     name: `OAuth app ${token.app.name}`,
     tokenPrefix: token.tokenPrefix,
-    scopes: serializeScopes(token.scopes),
+    scopes,
     user: {
       id: token.user.id,
       username: token.user.username,
@@ -332,7 +333,8 @@ export async function authenticatePublicApiRequest(
     const token = await prisma.oAuthAccessToken.findUnique({
       where: { tokenHash },
       include: {
-        app: { select: { name: true, clientId: true, enabled: true } },
+        app: { select: { id: true, name: true, clientId: true, enabled: true, scopes: true } },
+        grant: { select: { id: true, appId: true, userId: true, scopes: true, revokedAt: true } },
         user: {
           select: {
             id: true,
@@ -357,7 +359,12 @@ export async function authenticatePublicApiRequest(
       return null
     }
 
-    if (token.revokedAt) {
+    if (!token.grant || token.grant.id !== token.grantId || token.grant.appId !== token.appId || token.grant.userId !== token.userId) {
+      reply.code(401).send({ error: 'Unauthorized', code: 'PUBLIC_API_TOKEN_INVALID' })
+      return null
+    }
+
+    if (token.revokedAt || token.grant.revokedAt) {
       reply.code(401).send({ error: 'Token revoked', code: 'PUBLIC_API_TOKEN_REVOKED' })
       return null
     }
@@ -372,7 +379,11 @@ export async function authenticatePublicApiRequest(
       return null
     }
 
-    const scopes = serializeScopes(token.scopes)
+    // Previously issued tokens must follow the current app and user consent.
+    // Keep scopes that remain authorized instead of revoking the whole token.
+    const appScopes = serializeScopes(token.app.scopes)
+    const grantScopes = serializeScopes(token.grant.scopes)
+    const scopes = serializeScopes(token.scopes).filter(scope => appScopes.includes(scope) && grantScopes.includes(scope))
     if (!scopes.includes(requiredScope)) {
       await createLog(
         token.userId,
@@ -390,7 +401,7 @@ export async function authenticatePublicApiRequest(
       data: { lastUsedAt: new Date() }
     })
 
-    return serializeAuthenticatedOAuthToken(token)
+    return serializeAuthenticatedOAuthToken(token, scopes)
   }
 
   const tokenHash = hashPublicApiToken(rawToken)

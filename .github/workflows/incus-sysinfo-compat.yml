@@ -32,8 +32,9 @@ jobs:
       - name: Build pinned official daemon with anchored upstream monitor fix
         run: |
           mkdir -p output
-          docker run --rm -v "$PWD/scripts/build-incus-sysinfo-compat.py:/build.py:ro" -v "$PWD/scripts/incus-security-modules.py:/incus_security_modules.py:ro" -v "$PWD/scripts/incus-memory-default.go:/incus-memory-default.go:ro" -v "$PWD/scripts/incus-native-memory.go:/incus-native-memory.go:ro" -v "$PWD/scripts/incus-raft-memory.go:/incus-raft-memory.go:ro" -v "$PWD/scripts/incus-raft-memory_test.go:/incus-raft-memory_test.go:ro" -v "$PWD/scripts/incus-memory-default_test.go:/incus-memory-default_test.go:ro" -v "$PWD/scripts/test-incus-memory-runtime.go:/test-incus-memory-runtime.go:ro" -v "$PWD/output:/out" alpine:3.24 sh -ec '
+          docker run --rm -e GOTOOLCHAIN=go1.27.5 -v "$PWD/scripts/build-incus-sysinfo-compat.py:/build.py:ro" -v "$PWD/scripts/incus-security-modules.py:/incus_security_modules.py:ro" -v "$PWD/scripts/incus-memory-default.go:/incus-memory-default.go:ro" -v "$PWD/scripts/incus-native-memory.go:/incus-native-memory.go:ro" -v "$PWD/scripts/incus-raft-memory.go:/incus-raft-memory.go:ro" -v "$PWD/scripts/incus-raft-memory_test.go:/incus-raft-memory_test.go:ro" -v "$PWD/scripts/incus-memory-default_test.go:/incus-memory-default_test.go:ro" -v "$PWD/scripts/test-incus-memory-runtime.go:/test-incus-memory-runtime.go:ro" -v "$PWD/output:/out" alpine:3.24 sh -ec '
             apk add --no-cache go python3 build-base acl-dev cowsql-dev raft-cowsql-dev eudev-dev libcap-dev libuv-dev linux-headers lxc-dev lz4-dev sqlite-dev gettext-dev
+            go version
             python3 /build.py
           '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
