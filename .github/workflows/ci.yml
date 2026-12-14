@@ -135,7 +135,12 @@ jobs:
           pnpm --filter server exec prisma generate
           pnpm --filter server exec prisma migrate deploy
       - name: Real guest and disk release through the shipped deletion implementation
-        run: sudo env "PATH=$PATH" "DATABASE_URL=$DATABASE_URL" "JWT_SECRET=$JWT_SECRET" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted bash scripts/smoke-pool-cleanup-incus.sh
+        run: |
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_config=$(sudo mktemp /run/incudal-ci-apt.XXXXXX)
+          trap 'sudo rm -f -- "$apt_config"' EXIT
+          printf '%s\n' 'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";' 'Dir::Etc::sourceparts "-";' | sudo tee "$apt_config" >/dev/null
+          sudo env "PATH=$PATH" "DATABASE_URL=$DATABASE_URL" "JWT_SECRET=$JWT_SECRET" "APT_CONFIG=$apt_config" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted bash scripts/smoke-pool-cleanup-incus.sh
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.27.5'
@@ -443,6 +448,7 @@ jobs:
           pnpm --filter server test:host-management-repair-integration
           pnpm --filter server test:host-install-session-integration
           pnpm --filter server test:host-replacement-recovery-integration
+          pnpm --filter server test:host-replacement-integration
           pnpm --filter server test:destroy-email-verification
       - name: Transaction admission timeouts reclaim all eight PostgreSQL connections
         if: matrix.shard == 1
@@ -1363,3 +1369,6 @@ jobs:
 
       - name: Login contrast and CSP browser regression
         run: pnpm --filter server test:security-csp-browser
+
+      - name: Regional host replacement native dropdown regression
+        run: pnpm --filter server test:host-replacement-browser

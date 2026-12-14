@@ -1,5 +1,7 @@
 # MastaIncus 操作与发行手册
 
+2026-12-14管理员换机：先选具体地区再选该地区宿主，4秒刷新不禁用正在操作的菜单，最新失效资格仍阻止提交；真实浏览器/三语三尺寸双主题及隔离PG原换机/恢复、类型/守卫/最终build通过。仅源码Git/CI/main交付，正式/生产仍保持原部署；前序CI的Runner软件源403保留，CI临时夹具按既有模式只使用签名官方Ubuntu源。详见[换机验证](docs/host-replacement-region-selection-2026-12-14.md)，同SHA CI/main终态另核。
+
 2026-12-14当前批次：Agent/Public API正文入场保护、流式摘要与正常心跳预算在独立源码/本地PG和HTTP完成，千台重连及原维护/机器池/公开写入通过且0新增不可售。只继续既有源码Git/CI/main交付，本轮不正式发行或连接/修改生产；完整结果和保留失败见[正文入场验证](docs/agent-request-admission-2026-12-14.md)。源码/CI终态另核，原正式v20/Agent23及既有长期未验范围保持。
 
 2026-12-14源码交付：本批OAuth当前授权与Go1.27.5修复在security-scope-go-update工作区完成，产品2780411f已安全快进main；分支/main CI各30/30，Agent两条各8成功/发布skip，完整预览73成功/发布skip与40旧worker/26旧Agent/双首装及实际包独审通过。详细见[修复验证](docs/security-scope-go-update-2026-12-14.md)。收尾只提交脱敏文档[skip ci]，产品CI与包仍归278；正式版本仍v20/Agent23，生产主控未连接或修改，后续正式版须补v20/Agent23原包起点。

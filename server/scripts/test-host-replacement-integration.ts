@@ -36,7 +36,7 @@ async function makeHost(extra: Record<string, unknown> = {}) {
 const expiresAt = new Date('2030-01-01T00:00:00Z')
 const instanceData = (hostId: number, name: string) => ({
   hostId, userId: buyer.id, name: `${prefix}-${name}`, incusId: `${prefix}-${name}`,
-  status: 'running', image: 'images:debian/12', cpu: 200, memory: 768, disk: 30720,
+  status: 'running', image: 'fixture-debian-12', cpu: 200, memory: 768, disk: 30720,
   ipv4: '10.10.1.46', dedicatedIpv4: true, dedicatedNetworkReady: true,
   rootPassword: encryptSensitiveData(randomUUID()), billingPrice: 1, expiresAt
 })
@@ -141,7 +141,9 @@ try {
     const targetName = `u${before.userId}-replace${running.id}`
     let remote: any = fault === 'existing-target' ? { name: targetName, status: 'Running' } : null
     const calls: string[] = []
-    const connect: any = async () => ({ baseUrl: spare.url, request: async (method: string, path: string, payload: any) => {
+    // Local image and the current client interface keep this controlled transport
+    // focused on replacement receipts; real image imports/paid boot are separate.
+    const connect: any = async () => ({ baseUrl: spare.url, withBillingInstance() { return this }, async restorePaidBootPolicy() {}, request: async (method: string, path: string, payload: any) => {
       calls.push(method + ' ' + path)
       if (method === 'GET') {
         if (!remote) throw new IncusApiError('Instance not found', 404, path)
