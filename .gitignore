@@ -96,6 +96,7 @@ coverage/
 
 # ==================== 文档 (内部) ====================
 docs/*
+!docs/agent-request-admission-2026-12-14.md
 !docs/security-scope-go-update-2026-12-14.md
 !docs/release-v1.8.20-validation.md
 !docs/purchase-payment-alerts-2026-12-13.md

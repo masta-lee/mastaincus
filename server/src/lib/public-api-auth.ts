@@ -319,7 +319,8 @@ function serializeAuthenticatedOAuthToken(token: OAuthAccessTokenWithUserAndApp,
 export async function authenticatePublicApiRequest(
   request: FastifyRequest,
   reply: FastifyReply,
-  requiredScope: PublicApiScope
+  requiredScope: PublicApiScope,
+  options: { recordUsage?: boolean } = {}
 ): Promise<AuthenticatedPublicApiToken | null> {
   const rawToken = readPublicApiBearerToken(request)
   if (!rawToken) {
@@ -396,10 +397,12 @@ export async function authenticatePublicApiRequest(
       return null
     }
 
-    await prisma.oAuthAccessToken.update({
-      where: { id: token.id },
-      data: { lastUsedAt: new Date() }
-    })
+    if (options.recordUsage !== false) {
+      await prisma.oAuthAccessToken.update({
+        where: { id: token.id },
+        data: { lastUsedAt: new Date() }
+      })
+    }
 
     return serializeAuthenticatedOAuthToken(token, scopes)
   }
@@ -456,10 +459,12 @@ export async function authenticatePublicApiRequest(
     return null
   }
 
-  await prisma.publicApiToken.update({
-    where: { id: token.id },
-    data: { lastUsedAt: new Date() }
-  })
+  if (options.recordUsage !== false) {
+    await prisma.publicApiToken.update({
+      where: { id: token.id },
+      data: { lastUsedAt: new Date() }
+    })
+  }
 
   return serializeAuthenticatedToken(token)
 }

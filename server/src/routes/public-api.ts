@@ -4,7 +4,7 @@ import { renewalRequest, readRenewalItems, RenewalRequestError, type RenewalRequ
 import { restoreRenewalResult } from '../db/billing-operations.js'
 import type { BalanceAdjustmentRequestStatus, BalanceAdjustmentRequestType, BalanceLogType, BillingRecordType, InstanceStatus, Prisma, RechargeStatus, TicketPriority, TicketStatus } from '@prisma/client'
 import { createLog, LogModule, LogResult } from '../db/logs.js'
-import { authenticatePublicApiRequest } from '../lib/public-api-auth.js'
+import { authenticatePublicApiRequest, type PublicApiScope } from '../lib/public-api-auth.js'
 import { buildPublicApiOpenApiDocument, stringifyPublicApiOpenApiYaml } from '../lib/public-api-openapi.js'
 import { prisma } from '../db/prisma.js'
 import { addTicketMessage, createTicket, updatePublicTicketStatus, TicketMutationError, type CreateTicketMessageAttachmentData } from '../db/tickets.js'
@@ -26,6 +26,10 @@ import { beginTicketUploadProcessing, completeTicketUploadProcessing, ticketUplo
 import { canUserAccessPackage } from '../db/package-shares.js'
 
 const MAX_PAGE_SIZE = 100
+// Leave room for UTF-8 / JSON escaping and formatted requests. Attachments keep
+// their existing independent upload budget and 256 KiB text/JSON limit.
+const MAX_PUBLIC_SMALL_JSON_BODY_BYTES = 16 * 1024
+const MAX_PUBLIC_NOTIFICATION_JSON_BODY_BYTES = 64 * 1024
 const MIN_PUBLIC_TICKET_SUBJECT_LENGTH = 2
 const MAX_PUBLIC_TICKET_SUBJECT_LENGTH = 200
 const MIN_PUBLIC_TICKET_CREATE_CONTENT_LENGTH = 10
@@ -932,6 +936,13 @@ async function loadPublicServiceOperationTask(userId: number, serviceId: number,
   })
 }
 export default async function publicApiRoutes(fastify: FastifyInstance) {
+  const authenticateWriteBeforeBody = (scope: PublicApiScope) => async (request: FastifyRequest, reply: FastifyReply) => {
+    reply.header('Connection', 'close')
+    const token = await authenticatePublicApiRequest(request, reply, scope, { recordUsage: false })
+    if (token) reply.removeHeader('Connection')
+    // The handler authenticates again after parsing, records usage once, and
+    // retains the existing transaction-level permission/revocation checks.
+  }
   fastify.get('/openapi.json', async () => {
     return buildPublicApiOpenApiDocument()
   })
@@ -970,7 +981,10 @@ export default async function publicApiRoutes(fastify: FastifyInstance) {
     }
   })
 
-  fastify.patch<{ Body: PublicApiUpdateProfileBody }>('/me', async (request, reply) => {
+  fastify.patch<{ Body: PublicApiUpdateProfileBody }>('/me', {
+    onRequest: authenticateWriteBeforeBody('profile:write'),
+    bodyLimit: MAX_PUBLIC_SMALL_JSON_BODY_BYTES
+  }, async (request, reply) => {
     const apiToken = await authenticatePublicApiRequest(request, reply, 'profile:write')
     if (!apiToken) return
 
@@ -1169,6 +1183,8 @@ export default async function publicApiRoutes(fastify: FastifyInstance) {
   })
 
   fastify.post<{ Body: PublicApiCreateBalanceAdjustmentBody }>('/balance/adjustment-requests', {
+    onRequest: authenticateWriteBeforeBody('balance:write'),
+    bodyLimit: MAX_PUBLIC_SMALL_JSON_BODY_BYTES,
     config: { rateLimit: PUBLIC_API_RATE_LIMITS.balanceAdjustmentWrite }
   }, async (request, reply) => {
     const apiToken = await authenticatePublicApiRequest(request, reply, 'balance:write')
@@ -1674,6 +1690,8 @@ export default async function publicApiRoutes(fastify: FastifyInstance) {
   })
 
   fastify.post<{ Params: PublicApiIdParams; Body: PublicApiServiceActionBody }>('/services/:id/actions', {
+    onRequest: authenticateWriteBeforeBody('services:operate'),
+    bodyLimit: MAX_PUBLIC_SMALL_JSON_BODY_BYTES,
     config: { rateLimit: PUBLIC_API_RATE_LIMITS.serviceOperate }
   }, async (request, reply) => {
     const apiToken = await authenticatePublicApiRequest(request, reply, 'services:operate')
@@ -1758,6 +1776,8 @@ export default async function publicApiRoutes(fastify: FastifyInstance) {
   })
 
   fastify.post<{ Params: PublicApiIdParams; Body: PublicApiServiceRenewBody }>('/services/:id/renew', {
+    onRequest: authenticateWriteBeforeBody('services:billing'),
+    bodyLimit: MAX_PUBLIC_SMALL_JSON_BODY_BYTES,
     config: { rateLimit: PUBLIC_API_RATE_LIMITS.serviceRenew }
   }, async (request, reply) => {
     const apiToken = await authenticatePublicApiRequest(request, reply, 'services:billing')
@@ -2238,6 +2258,8 @@ export default async function publicApiRoutes(fastify: FastifyInstance) {
   })
 
   fastify.patch<{ Params: PublicApiIdParams; Body: PublicApiTicketStatusBody }>('/tickets/:id/status', {
+    onRequest: authenticateWriteBeforeBody('tickets:write'),
+    bodyLimit: MAX_PUBLIC_SMALL_JSON_BODY_BYTES,
     config: { rateLimit: PUBLIC_API_RATE_LIMITS.ticketStatus }
   }, async (request, reply) => {
     const apiToken = await authenticatePublicApiRequest(request, reply, 'tickets:write')
@@ -2472,6 +2494,8 @@ export default async function publicApiRoutes(fastify: FastifyInstance) {
   })
 
   fastify.post<{ Body: PublicApiNotificationBody }>('/notifications', {
+    onRequest: authenticateWriteBeforeBody('notifications:send'),
+    bodyLimit: MAX_PUBLIC_NOTIFICATION_JSON_BODY_BYTES,
     config: { rateLimit: PUBLIC_API_RATE_LIMITS.notificationSend }
   }, async (request, reply) => {
     const apiToken = await authenticatePublicApiRequest(request, reply, 'notifications:send')

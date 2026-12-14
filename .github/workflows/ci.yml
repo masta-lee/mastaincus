@@ -487,6 +487,9 @@ jobs:
           pnpm --filter server test:review-ticket-authorization
           pnpm --filter server test:review-ticket-image-proxy
           pnpm --filter server test:review-ticket-public-authorization
+      - name: Public API write admission rejects unauthenticated bodies and preserves current scopes
+        if: matrix.shard == 1
+        run: pnpm --filter server test:public-api-request-admission
       - name: Verify traffic reset authorization against PostgreSQL
         if: matrix.shard == 2
         run: |
@@ -995,6 +998,11 @@ jobs:
       - name: Heartbeat writes require the current enabled Agent identity after authentication
         if: matrix.shard == 5
         run: pnpm --filter server test:review-agent-heartbeat-current
+      - name: Agent request admission preserves streamed authentication and healthy inventory during reconnects
+        if: matrix.shard == 5
+        run: |
+          ulimit -n 8192
+          pnpm --filter server test:agent-request-admission
       - name: Durable maintenance queue, current authority, restricted TLS relay and 1000-host heartbeat latency
         if: matrix.shard == 5
         run: pnpm --filter server test:maintenance-queue-integration

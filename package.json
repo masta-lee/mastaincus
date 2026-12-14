@@ -87,6 +87,7 @@
     "pnpm --filter server test:review-markdown",
     "pnpm --filter server test:review-core-boundaries",
     "pnpm --filter server test:agent-wire-body",
+    "pnpm --filter server test:agent-request-budget",
     "pnpm --filter server test:review-locale-messages",
     "pnpm --filter server test:onboarding-gateway-endpoint",
     "pnpm --filter server test:onboarding-peer-allocation",

@@ -26,6 +26,7 @@ import {
   verifyAgentSignature
 } from '../lib/agent-auth.js'
 import { captureAgentBodyHash, matchesAgentBodyHash } from '../lib/agent-request-body.js'
+import { agentRequestBudget, completeAgentRequestProcessingPermit, withAgentRequestProcessing } from '../lib/agent-request-budget.js'
 import {
   consumeHostAgentInstallToken,
   issueHostAgentInstallToken,
@@ -1154,10 +1155,14 @@ function buildHeartbeatReport(body: AgentHeartbeatBody, signedAt: number, receiv
   }
 }
 
-async function authenticateAgentRequest(
-  request: FastifyRequest<{ Body: AgentHeartbeatBody }>,
-  reply: FastifyReply
-): Promise<HostAgentRecord | null> {
+type AgentHeaderIdentity = Pick<HostAgentRecord, 'id' | 'hostId' | 'agentId' | 'secretHash' | 'secretEncrypted' | 'enabled' | 'status'>
+function authenticateAgentHeaders(request: FastifyRequest, reply: FastifyReply, includeReport: true): Promise<HostAgentRecord | null>
+function authenticateAgentHeaders(request: FastifyRequest, reply: FastifyReply, includeReport?: false): Promise<AgentHeaderIdentity | null>
+async function authenticateAgentHeaders(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  includeReport = false
+): Promise<AgentHeaderIdentity | HostAgentRecord | null> {
   const headers = readAgentAuthHeaders(request.headers)
   if (!headers) {
     reply.code(401).send({ error: 'Agent authentication headers are required', code: 'AGENT_AUTH_REQUIRED' })
@@ -1176,14 +1181,12 @@ async function authenticateAgentRequest(
   }
 
   const bodyHash = headers.bodyHash.toLowerCase()
-  if (!matchesAgentBodyHash(request, bodyHash)) {
-    reply.code(401).send({ error: 'Agent body hash mismatch', code: 'AGENT_BODY_HASH_MISMATCH' })
-    return null
-  }
-
-  const agent = await agentModel.findUnique({
-    where: { agentId: headers.agentId }
-  })
+  // A forged signature must not fetch a potentially large stored report.
+  const agent = includeReport
+    ? await agentModel.findUnique({ where: { agentId: headers.agentId } })
+    : await agentModel.findUnique({ where: { agentId: headers.agentId }, select: {
+      id: true, hostId: true, agentId: true, secretHash: true, secretEncrypted: true, enabled: true, status: true
+    } })
 
   if (!agent || !agent.enabled || agent.status === 'disabled') {
     reply.code(401).send({ error: 'Agent is not enabled', code: 'AGENT_DISABLED' })
@@ -1206,6 +1209,22 @@ async function authenticateAgentRequest(
 
   if (!signatureOk) {
     reply.code(401).send({ error: 'Agent signature verification failed', code: 'AGENT_SIGNATURE_INVALID' })
+    return null
+  }
+  return agent
+}
+
+async function authenticateAgentRequest(
+  request: FastifyRequest<{ Body: AgentHeartbeatBody }>,
+  reply: FastifyReply
+): Promise<HostAgentRecord | null> {
+  // Re-read current authority and time after streaming/parsing, before nonce
+  // consumption. Revocation or key rotation during a slow upload still fails.
+  const agent = await authenticateAgentHeaders(request, reply, true)
+  if (!agent) return null
+  const headers = readAgentAuthHeaders(request.headers)!
+  if (!matchesAgentBodyHash(request, headers.bodyHash)) {
+    reply.code(401).send({ error: 'Agent body hash mismatch', code: 'AGENT_BODY_HASH_MISMATCH' })
     return null
   }
   markHeartbeatPhase(request, 'signature', { hostId: agent.hostId, requestId: createHash('sha256').update(headers.nonce).digest('hex').slice(0, 16) })
@@ -1733,6 +1752,15 @@ export default async function agentRoutes(fastify: FastifyInstance) {
   })
 
   fastify.post<{ Body: AgentHeartbeatBody }>('/heartbeat', {
+    onRequest: async (request, reply) => {
+      beginHeartbeatTrace(request)
+      // An early rejection must close an unread/unfinished request body.
+      reply.header('Connection', 'close')
+      const agent = await authenticateAgentHeaders(request, reply)
+      if (!agent) return
+      reply.removeHeader('Connection')
+      agentRequestBudget.admit(request, reply, agent.agentId)
+    },
     preParsing: captureAgentBodyHash,
     schema: {
       body: {
@@ -1753,8 +1781,7 @@ export default async function agentRoutes(fastify: FastifyInstance) {
         }
       }
     }
-  }, async (request: FastifyRequest<{ Body: AgentHeartbeatBody }>, reply: FastifyReply) => {
-    beginHeartbeatTrace(request)
+  }, (request: FastifyRequest<{ Body: AgentHeartbeatBody }>, reply: FastifyReply) => withAgentRequestProcessing(request, async () => {
     const agent = await authenticateAgentRequest(request, reply)
     if (!agent) {
       return
@@ -1838,6 +1865,10 @@ export default async function agentRoutes(fastify: FastifyInstance) {
       request.log.warn({ hostId: agent.hostId, code: 'HOST_MAINTENANCE_INSTRUCTION_RETRY' }, 'Background maintenance instruction admission failed')
     })
     const hostProtocol = await prisma.host.findUniqueOrThrow({ where: { id: agent.hostId }, select: { portProtocol: true, portProtocolRevision: true, singleTenant: true } })
+    // Liveness/authority writes and durable task admission are complete. Keep
+    // body memory charged, but let the next host commit while optional reply
+    // metadata (including its existing 1s upgrade deadline) is being resolved.
+    completeAgentRequestProcessingPermit(request)
     const instructions = {
       poolHostBbr: hostProtocol.singleTenant,
       maintenanceCoordination: currentHostMaintenanceCoordination() ? { version: 2, incusCompatBaselineVersion: 1 } : null,
@@ -1855,5 +1886,5 @@ export default async function agentRoutes(fastify: FastifyInstance) {
     }
     markHeartbeatPhase(request, 'optionalInstructions')
     return { ...instructions, heartbeatServerDiagnostics: heartbeatServerDiagnostics(request) }
-  })
+  }))
 }
