@@ -100,6 +100,7 @@ const EXCLUDED_FROM_SUITE = new Map([
   ['test:alpine-ssh-web', 'requires Chrome and isolated Vue instance-detail fixture; administrator-only action, duplicate clicks and obsolete session handling'],
   ['test:checkout-payments', 'requires isolated local PostgreSQL; reservation locks, signed callbacks, no wallet intermediary, automatic fulfillment, duplicate/late refund and expiry races'],
   ['test:admin-checkout-refunds-browser', 'requires Chrome/Edge and local Vite; shipped admin API alias, real authenticated HTTP, refund receipt completion, stale replies and production admin bundle'],
+  ['test:ticket-delete-http-browser', 'requires Chrome/Edge and local Vite; shipped administrator API and actual HTTP paths, fixed targets, validated deletion/refund receipts and production bundle; isolated response fixture'],
   ['test:platform-backup-history-integration', 'requires disposable Linux CI and its PostgreSQL 16 container; real v1.7.7 custom dump/restore, nullable old fields, failed imports and isolated migration failure'],
   ['test:review-ticket-autoclose', 'requires isolated PostgreSQL; actual auto-close and reply deletion row-lock competition, changed last public reply, concurrent unique close receipts and rollback'],
   ['test:review-process-boost', 'requires isolated PostgreSQL; process boost current authorization, actual target/account lock competition, batch fencing, exact rollback and deferred COMMIT failure'],

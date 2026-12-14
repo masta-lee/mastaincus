@@ -10,9 +10,11 @@ const { createServer } = await import(pathToFileURL(require.resolve('vite')).hre
 const { default: vue } = await import(pathToFileURL(require.resolve('@vitejs/plugin-vue')).href)
 const tailwind = require('tailwindcss/loadConfig')(root + '/client/tailwind.config.js')
 tailwind.content = [root + '/client/src/**/*.{vue,js,ts}', root + '/scripts/fixtures/ticket-instance-card/*.js']
-const output = resolve(root, 'logs/ticket-instance-card-lifecycle'); mkdirSync(output, { recursive: true }); process.env.TASTE_SKILL_TMP = output
-const server = await createServer({ configFile: false, root: root + '/scripts/fixtures/ticket-instance-card', plugins: [vue()],
-  resolve: { alias: [{ find: /^@\/api$/, replacement: root + '/scripts/fixtures/ticket-instance-card/api.js' }, { find: '@', replacement: root + '/client/src' },
+const output = resolve(root, 'logs/ticket-instance-card-lifecycle', `run-${new Date().toISOString().replaceAll(':', '-')}`); mkdirSync(output, { recursive: true }); process.env.TASTE_SKILL_TMP = output
+process.env.VITE_APP_ENTRY = 'admin'
+const server = await createServer({ configFile: false, root: root + '/scripts/fixtures/ticket-instance-card', cacheDir: resolve(output, 'vite-cache'), plugins: [vue()],
+  resolve: { alias: [{ find: /^@\/api(?:\/admin)?$/, replacement: root + '/scripts/fixtures/ticket-instance-card/deferred-api.js' },
+    { find: '@/utils/app-paths', replacement: root + '/client/src/utils/app-paths-admin.ts' }, { find: '@', replacement: root + '/client/src' },
     ...['vue', 'pinia', 'vue-i18n', 'vue-router'].map(name => ({ find: name, replacement: require.resolve(name === 'vue' ? 'vue/dist/vue.esm-bundler.js' : name) }))], dedupe: ['vue', 'pinia', 'vue-i18n', 'vue-router'] },
   css: { postcss: { plugins: [require('tailwindcss')(tailwind), require('autoprefixer')()] } },
   server: { host: '127.0.0.1', port: 19672, strictPort: true, fs: { allow: [root] } },
@@ -21,13 +23,21 @@ let browser
 try {
   await server.listen(); browser = await Browser.launch(); const page = await browser.newPage({ reducedMotion: true })
   await page.goto('http://127.0.0.1:19672', { settleMs: 1400 })
+  const startupDeadline = Date.now() + 12000
+  while (!await page.eval(() => !!window.cardHarness?.pending.some(item => item.kind === 'detail'))) {
+    assert.ok(Date.now() < startupDeadline, 'ticket card startup timed out'); await sleep(25)
+  }
   const run = async (fn, arg) => { const result = await page.eval(fn, arg); await sleep(70); return result }
   const last = kind => page.eval(kind => window.cardHarness.pending.findLastIndex(item => item.kind === kind), kind)
   const count = kind => page.eval(kind => window.cardHarness.pending.filter(item => item.kind === kind).length, kind)
   const accept = (index, data) => run(({ index, data }) => window.cardHarness.pending[index].resolve(data), { index, data })
   const reject = index => run(index => window.cardHarness.pending[index].reject(new Error('fixture failure')), index)
   const view = key => page.eval(key => JSON.parse(JSON.stringify(window.cardHarness.view()[key])), key)
-  const instance = (id, status = 'running') => ({ id, name: `Fixture ${id}`, status, cpu: 100, memory: 512, disk: 5, instanceType: 'container', isHostOwner: true, isInstanceOwner: false })
+  const instance = (id, status = 'running') => ({ id, name: `Fixture ${id}`, status, cpu: 100, memory: 512, disk: 5, instanceType: 'container', isHostOwner: true, isInstanceOwner: false,
+    expiryIdentity: { ownerId: 23, hostId: 17, incusId: `fixture-${id}` } })
+  const wait = async predicate => { const deadline = Date.now() + 10000; while (!await predicate()) { assert.ok(Date.now() < deadline, 'ticket dialog condition timed out'); await sleep(25) } }
+  const openDelete = async () => { await run(() => { void window.cardHarness.view().deleteInstanceWithRefund() }); await wait(() => page.eval(() => !!document.querySelector('dialog.ticket-delete-dialog')?.open)) }
+  const submitDelete = () => run(() => document.querySelector('dialog.ticket-delete-dialog form').requestSubmit())
   const stats = (status = 'running', usage = 100) => ({ status, stats: { memory: { usage, limit: 1000, usagePercent: 10 }, disk: { usage, limit: 1000, usagePercent: 10 }, network: { bytesReceived: usage, bytesSent: usage } } })
   await accept(await last('detail'), { instance: instance(1) }); await accept(await last('config'), { swap: { available: false }, config: {} }); await accept(await last('task'), { task: null })
   await accept(await last('stats'), stats())
@@ -105,8 +115,8 @@ try {
   await accept(suspending, {}); assert.equal(await toasts(), leaveToasts)
   await run(() => { window.cardHarness.state.active = true }); await ready(5, 'suspended')
   await run(() => { void window.cardHarness.view().unsuspendInstance() }); await accept(await last('unsuspend'), {}); await ready(5, 'stopped')
-  await run(() => { void window.cardHarness.view().deleteInstanceWithRefund() }); const deletion = await last('delete')
-  await select(6); await ready(6); await accept(deletion, { refundAmount: 0 }); assert.equal((await view('instance')).id, 6); await ready(6)
+  await openDelete(); await submitDelete(); const deletion = await last('delete')
+  await select(6); await ready(6); await accept(deletion, { success: true, pending: false, refundPending: false, refundAmount: 0 }); assert.equal((await view('instance')).id, 6)
   console.log('PASS fixed action targets, duplicate gating, session/cache isolation and current start/stop/unsuspend')
   await run(() => { void window.cardHarness.view().handleInstanceAction('restart') }); const currentErrorToasts = await toasts()
   await reject(await last('restart')); assert.equal(await view('actionLoading'), ''); assert.equal(await toasts(), currentErrorToasts + 1)
@@ -132,6 +142,75 @@ try {
     assert.equal(await page.eval(() => document.documentElement.scrollWidth <= innerWidth), true)
     await page.screenshot({ path: resolve(output, `${locale}-${width}.png`), format: 'png' })
   }
+  await run(() => { window.cardHarness.auth.user = { id: 1, username: 'fixture', role: 'admin' }; window.cardHarness.session('delete-dialog') }); await ready(6)
+  await openDelete()
+  assert.equal(await page.eval(() => document.querySelector('dialog input[type="radio"]').checked), true, 'delete only is the default')
+  assert.equal(await page.eval(() => document.activeElement === document.querySelector('dialog input[type="radio"]')), true)
+  await page.eval(() => document.querySelector('dialog').dispatchEvent(new Event('cancel', { cancelable: true })))
+  await wait(() => page.eval(() => !document.querySelector('dialog.ticket-delete-dialog')))
+  await openDelete()
+  const withRefund = () => run(() => document.querySelectorAll('dialog input[type="radio"]')[1].click())
+  const fillReason = () => run(() => { const input = document.querySelector('dialog textarea'); input.value = 'isolated dialog test'; input.dispatchEvent(new Event('input', { bubbles: true })) })
+  const preview = { instanceId: 6, ownerId: 23, hostId: 17, incusId: 'fixture-6', version: 3, monthlyPrice: 10, remainingDays: 14.999, maxRefundable: 10, refundAmount: 4.99 }
+  await withRefund(); await reject(await last('refund-preview'))
+  assert.ok(await page.eval(() => document.querySelector('dialog [role="alert"]')?.textContent))
+  await run(() => document.querySelector('dialog button[type="button"]').click()); await accept(await last('refund-preview'), { ...preview, ownerId: 99 })
+  assert.equal(await page.eval(() => document.querySelector('dialog button[type="submit"]').disabled), true)
+  await run(() => document.querySelector('dialog button[type="button"]').click()); await accept(await last('refund-preview'), preview); await fillReason()
+  await run(() => { void window.cardHarness.view().loadInstanceContext(true) })
+  await reject(await last('detail')); await accept(await last('config'), {}); await accept(await last('task'), { task: null })
+  assert.equal(await page.eval(() => document.querySelector('dialog.ticket-delete-dialog')?.open), true, 'transient card refresh failure cannot close the active dialog')
+  assert.equal(await page.eval(() => document.querySelector('dialog textarea').value), 'isolated dialog test')
+  assert.ok(await page.eval(() => document.querySelector('dialog strong').textContent.includes('4.99')))
+  await run(() => { void window.cardHarness.view().loadInstanceContext(true) }); await ready(6)
+  for (const locale of ['zh-CN', 'en', 'zh-TW']) for (const width of [1440, 768, 390]) for (const dark of [false, true]) {
+    await page.setViewport({ width, height: 844, mobile: width === 390 })
+    await run(({ locale, dark }) => { window.cardHarness.setLocale(locale); window.cardHarness.theme.setTheme(dark ? 'dark' : 'light') }, { locale, dark })
+    await sleep(220)
+    const layout = await page.eval(() => {
+      const dialog = document.querySelector('dialog.ticket-delete-dialog'), rect = dialog.getBoundingClientRect()
+      const controls = [...dialog.querySelectorAll('button, .ticket-delete-choice')].map(node => node.getBoundingClientRect().height)
+      return { width: rect.width, viewport: innerWidth, left: rect.left, right: rect.right, controls,
+        text: dialog.innerText, bodyFits: document.documentElement.scrollWidth <= innerWidth,
+        ink: getComputedStyle(dialog).color, background: getComputedStyle(dialog).backgroundColor }
+    })
+    assert.ok(layout.bodyFits && layout.left >= 0 && layout.right <= layout.viewport)
+    assert.ok(layout.controls.every(height => height >= 44), JSON.stringify(layout))
+    assert.ok(!/[÷×]/.test(layout.text), 'formulas and process introductions stay out of the dialog')
+    assert.ok(layout.text.includes('4.99')); assert.notEqual(layout.ink, layout.background)
+    await page.screenshot({ path: resolve(output, `delete-dialog-${locale}-${width}-${dark ? 'dark' : 'light'}.png`), format: 'png' })
+  }
+  await submitDelete(); const refundDeletion = await last('refund-delete')
+  await submitDelete(); assert.equal(await last('refund-delete'), refundDeletion, 'repeated submit cannot queue another refund')
+  assert.deepEqual(await page.eval(index => window.cardHarness.pending[index].data, refundDeletion),
+    { refundType: 'daily', reason: 'isolated dialog test', databaseOnly: false, expectedVersion: 3 })
+  const beforePendingToast = await toasts()
+  const deletedBeforePending = await page.eval(() => window.cardHarness.deleted.length)
+  await accept(refundDeletion, { success: false, pending: true, refundPending: false, refundAmount: 0 })
+  assert.equal(await view('optimisticStatus'), null, 'pending deletion must not be optimistically marked complete')
+  assert.equal(await toasts(), beforePendingToast + 1)
+  assert.equal(await page.eval(() => window.cardHarness.toasts.at(-1).type), 'info')
+  assert.equal(await view('displayStatus'), 'deleting'); assert.equal(await view('canOpenTerminal'), false)
+  assert.equal(await page.eval(() => window.cardHarness.deleted.length), deletedBeforePending, 'queued deletion cannot signal a completed balance refresh')
+  await run(() => { void window.cardHarness.view().pollDeletionResult() })
+  await accept(await last('delete-result'), { instanceId: 6, refundRequested: true, success: false, pending: true, refundPending: false, refundAmount: 0 })
+  assert.equal(await view('displayStatus'), 'deleting')
+  await run(() => { void window.cardHarness.view().pollDeletionResult() })
+  await accept(await last('delete-result'), { instanceId: 6, refundRequested: true, success: true, pending: false, refundPending: false, refundAmount: 0.16 })
+  assert.equal(await view('displayStatus'), 'deleted'); assert.deepEqual(await intervals(), [])
+  await run(() => window.cardHarness.setLocale('zh-CN'))
+  assert.equal((await view('statusInfo')).label, '已删除', 'confirmed deletion has its own visible status')
+  assert.deepEqual(await page.eval(() => window.cardHarness.deleted.slice(-1)), [6], 'confirmed asynchronous settlement notifies the current ticket')
+  await select(7); await ready(7)
+  await openDelete(); await withRefund(); const obsoleteQuote = await last('refund-preview')
+  await select(8); await ready(8); await accept(obsoleteQuote, preview)
+  assert.equal(await page.eval(() => !!document.querySelector('dialog.ticket-delete-dialog')), false, 'old quote cannot reopen a changed card')
+  await openDelete(); await withRefund(); await accept(await last('refund-preview'), { ...preview, instanceId: 8, incusId: 'fixture-8' }); await fillReason()
+  await submitDelete(); await accept(await last('refund-delete'), { success: true, pending: false, refundPending: false, refundAmount: 0.16 })
+  assert.equal(await view('displayStatus'), 'deleted')
+  assert.deepEqual(await page.eval(() => window.cardHarness.deleted.slice(-1)), [8], 'immediate wallet settlement notifies the current ticket')
+  assert.ok(await page.eval(() => window.cardHarness.toasts.at(-1).message.includes('0.16')))
+  console.log('PASS single delete dialog, default choice, backend preview retry/target binding, duplicate submit, pending/completed receipts and three locales/widths/themes with no auxiliary introductions')
   await run(() => { window.cardHarness.state.mounted = false }); assert.deepEqual(await intervals(), [])
   const callsAtEnd = await page.eval(() => window.cardHarness.pending.length); await sleep(3250)
   assert.equal(await page.eval(() => window.cardHarness.pending.length), callsAtEnd)

@@ -807,6 +807,9 @@ jobs:
       - name: Ticket instance cards discard stale actions and release all polling
         if: matrix.shard == 0
         run: pnpm --filter server test:review-ticket-instance-card
+      - name: Ticket deletion uses the shipped admin API and confirmed refund receipts
+        if: matrix.shard == 0
+        run: pnpm --filter server test:ticket-delete-http-browser
       - name: Batch renewal and destruction submit only the approved preview targets
         if: matrix.shard == 1
         run: pnpm --filter server test:review-instance-batch-billing

@@ -2713,13 +2713,19 @@ const api = {
     }> => http.post(`/admin/instances/${instanceId}/refund`, { amount, reason }),
 
     // 管理员删除并退款
-    deleteAndRefundInstance: (instanceId: number, refundType: 'remaining' | 'full', reason: string, databaseOnly: boolean = false): Promise<{
+    getTicketRefundPreview: (instanceId: number, signal?: AbortSignal): Promise<import('@/types/ticket-instance-delete').TicketRefundPreview> =>
+      http.get(`/admin/instances/${instanceId}/ticket-refund-preview`, { signal }),
+    getTicketDeletionResult: (instanceId: number): Promise<import('@/types/ticket-instance-delete').TicketDeletionReceipt & { instanceId: number; refundRequested: boolean }> =>
+      http.get(`/admin/instances/${instanceId}/deletion-result`),
+
+    deleteAndRefundInstance: (instanceId: number, refundType: 'remaining' | 'full' | 'daily', reason: string, databaseOnly: boolean = false, expectedVersion?: number, signal?: AbortSignal): Promise<{
       success: boolean
       pending?: boolean
+      refundPending?: boolean
       message: string
       refundAmount: number
       refundType: string
-    }> => http.post(`/admin/instances/${instanceId}/delete-and-refund`, { refundType, reason, databaseOnly }),
+    }> => http.post(`/admin/instances/${instanceId}/delete-and-refund`, { refundType, reason, databaseOnly, expectedVersion }, { signal, timeout: TIMEOUT.LONG }),
 
     // 为实例应用AFF优惠码
     applyAffCode: (instanceId: number, affCode: string): Promise<{

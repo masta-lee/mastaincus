@@ -7094,6 +7094,16 @@ pool: {
 
     // Ticket System
     tickets: {
+        instanceDelete: {
+            title: 'Delete instance', method: 'Deletion option', onlyDelete: 'Delete only', withRefund: 'Delete & refund',
+            warning: 'Deletion cannot be undone.',
+            loading: 'Loading…', estimate: 'Estimated refund',
+            reason: 'Deletion reason', optionalReason: 'Deletion reason (optional)',
+            changed: 'The instance has changed. Close and reopen this dialog.',
+            unconfirmed: 'Deletion could not be confirmed. Close this dialog and refresh the instance status before submitting again.',
+            queued: 'Deletion in progress.',
+            refunded: 'Instance deleted. ¥{amount} credited to wallet.',
+        },
         title: 'Ticket Center',
         subtitle: 'Submit requests, follow replies, and review support records tied to your instances.',
         myTickets: 'My Tickets',

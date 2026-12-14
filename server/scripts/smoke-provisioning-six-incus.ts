@@ -15,7 +15,7 @@ import { verifyPublicSshIdentity } from '../src/lib/host-public-ip.js'
 import { encryptSensitiveData, decryptSensitiveData } from '../src/lib/security.js'
 import { createInstanceTask } from '../src/db/instance-tasks.js'
 import { executeTask, reconcileInterruptedRebuilds } from '../src/workers/instanceTaskWorker.js'
-import { IncusClient } from '../src/lib/incus/incus-client.js'
+import { IncusClient, IncusApiError } from '../src/lib/incus/incus-client.js'
 import { HostMaintenanceError } from '../src/lib/host-maintenance-gate.js'
 import { transferHostIdentity } from '../src/lib/transfer-host-identity.js'
 import { assertRebuildBootReady } from '../src/lib/instance-rebuild-state.js'
@@ -26,6 +26,9 @@ import { reconcilePoolInstanceDns } from '../src/services/pool-resource-reconcil
 import { prepareEmptyPoolDisk, prunePoolDiskImageCache } from '../src/services/pool-disk-preparation.js'
 import { pruneIsolatedPoolImageVolumes } from '../src/lib/pool-disk-isolation-remote.js'
 import { waitForNativePoolPreparation } from './lib/native-pool-readiness.js'
+import { requestInstanceDeletion, processInstanceDeletion, instanceDeletionResult } from '../src/services/instance-deletion.js'
+import { processPoolCleanup } from '../src/services/host-pool-cleanup.js'
+import { advisoryTransactionLock, USER_BALANCE_LOCK_NAMESPACE } from '../src/db/advisory-locks.js'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -51,6 +54,7 @@ const host = await prisma.host.create({ data: { userId: user.id, name: 'native-i
 } })
 let refreshTimer: ReturnType<typeof setInterval> | undefined
 let refreshing = false
+let nativeRefundBuyerId: number | undefined, nativeRefundPackageId: number | undefined
 const updateRealReceipts = async () => {
   if (refreshing) return
   refreshing = true
@@ -356,8 +360,53 @@ test -L /etc/systemd/system/cloud-init.target.wants/payincus-ipv6.service
         console.log('PASS native rebuild: genuine missing image failure is terminal, stopped retained, fresh consent rebuild succeeds with real password SSH and unchanged paid term')
       } finally { await prisma.systemImage.deleteMany({ where: { id: { in: fixtureImages.map(row => row.id) } } }) }
     }
-    await prisma.instance.update({ where: { id: instance.id }, data: { status: 'error' } })
-    await failPoolProvision(instance.id, (await getHostById(host.id))!, 'native completed pool lifecycle cleanup')
+    if (image === 'alpine/3.24/cloud') {
+      // Use the real, fully verified guest and an isolated paid customer ledger.
+      // No third-party payment or production account participates in this test.
+      const buyer = await prisma.user.create({ data: { username: `native-refund-${randomUUID()}`, balance: 100, passwordHash: 'unusable-native-refund-fixture' } })
+      nativeRefundBuyerId = buyer.id
+      const pkg = await prisma.package.create({ data: { userId: user.id, name: `native-refund-${randomUUID()}`, cpuMax: 100, memoryMax: 1024, diskMax: 4096 } })
+      nativeRefundPackageId = pkg.id
+      const plan = await prisma.packagePlan.create({ data: { packageId: pkg.id, name: 'native-refund', cpu: 100, memory: 1024, disk: 4096,
+        price: 1000, trafficLimit: 1000000n, portLimit: 0, snapshotLimit: 0, backupLimit: 0, siteLimit: 0 } })
+      const now = new Date(), expiresAt = new Date(now.getTime() + 12 * 60 * 60 * 1000)
+      await prisma.$transaction(async tx => {
+        await advisoryTransactionLock(tx, USER_BALANCE_LOCK_NAMESPACE, buyer.id)
+        const paid = await tx.user.update({ where: { id: buyer.id }, data: { balance: { decrement: 30 } } })
+        const payment = await tx.balanceLog.create({ data: { userId: buyer.id, instanceId: instance.id, type: 'consume', amount: -30,
+          balanceBefore: paid.balance.plus(30), balanceAfter: paid.balance, remark: 'Isolated native paid service and setup fee' } })
+        await tx.instanceBillingRecord.create({ data: { userId: buyer.id, instanceId: instance.id, type: 'newPurchase', amount: 30,
+          months: 1, periodStart: now, periodEnd: expiresAt, balanceLogId: payment.id, remark: '新开通 1 个月，含初装费 ¥20.00（原生隔离验收）' } })
+        await tx.instance.update({ where: { id: instance.id }, data: { userId: buyer.id, packageId: pkg.id, packagePlanId: plan.id,
+          billingPrice: 10, billingCycle: 1, expiresAt, version: { increment: 1 } } })
+      })
+      const beforeWallet = (await prisma.user.findUniqueOrThrow({ where: { id: buyer.id } })).balance
+      const target = await prisma.instance.findUniqueOrThrow({ where: { id: instance.id } })
+      let deletion = await requestInstanceDeletion(target, { id: user.id, sid: 'native-ticket-wallet', iat: Math.floor(Date.now() / 1000) + 1 },
+        { mode: 'admin', adminRefundType: 'daily', reason: 'Native ticket wallet refund' })
+      const deletionDeadline = Date.now() + 180000
+      while (deletion.pending && Date.now() < deletionDeadline) {
+        await new Promise(resolve => setTimeout(resolve, 1000))
+        await processInstanceDeletion(instance.id)
+        deletion = await instanceDeletionResult(instance.id)
+      }
+      assert.equal(deletion.success, true, 'native guest deletion must complete through its normal durable retries')
+      assert.equal(deletion.refundAmount, 0.16); assert.equal(deletion.refundPending, false)
+      await assert.rejects(() => transport.request('GET', `/1.0/instances/${name}`), error => error instanceof IncusApiError && error.statusCode === 404)
+      assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: buyer.id } })).balance.minus(beforeWallet).toFixed(2), '0.16')
+      assert.equal(await prisma.instanceBillingRecord.count({ where: { instanceId: instance.id, type: 'refund' } }), 1)
+      assert.equal(await prisma.checkoutRefund.count({ where: { instanceId: instance.id } }), 0)
+      await processInstanceDeletion(instance.id)
+      assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: buyer.id } })).balance.minus(beforeWallet).toFixed(2), '0.16', 'native deletion cannot credit the wallet twice')
+      // Await the original automatic empty-host check before the existing resale
+      // test, so that no background inspection races with its new guest.
+      await processPoolCleanup(host.id)
+      assert.equal((await prisma.host.findUniqueOrThrow({ where: { id: host.id } })).poolFaulted, false, 'confirmed deletion restores the original healthy single-tenant host')
+      console.log(`PASS native ${process.arch} ticket wallet refund: real guest absent, setup excluded, truncated 0.16 credited once, no external refund and original host healthy`)
+    } else {
+      await prisma.instance.update({ where: { id: instance.id }, data: { status: 'error' } })
+      await failPoolProvision(instance.id, (await getHostById(host.id))!, 'native completed pool lifecycle cleanup')
+    }
     assert.equal((await prisma.instance.findUniqueOrThrow({ where: { id: instance.id } })).status, 'deleted')
     assert.equal((await prisma.host.findUniqueOrThrow({ where: { id: host.id } })).diskUsed, 0)
     if(image==='alpine/3.24/cloud'){
@@ -385,6 +434,8 @@ test -L /etc/systemd/system/cloud-init.target.wants/payincus-ipv6.service
   while (refreshing) await new Promise(resolve => setTimeout(resolve, 10))
   await closeAllClients()
   await prisma.instance.deleteMany({ where: { hostId: host.id } })
+  if (nativeRefundPackageId) await prisma.package.delete({ where: { id: nativeRefundPackageId } })
+  if (nativeRefundBuyerId) await prisma.user.delete({ where: { id: nativeRefundBuyerId } })
   await prisma.host.delete({ where: { id: host.id } })
   await prisma.hostOnboardingBatch.delete({ where: { id: batch.id } })
   await prisma.user.delete({ where: { id: user.id } })

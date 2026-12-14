@@ -127,6 +127,7 @@
     "pnpm --filter server test:admin-entertainment-route-guards",
     "pnpm --filter server test:admin-route-guards",
     "pnpm --filter server test:ticket-success-guards",
+    "pnpm --filter server test:ticket-refund-guards",
     "pnpm --filter server test:auth-session-status-guards",
     "pnpm --filter server test:auth-session-reliability-guards",
     "pnpm --filter server test:oauth-ticket-purpose-guards",

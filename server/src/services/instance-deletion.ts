@@ -27,11 +27,12 @@ import { reverseInstanceAffCommissionForRefund } from '../routes/instance-destro
 import { sendInstanceDestroyRefundEmail } from '../lib/mailer.js'
 import { automaticOperationAudit } from '../lib/automatic-operation-audit.js'
 import { refundInstancePayment } from './checkout-refunds.js'
+import { creditTicketInstanceRefund, getTicketInstanceRefundQuote } from './ticket-instance-refund.js'
 
 type Mode = 'admin' | 'host' | 'owner' | 'user_destroy'
 export type DeletionIntent = {
-  version: 1; revision: string; actor: WriteActor; mode: Mode; refund: boolean; reason?: string
-  adminRefundType?: 'full' | 'remaining'
+  version: 1 | 2; revision: string; actor: WriteActor; mode: Mode; refund: boolean; reason?: string
+  adminRefundType?: 'full' | 'remaining' | 'daily'
   ownerId: number; hostId: number; name: string; hostIdentity: string; instanceVersion: number
   requestedAt: string; status: 'pending' | 'retry' | 'blocked' | 'done'; attempts: number; nextAttemptAt?: string
   uuid?: string; createdAt?: string; absent?: boolean; error?: string; refundPending?: boolean; refundAmount?: number; refundBillingRecordId?: number; isFirstTime?: boolean
@@ -41,7 +42,10 @@ type Expected = { id: number; hostId: number; userId: number; incusId: string; s
 const asJson = (state: DeletionIntent) => state as unknown as Prisma.InputJsonValue
 export function readDeletionIntent(value: unknown): DeletionIntent | null {
   const state = value as DeletionIntent | null
-  return state?.version === 1 && typeof state.revision === 'string' && Number.isSafeInteger(state.actor?.id) &&
+  if (!state) return null
+  const supported = state.version === 1 ? state.adminRefundType !== 'daily'
+    : state.version === 2 && state.mode === 'admin' && state.adminRefundType === 'daily' && state.refund === true
+  return supported && typeof state.revision === 'string' && Number.isSafeInteger(state.actor?.id) &&
     ['admin', 'host', 'owner', 'user_destroy'].includes(state.mode) && typeof state.name === 'string' &&
     typeof state.hostIdentity === 'string' && Array.isArray(state.sites) && Number.isSafeInteger(state.attempts) && state.attempts >= 0 &&
     Number.isSafeInteger(state.instanceVersion) && Number.isSafeInteger(state.ownerId) && Number.isSafeInteger(state.hostId) &&
@@ -74,7 +78,7 @@ export async function assertDeletionAuthority(tx: Prisma.TransactionClient, inst
 }
 
 /** Admission persists intent before any remote operation. A failed HTTP response never erases it. */
-export async function requestInstanceDeletion(expected: Expected, actor: WriteActor, options: { mode: Mode; refund?: boolean; reason?: string; adminRefundType?: 'full' | 'remaining'; deferRemote?: boolean; accountCleanup?: boolean }) {
+export async function requestInstanceDeletion(expected: Expected, actor: WriteActor, options: { mode: Mode; refund?: boolean; reason?: string; adminRefundType?: 'full' | 'remaining' | 'daily'; deferRemote?: boolean; accountCleanup?: boolean }) {
   await withInstanceBillingMutation(expected.id, () => prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM hosts WHERE id = ${expected.hostId} FOR UPDATE`
     if (!await tryAdvisoryTransactionLock(tx, INSTANCE_OPERATION_LOCK_NAMESPACE, expected.id)) throw new DeletionAdmissionError('DELETE_WORKFLOW_BUSY')
@@ -88,7 +92,8 @@ export async function requestInstanceDeletion(expected: Expected, actor: WriteAc
         iso(instance.expiresAt) !== iso(expected.expiresAt) || (expected.version !== undefined && instance.version !== expected.version)) throw new DeletionAdmissionError('DELETE_TARGET_CHANGED')
     if (recoveryHeld()) throw new DeletionAdmissionError('PLATFORM_RECOVERY_HELD')
     await assertNoPendingProxySiteOperations(tx, instance.id)
-    const state: DeletionIntent = { version: 1, revision: randomUUID(), actor, mode: options.mode, refund: options.refund === true,
+    // A v1 worker must not interpret the wallet/30-day policy as its old refund.
+    const state: DeletionIntent = { version: options.adminRefundType === 'daily' ? 2 : 1, revision: randomUUID(), actor, mode: options.mode, refund: options.refund === true,
       reason: options.reason?.trim().slice(0, 500), ownerId: instance.userId, hostId: host.id, name: instance.incusId,
       hostIdentity: transferHostIdentity(host), instanceVersion: instance.version + 1, requestedAt: new Date().toISOString(),
       status: 'pending', attempts: 0, sites: await tx.proxySite.findMany({ where: { instanceId: instance.id }, select: { id: true, siteKey: true, revision: true } }) }
@@ -210,9 +215,12 @@ export async function processInstanceDeletion(instanceId: number, connect = getI
           const remark = state.adminRefundType ? `管理员删除并退款：${state.revision}` : '节点实例删除退款'
           const previous = await tx.instanceBillingRecord.findFirst({ where: { instanceId, type: 'refund', remark } })
           if (!previous) {
-            refundAmount = state.adminRefundType === 'full' ? (await getMaxRefundable(instanceId, tx)).maxRefundable : (await calculateInstanceRefund(instance, tx)).refundAmount
+            refundAmount = state.adminRefundType === 'full' ? (await getMaxRefundable(instanceId, tx)).maxRefundable
+              : state.adminRefundType === 'daily' ? (await getTicketInstanceRefundQuote(instance, tx, new Date(state.requestedAt))).refundAmount
+                : (await calculateInstanceRefund(instance, tx)).refundAmount
             if (refundAmount > 0) {
-              const refund = await refundInstancePayment(tx, instanceId, instance.userId, refundAmount, `托管实例被删除退款：${instance.name}`)
+              const refund = state.adminRefundType === 'daily' ? await creditTicketInstanceRefund(tx, instance, refundAmount)
+                : await refundInstancePayment(tx, instanceId, instance.userId, refundAmount, `托管实例被删除退款：${instance.name}`)
               refundPending = refund.externalCents > 0
               const refundBill = await tx.instanceBillingRecord.create({ data: { instanceId, userId: instance.userId, type: 'refund', amount: state.adminRefundType ? -refundAmount : refundAmount,
                 months: 0, periodStart: new Date(), periodEnd: instance.expiresAt || new Date(), balanceLogId: refund.balanceLogId,
@@ -288,12 +296,12 @@ export async function processInstanceDeletion(instanceId: number, connect = getI
     const { instance, host, state } = completed
     if (host.singleTenant) void processPoolCleanup(host.id, connect).catch(() => console.warn(`[InstanceDeletion] Host #${host.id} recovery remains queued`))
     if (!state.refundPending) void sendNotification(instance.userId, state.adminRefundType ? 'instance_deleted_refunded' : state.reason ? 'instance_deleted_by_host_owner' : 'instance_deleted', {
-      refundAmount: state.refundAmount || 0, refundType: state.adminRefundType === 'full' ? '全额退款' : '按剩余价值退款', reason: state.reason,
+      refundAmount: state.refundAmount || 0, refundType: state.adminRefundType === 'full' ? '全额退款' : state.adminRefundType === 'daily' ? '按实际剩余时间折算退款' : '按剩余价值退款', reason: state.reason,
       instanceName: instance.name, hostName: host.name, ...(state.reason ? { deleteReason: state.reason } : {}) }).catch(() => {})
     if (state.adminRefundType) {
       const owner = await prisma.user.findUnique({ where: { id: instance.userId }, select: { email: true, username: true } })
       if (owner?.email) if (!state.refundPending) void sendInstanceDestroyRefundEmail(owner.email, { username: owner.username, instanceName: instance.name,
-        refundAmount: state.refundAmount || 0, refundType: state.adminRefundType === 'full' ? '全额退款' : '按剩余价值退款', reason: state.reason || '', isUserDestroy: false }).catch(() => {})
+        refundAmount: state.refundAmount || 0, refundType: state.adminRefundType === 'full' ? '全额退款' : state.adminRefundType === 'daily' ? '按实际剩余时间折算退款' : '按剩余价值退款', reason: state.reason || '', isUserDestroy: false }).catch(() => {})
     }
     if (state.mode === 'user_destroy') void sendHostManagedInstanceNotification(host.id, 'destroy', {
       instanceName: instance.name, username: String(instance.userId), refundAmount: 0, feeAmount: 0 }).catch(() => {})

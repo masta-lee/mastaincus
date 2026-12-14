@@ -12,6 +12,7 @@ import type { FastifyInstance } from 'fastify'
 import rechargeReconciliationRoutes from './recharge-reconciliation.js'
 import adminInstanceExpiryRoutes from './admin-instance-expiry.js'
 import adminInstanceRenewalPriceRoutes from './admin-instance-renewal-price.js'
+import adminTicketRefundRoutes from './admin-ticket-refund.js'
 import { Prisma, type FinancialReconciliationItemType, type FinancialReconciliationStatus, type InstanceStatus } from '@prisma/client'
 import { prisma } from '../db/prisma.js'
 import { assertNoPendingProxySiteOperations, ProxySiteOperationPendingError } from '../db/proxy-site-operation-guards.js'
@@ -705,6 +706,7 @@ export default async function adminBillingRoutes(app: FastifyInstance): Promise<
   await app.register(rechargeReconciliationRoutes)
   await app.register(adminInstanceExpiryRoutes)
   await app.register(adminInstanceRenewalPriceRoutes)
+  await app.register(adminTicketRefundRoutes)
   await registerExpiryEnforcementRoutes(app, { status: getExpiryEnforcementStatus, start: startExpiryEnforcement, run: executeExpiryEnforcement, logs: getExpiryEnforcementHistory })
   // ==================== 计费概览 ====================
 
@@ -2096,7 +2098,7 @@ export default async function adminBillingRoutes(app: FastifyInstance): Promise<
     const admin = request.user!
     const { id } = request.params as { id: string }
     const { refundType, reason, databaseOnly } = request.body as {
-      refundType: 'remaining' | 'full'  // remaining=按剩余价值, full=全额退款
+      refundType: 'remaining' | 'full' | 'daily'  // daily=工单按实际剩余时间折算
       reason: string
       databaseOnly?: boolean  // 仅数据库删除，跳过 Incus 操作
     }
@@ -2106,12 +2108,17 @@ export default async function adminBillingRoutes(app: FastifyInstance): Promise<
       return reply.status(400).send({ error: '无效的实例ID' })
     }
 
-    if (!reason || reason.trim().length < 2) {
+    if (typeof reason !== 'string' || reason.trim().length < 2) {
       return reply.status(400).send({ error: '请填写删除原因' })
     }
 
-    if (!refundType || !['remaining', 'full'].includes(refundType)) {
+    if (!refundType || !['remaining', 'full', 'daily'].includes(refundType)) {
       return reply.status(400).send({ error: '请选择退款方式' })
+    }
+
+    const expectedVersion = (request.body as { expectedVersion?: unknown }).expectedVersion
+    if (refundType === 'daily' && (databaseOnly || !Number.isSafeInteger(expectedVersion) || Number(expectedVersion) < 0)) {
+      return reply.status(400).send({ error: '请重新打开删除弹窗确认当前实例' })
     }
 
     try {
@@ -2130,6 +2137,10 @@ export default async function adminBillingRoutes(app: FastifyInstance): Promise<
 
       if (instance.status === 'deleted') {
         return reply.status(400).send({ error: '实例已删除' })
+      }
+
+      if (refundType === 'daily' && instance.version !== expectedVersion) {
+        return reply.status(409).send({ error: '实例已变更，请重新打开删除弹窗' })
       }
 
       if (instance.provisioningCleanupPending) {

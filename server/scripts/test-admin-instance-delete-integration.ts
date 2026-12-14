@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { mock } from 'node:test'
 import Fastify from 'fastify'
 import { createHash, randomUUID, X509Certificate } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -6,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve, sep, basename } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:https'
+import { readLegacyDeletionIntent } from './fixtures/instance-deletion-v1-reader.js'
 const database = new URL(process.env.DATABASE_URL || '')
 assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(database.hostname) && database.pathname.endsWith('_pool_test'), 'Use an isolated local *_pool_test database')
 process.env.JWT_SECRET ||= 'local-delete-guard-only'
@@ -15,6 +17,8 @@ const { default: instanceRoutes } = await import('../src/routes/instances.js')
 const { default: destroyRoutes } = await import('../src/routes/instance-destroy.js')
 const { default: adminBillingRoutes } = await import('../src/routes/admin-billing.js')
 const { processInstanceDeletion, readDeletionIntent } = await import('../src/services/instance-deletion.js')
+const { recoveredLifecycleLedger } = await import('../src/services/platform-recovery-lifecycle-ledger.js')
+const { recoverySettledDeletion } = await import('../src/services/platform-recovery-lifecycle.js')
 const { closeAllClients } = await import('../src/lib/incus/incus-pool.js')
 const prefix = `delete-test-${randomUUID().slice(0, 8)}`
 const admin = await prisma.user.create({ data: { username: `${prefix}-admin`, passwordHash: 'unusable-fixture', role: 'admin' } })
@@ -66,6 +70,7 @@ try {
   const directBefore = Number((await prisma.user.findUniqueOrThrow({ where: { id: buyer.id } })).balance)
   const adminDelete = await app.inject({ method: 'DELETE', url: `/instances/${direct.instance.id}`, headers: { 'x-test-role': 'admin' }, payload: {} })
   assert.equal(adminDelete.statusCode, 202, 'administrator durably queues offline deletion without secondary verification')
+  assert.ok(readLegacyDeletionIntent((await prisma.instance.findUniqueOrThrow({ where: { id: direct.instance.id } })).deletionIntent), 'original no-refund intents retain their v1 reader compatibility')
   assert.notEqual(adminDelete.json().code, 'VERIFICATION_REQUIRED')
   assert.equal(Number((await prisma.user.findUniqueOrThrow({ where: { id: buyer.id } })).balance), directBefore)
   assert.equal(await prisma.instanceBillingRecord.count({ where: { instanceId: direct.instance.id, type: 'refund' } }), 0)
@@ -444,6 +449,127 @@ try {
       console.log(`PASS administrator ${refundType} refund waits for verified deletion and settles once`)
     }
     const renewed = await runningErrorFixture()
+    const ticketPreview = (id: number, role = 'admin') => app.inject({ method: 'GET', url: `/api/admin/instances/${id}/ticket-refund-preview`, headers: { 'x-test-role': role } })
+    const ticketDelete = (id: number, expectedVersion: unknown, extra: Record<string, unknown> = {}) => app.inject({ method: 'POST',
+      url: `/api/admin/instances/${id}/delete-and-refund`, headers: { 'x-test-role': 'admin' },
+      payload: { refundType: 'daily', reason: 'isolated ticket deletion', expectedVersion, ...extra } })
+    const ticketFixture = async () => {
+      const value = await runningErrorFixture()
+      await prisma.instance.update({ where: { id: value.instance.id }, data: { status: 'running', expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1000) } })
+      await prisma.instanceBillingRecord.updateMany({ where: { instanceId: value.instance.id, type: 'newPurchase' },
+        data: { amount: 30, remark: '新开通 1 个月，含初装费 ¥20.00（独立测试）' } })
+      return value
+    }
+    const ticket = await ticketFixture()
+    const ticketBefore = await ledgerSnapshot(), callsBeforeTicket = remoteCalls.length
+    for (const role of ['buyer', 'owner']) assert.equal((await ticketPreview(ticket.instance.id, role)).statusCode, 403)
+    for (const id of ['0', '01', '1e2', '2147483648']) {
+      assert.equal((await app.inject({ method: 'GET', url: `/api/admin/instances/${id}/ticket-refund-preview`, headers: { 'x-test-role': 'admin' } })).statusCode, 400)
+    }
+    const ticketQuote = await ticketPreview(ticket.instance.id)
+    assert.equal(ticketQuote.statusCode, 200, ticketQuote.body)
+    assert.equal(ticketQuote.headers['cache-control'], 'no-store')
+    assert.equal(ticketQuote.json().instanceId, ticket.instance.id)
+    assert.equal(ticketQuote.json().ownerId, buyer.id)
+    assert.equal(ticketQuote.json().monthlyPrice, 10)
+    assert.ok(ticketQuote.json().remainingDays > 0.49 && ticketQuote.json().remainingDays <= 0.5)
+    assert.equal(ticketQuote.json().maxRefundable, 10, 'original setup fee is excluded from service principal')
+    assert.equal(ticketQuote.json().refundAmount, 0.16, 'half a day at ten yuan per month truncates to sixteen cents')
+    assert.equal((await ticketDelete(ticket.instance.id, undefined)).statusCode, 400)
+    assert.equal((await ticketDelete(ticket.instance.id, ticketQuote.json().version + 1)).statusCode, 409)
+    assert.equal((await ticketDelete(ticket.instance.id, ticketQuote.json().version, { databaseOnly: true })).statusCode, 400)
+    assert.equal(remoteCalls.length, callsBeforeTicket, 'preview and rejected mutations cannot write to Incus')
+    assert.deepEqual(await ledgerSnapshot(), ticketBefore)
+    rejectDeletion = true
+    const ticketQueued = await ticketDelete(ticket.instance.id, ticketQuote.json().version)
+    assert.equal(ticketQueued.statusCode, 202, ticketQueued.body)
+    assert.equal(ticketQueued.json().pending, true)
+    assert.equal(ticketQueued.json().success, false)
+    assert.equal(ticketQueued.json().refundAmount, 0)
+    const queuedTicketIntent = (await prisma.instance.findUniqueOrThrow({ where: { id: ticket.instance.id } })).deletionIntent
+    assert.equal(readDeletionIntent(queuedTicketIntent)?.version, 2)
+    assert.equal(readLegacyDeletionIntent(queuedTicketIntent), null, 'an original v20 worker cannot execute the new wallet policy as an old remaining refund')
+    const ticketPendingDetail = await app.inject({ method: 'GET', url: `/api/admin/instances/${ticket.instance.id}/deletion-result`, headers: { 'x-test-role': 'admin' } })
+    assert.equal(ticketPendingDetail.statusCode, 200, ticketPendingDetail.body)
+    assert.equal(ticketPendingDetail.json().pending, true, 'ticket refresh must retain the pending deletion status')
+    assert.deepEqual(await ledgerSnapshot(), ticketBefore, 'failed deletion cannot credit a ticket refund')
+    assert.equal((await prisma.host.findUniqueOrThrow({ where: { id: ticket.host.id } })).cpuUsed, 100)
+    assert.equal((await ticketDelete(ticket.instance.id, ticketQuote.json().version)).statusCode, 400)
+    rejectDeletion = false; await expireBackoff(ticket.instance.id)
+    await Promise.all([processInstanceDeletion(ticket.instance.id), processInstanceDeletion(ticket.instance.id)])
+    const ticketDone = await prisma.instance.findUniqueOrThrow({ where: { id: ticket.instance.id } })
+    assert.equal(readDeletionIntent(ticketDone.deletionIntent)?.status, 'done', JSON.stringify(ticketDone.deletionIntent))
+    assert.equal(readDeletionIntent(ticketDone.deletionIntent)?.refundAmount, 0.16)
+    assert.equal((await app.inject({ method: 'GET', url: `/api/admin/instances/${ticket.instance.id}/deletion-result`, headers: { 'x-test-role': 'admin' } })).json().pending, false)
+    assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: buyer.id } })).balance.toFixed(2), (Number(ticketBefore.buyer) + 0.16).toFixed(2))
+    const ticketBill = await prisma.instanceBillingRecord.findMany({ where: { instanceId: ticket.instance.id, type: 'refund' } })
+    assert.equal(ticketBill.length, 1); assert.equal(ticketBill[0].amount.toFixed(2), '-0.16')
+    const ticketLedger = await prisma.balanceLog.findUniqueOrThrow({ where: { id: ticketBill[0].balanceLogId! } })
+    assert.equal(ticketLedger.amount.toFixed(2), '0.16')
+    assert.equal(ticketLedger.balanceAfter.minus(ticketLedger.balanceBefore).toFixed(2), '0.16')
+    const ticketLifecycleBills = await prisma.instanceBillingRecord.findMany({ where: { instanceId: ticket.instance.id } })
+    const [recoveredTicket] = await recoveredLifecycleLedger(prisma, [ticketDone], ticketLifecycleBills)
+    assert.equal(recoveredTicket.recoverySettlementCents, 16, 'recovery recognizes the actual completed v2 wallet bill and balance log')
+    assert.equal(recoverySettledDeletion(recoveredTicket), true)
+    const [unprovenTicket] = await recoveredLifecycleLedger(prisma, [ticketDone], ticketLifecycleBills.map(bill => ({ ...bill, balanceLogId: null })))
+    assert.equal(unprovenTicket.recoverySettlementCents, undefined, 'a done intent without its wallet ledger is not settlement proof')
+    assert.equal((await prisma.host.findUniqueOrThrow({ where: { id: ticket.host.id } })).cpuUsed, 0)
+    const settledTicketMoney = await ledgerSnapshot(); await processInstanceDeletion(ticket.instance.id)
+    assert.deepEqual(await ledgerSnapshot(), settledTicketMoney)
+    console.log('PASS ticket refund: original setup fee excluded, decimal days truncated, stale/records-only requests refused, failed deletion preserves money/inventory and concurrent retry settles exactly once')
+
+    const ticketAudit = await ticketFixture(), ticketAuditQuote = (await ticketPreview(ticketAudit.instance.id)).json()
+    const ticketAuditBefore = await ledgerSnapshot()
+    const trigger = 'ticket_refund_' + randomUUID().replaceAll('-', '')
+    await prisma.$executeRawUnsafe(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.instance_id = ${ticketAudit.instance.id} AND NEW.type = 'refund' THEN RAISE EXCEPTION 'isolated ticket ledger failure'; END IF; RETURN NEW; END $$`)
+    await prisma.$executeRawUnsafe(`CREATE TRIGGER ${trigger} BEFORE INSERT ON balance_logs FOR EACH ROW EXECUTE FUNCTION ${trigger}()`)
+    try {
+      const result = await ticketDelete(ticketAudit.instance.id, ticketAuditQuote.version)
+      assert.equal(result.statusCode, 202, result.body)
+      assert.equal(remoteStates.has(ticketAudit.instance.incusId), false, 'guest was actually removed before the ledger failure')
+      assert.deepEqual(await ledgerSnapshot(), ticketAuditBefore, 'ledger failure rolls back balance and settlement')
+      assert.equal((await prisma.instance.findUniqueOrThrow({ where: { id: ticketAudit.instance.id } })).deletionBillingPending, true)
+      assert.equal((await prisma.host.findUniqueOrThrow({ where: { id: ticketAudit.host.id } })).cpuUsed, 100)
+    } finally {
+      await prisma.$executeRawUnsafe(`DROP TRIGGER ${trigger} ON balance_logs`)
+      await prisma.$executeRawUnsafe(`DROP FUNCTION ${trigger}()`)
+    }
+    // A ledger outage must not reduce the already accepted refund as time passes.
+    mock.timers.enable({ apis: ['Date'], now: new Date(Date.now() + 24 * 60 * 60 * 1000) })
+    try { await expireBackoff(ticketAudit.instance.id); await processInstanceDeletion(ticketAudit.instance.id) }
+    finally { mock.timers.reset() }
+    assert.equal(readDeletionIntent((await prisma.instance.findUniqueOrThrow({ where: { id: ticketAudit.instance.id } })).deletionIntent)?.refundAmount, 0.16)
+    assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: buyer.id } })).balance.toFixed(2), (Number(ticketAuditBefore.buyer) + 0.16).toFixed(2))
+    assert.equal(await prisma.instanceBillingRecord.count({ where: { instanceId: ticketAudit.instance.id, type: 'refund' } }), 1)
+    console.log('PASS ticket refund after remote deletion and ledger outage: pending receipt, retained inventory, durable absent-guest retry and one credited refund')
+
+    const external = await ticketFixture(), externalQuote = (await ticketPreview(external.instance.id)).json()
+    const externalBefore = await ledgerSnapshot(), orderId = randomUUID(), paymentId = randomUUID()
+    const provider = await prisma.paymentProvider.create({ data: { name: `${prefix}-external`, type: 'yipay', status: 'active', config: {} } })
+    await prisma.checkoutOrder.create({ data: { id: orderId, userId: buyer.id, requestHash: prefix, source: 'direct', status: 'completed',
+      totalCents: 3000, snapshot: 'unusable-isolated-fixture', display: [], expiresAt: new Date(), paidAt: new Date(), paymentId } })
+    await prisma.checkoutPayment.create({ data: { id: paymentId, orderId, providerId: provider.id, providerType: 'yipay',
+      providerName: 'Isolated external payment', method: 'alipay', payableCents: 3000, feeCents: 0, configSnapshot: 'unusable-isolated-fixture', details: {}, status: 'paid' } })
+    await prisma.checkoutReceipt.create({ data: { id: randomUUID(), paymentId, providerId: provider.id, tradeNo: randomUUID(), amountCents: 3000, currency: 'CNY', proof: {} } })
+    await prisma.instanceBillingRecord.updateMany({ where: { instanceId: external.instance.id, type: 'newPurchase' }, data: { purchaseBatchId: orderId } })
+    const externalResult = await ticketDelete(external.instance.id, externalQuote.version)
+    assert.equal(externalResult.statusCode, 200, externalResult.body)
+    assert.equal(externalResult.json().success, true); assert.equal(externalResult.json().pending, false)
+    assert.equal(externalResult.json().refundAmount, 0.16); assert.equal(externalResult.json().refundPending, false)
+    const externalAfter = await ledgerSnapshot()
+    assert.equal(externalAfter.buyer, (Number(externalBefore.buyer) + 0.16).toFixed(2), 'ticket refunds on external payments credit the user wallet')
+    assert.equal(externalAfter.balanceLogs, externalBefore.balanceLogs + 1)
+    const externalRefunds = await prisma.checkoutRefund.findMany({ where: { instanceId: external.instance.id } })
+    assert.equal(externalRefunds.length, 0, 'no third-party refund is created')
+    const externalDone = await prisma.instance.findUniqueOrThrow({ where: { id: external.instance.id } })
+    const [externalLifecycle] = await recoveredLifecycleLedger(prisma, [externalDone], await prisma.instanceBillingRecord.findMany({ where: { instanceId: external.instance.id } }))
+    assert.equal(externalLifecycle.recoverySettlementCents, 16, 'an externally paid purchase still proves its ticket refund through the wallet ledger')
+    await processInstanceDeletion(external.instance.id)
+    assert.equal(await prisma.checkoutRefund.count({ where: { instanceId: external.instance.id } }), 0)
+    assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: buyer.id } })).balance.toFixed(2), externalAfter.buyer)
+    assert.equal(await prisma.instanceBillingRecord.count({ where: { instanceId: external.instance.id, type: 'refund' } }), 1)
+    console.log('PASS ticket refund on external payment: sixteen cents credited to wallet once, completed receipt, zero third-party refunds and no payment-provider request')
+
     const { requestInstanceDeletion } = await import('../src/services/instance-deletion.js')
     const renewedSnapshot = await prisma.instance.findUniqueOrThrow({ where: { id: renewed.instance.id } })
     await prisma.instance.update({ where: { id: renewed.instance.id }, data: { version: { increment: 1 }, expiresAt: new Date(Date.now() + 60 * 86400000) } })

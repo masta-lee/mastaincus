@@ -7156,6 +7156,16 @@ pool: {
 
     // 工单系统
     tickets: {
+        instanceDelete: {
+            title: '删除实例', method: '删除方式', onlyDelete: '仅删除', withRefund: '删除并退款',
+            warning: '删除后无法恢复。',
+            loading: '加载中…', estimate: '预计退款',
+            reason: '删除原因', optionalReason: '删除原因（可选）',
+            changed: '实例信息已变更，请关闭并重新打开弹窗。',
+            unconfirmed: '删除结果暂未确认，请关闭弹窗并刷新实例状态，避免重复提交。',
+            queued: '删除处理中。',
+            refunded: '实例已删除，¥{amount} 已退至钱包余额。',
+        },
         title: '工单中心',
         subtitle: '提交问题、跟进回复，并查看与实例相关的支持记录。',
         myTickets: '我的工单',

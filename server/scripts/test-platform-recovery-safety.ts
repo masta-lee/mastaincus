@@ -44,6 +44,12 @@ for(const refundAmount of [NaN,Infinity,-1,0.001,Number.MAX_SAFE_INTEGER])
   assert.equal(recoveryCompletedDeletion({...deletedGuest,version:0,deletionIntent:{...completeIntent,refundAmount}}),false)
 for(const patch of [{actor:{id:0}},{requestedAt:new Date(Date.now()+60000).toISOString()},{refundBillingRecordId:-1}])
   assert.equal(recoveryCompletedDeletion({...deletedGuest,version:0,deletionIntent:{...completeIntent,...patch}}),false)
+const dailyIntent={...completeIntent,version:2,adminRefundType:'daily',refundPending:false,refundAmount:0.16}
+assert.equal(recoveryCompletedDeletion({...deletedGuest,version:0,deletionIntent:dailyIntent}),true)
+assert.throws(()=>assertRecoveryRefundableLifecycle([{...deletedGuest,version:0,deletionIntent:dailyIntent}],true),/WALLET_LINEAGE_REQUIRED/,
+  'a completed daily intent still requires actual wallet settlement proof')
+for(const patch of [{version:1},{version:3},{mode:'host'},{adminRefundType:'remaining'},{refund:false},{refundPending:true}])
+  assert.equal(recoveryCompletedDeletion({...deletedGuest,version:0,deletionIntent:{...dailyIntent,...patch}}),false)
 
 const ownershipGuest={id:1,userId:3,hostId:5,incusId:'final-name',snapshottedSpecs:{recoveryIdentity:{uuid:'11111111-1111-4111-8111-111111111111'}}}
 const transferProof=(from:number,to:number,time:number,oldName:string,newName:string)=>({instanceId:1,fromUserId:from,toUserId:to,status:'accepted',acceptedAt:new Date(time),

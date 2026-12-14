@@ -490,6 +490,12 @@ async function loadSupportContext(ticketId = selectedTicket.value?.id): Promise<
   }
 }
 
+function onInstanceDeleted(instanceId: number): void {
+  const ticketId = selectedTicket.value?.id
+  if (!ticketId || selectedTicket.value?.instance?.id !== instanceId || !authStore.isAdmin || !captureDetail(ticketId)()) return
+  void loadSupportContext(ticketId)
+}
+
 async function openCreateView(): Promise<void> {
   resetDetailState()
   viewMode.value = 'create'
@@ -1479,6 +1485,7 @@ function formatDateShort(dateString: string) {
             <TicketInstanceOwnerCard
               v-if="isOwner && selectedTicket.instance"
               :instance-summary="selectedTicket.instance"
+              @deleted="onInstanceDeleted"
             />
             
             <!-- Owner Actions -->

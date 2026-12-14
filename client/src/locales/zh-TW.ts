@@ -7538,6 +7538,16 @@ pool: {
 
     // 工單系統
     tickets: {
+        instanceDelete: {
+            title: '刪除實例', method: '刪除方式', onlyDelete: '僅刪除', withRefund: '刪除並退款',
+            warning: '刪除後無法復原。',
+            loading: '載入中…', estimate: '預計退款',
+            reason: '刪除原因', optionalReason: '刪除原因（可選）',
+            changed: '實例資訊已變更，請關閉並重新開啟彈窗。',
+            unconfirmed: '刪除結果暫未確認，請關閉彈窗並重新整理實例狀態，避免重複提交。',
+            queued: '刪除處理中。',
+            refunded: '實例已刪除，¥{amount} 已退至錢包餘額。',
+        },
         title: '工單中心',
         subtitle: '提交問題、追蹤回覆，並查看與實例相關的支援記錄。',
         myTickets: '我的工單',

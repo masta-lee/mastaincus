@@ -45,6 +45,7 @@ export async function recoveredLifecycleLedger<T extends Guest>(db:Prisma.Transa
           // A shared refund bill/log cannot silently be counted for two guests.
           const shared=log?await db.instanceBillingRecord.count({where:{balanceLogId:log.id,id:{not:bill.id}}}):0
           if(validExternal && validReceipts && !shared && (!bill.balanceLogId||wallet>0) &&
+            (intent.adminRefundType!=='daily'||refunds.length===0) &&
             wallet+external===Math.abs(recoveryMoneyCents(bill.amount)))settled=wallet+external
         }
       }

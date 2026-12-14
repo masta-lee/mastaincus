@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onActivated, onDeactivated, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onActivated, onDeactivated, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import api from '@/api'
@@ -10,7 +10,14 @@ import { useAuthStore } from '@/stores/auth'
 import type { InstanceConfigResponse, InstanceWithDetails } from '@/types/api'
 import { translateError } from '@/utils/errorHandler'
 import { formatBytes, formatDisk, formatMemory, getStatusInfo } from '@/utils/formatters'
-import { instanceDetailPath } from '@/utils/app-paths'
+import { instanceDetailPath, isAdminEntry } from '@/utils/app-paths'
+import type { TicketDeletionReceipt } from '@/types/ticket-instance-delete'
+import { assertTicketDeletionReceipt } from '@/api/ticket-delete-receipt'
+
+const TicketInstanceDeleteModal = isAdminEntry
+  ? defineAsyncComponent(() => import('./TicketInstanceDeleteModal.vue')) : null
+const getDeletionResult = isAdminEntry
+  ? async (id: number) => (await import('@/api/admin')).default.admin.getTicketDeletionResult(id) : null
 
 interface TicketInstanceSummary {
   id: number
@@ -59,6 +66,7 @@ type ActionType = 'start' | 'stop' | 'restart' | 'sync' | 'suspend' | 'unsuspend
 const props = defineProps<{
   instanceSummary: TicketInstanceSummary
 }>()
+const emit = defineEmits<{ deleted: [instanceId: number] }>()
 
 const { t, te } = useI18n()
 const router = useRouter()
@@ -94,6 +102,11 @@ const detailError = ref('')
 const actionLoading = ref<ActionType>('')
 const optimisticStatus = ref<string | null>(null)
 const showDetails = ref(false)
+const showDeleteModal = ref(false)
+const deleteBinding = ref<{ instanceId: number; instanceName: string; ownerId: number | undefined;
+  hostId: number | undefined; incusId: string | undefined } | null>(null)
+const deletionPending = ref(false), deletionWithRefund = ref(false)
+let deletionRequestId = 0
 
 const showTerminalModal = ref(false)
 const terminalForceDisconnect = ref(false)
@@ -110,8 +123,10 @@ const mergedInstance = computed(() => {
   } as TicketInstanceSummary & Partial<InstanceWithDetails> & { incusId?: string | null }
 })
 
-const displayStatus = computed(() => optimisticStatus.value || mergedInstance.value.status || 'stopped')
-const statusInfo = computed(() => getStatusInfo(displayStatus.value, t))
+const displayStatus = computed(() => deletionPending.value ? 'deleting' : optimisticStatus.value || mergedInstance.value.status || 'stopped')
+const statusInfo = computed(() => deletionPending.value ? { ...getStatusInfo('creating', t), label: t('common.deleting') }
+  : displayStatus.value.toLowerCase() === 'deleted' ? { ...getStatusInfo('stopped', t), label: t('common.deleted') }
+    : getStatusInfo(displayStatus.value, t))
 const networkMode = computed(() => {
   const mode = mergedInstance.value.network_mode || (mergedInstance.value as { networkMode?: string }).networkMode || null
   return mode
@@ -149,7 +164,7 @@ const isRunning = computed(() => displayStatus.value.toLowerCase() === 'running'
 const isSuspended = computed(() => displayStatus.value.toLowerCase() === 'suspended')
 const isDeleted = computed(() => displayStatus.value.toLowerCase() === 'deleted')
 const hasActiveTask = computed(() => !!activeTask.value && !['COMPLETED', 'FAILED'].includes(activeTask.value.status))
-const isBusy = computed(() => !captureContext()() || loading.value || actionLoading.value !== '' || hasActiveTask.value || !!mergedInstance.value.activeTransfer)
+const isBusy = computed(() => !captureContext()() || loading.value || actionLoading.value !== '' || hasActiveTask.value || deletionPending.value || !!mergedInstance.value.activeTransfer)
 const canStart = computed(() => !!instance.value && !isBusy.value && !isRunning.value && !isSuspended.value && !isDeleted.value)
 const canStop = computed(() => !!instance.value && !isBusy.value && isRunning.value)
 const canRestart = computed(() => !!instance.value && !isBusy.value && isRunning.value)
@@ -158,10 +173,13 @@ const hasSyncPermission = computed(() => {
   return !!inst && (inst.isHostOwner === true || inst.isInstanceOwner === true)
 })
 const canSync = computed(() => captureContext()() && hasSyncPermission.value && actionLoading.value === '' && !loading.value)
-const canOpenTerminal = computed(() => captureContext()() && !!instance.value && isRunning.value && !isDeleted.value)
+const canOpenTerminal = computed(() => captureContext()() && !!instance.value && isRunning.value && !isDeleted.value && !deletionPending.value)
 const canSuspend = computed(() => !!instance.value && !isBusy.value && !isSuspended.value && !isDeleted.value)
 const canUnsuspend = computed(() => !!instance.value && !isBusy.value && isSuspended.value)
-const canDeleteWithRefund = computed(() => !!instance.value && !isBusy.value && !isDeleted.value && instance.value.isHostOwner === true)
+const canDeleteWithRefund = computed(() => !!instance.value && !isBusy.value && !isDeleted.value && (authStore.isAdmin || instance.value.isHostOwner === true))
+const deleteTarget = computed(() => ({ ownerId: instance.value?.expiryIdentity?.ownerId ?? instance.value?.user_id,
+  hostId: instance.value?.expiryIdentity?.hostId ?? instance.value?.host_id,
+  incusId: instance.value?.expiryIdentity?.incusId ?? instance.value?.incus_id ?? mergedInstance.value.incusId ?? undefined }))
 const hostName = computed(() => (mergedInstance.value as { host?: { name?: string | null } }).host?.name || '-')
 const expiryValue = computed(() => ((mergedInstance.value as { expires_at?: string | null }).expires_at || null))
 const detailToggleLabel = computed(() => `${showDetails.value ? t('common.collapse') : t('common.expand')} ${t('common.details')}`)
@@ -331,11 +349,12 @@ function normalizeStatsResponse(payload: unknown): { stats: TicketCardStats | nu
 function startRefreshPolling(): void {
   clearRefreshInterval()
   const current = captureContext()
-  if (!current() || !instance.value) return
+  if (!current() || !instance.value && !deletionPending.value) return
 
   refreshInterval = setInterval(() => {
     if (current() && !hasActiveTask.value && !actionLoading.value) {
-      void loadInstanceContext(true)
+      if (deletionPending.value) void pollDeletionResult()
+      else void loadInstanceContext(true)
     }
   }, 15000)
 }
@@ -442,6 +461,11 @@ async function loadInstanceContext(silent = false): Promise<void> {
   } else {
     instance.value = null
     detailError.value = translateError(detailResult.reason)
+    const error = detailResult.reason as { httpStatus?: number; response?: { status?: number } }
+    if (authStore.isAdmin && (error?.httpStatus ?? error?.response?.status) === 404) {
+      await pollDeletionResult(false)
+      if (!current()) return
+    }
   }
 
   detailConfig.value = configResult.status === 'fulfilled' ? configResult.value : null
@@ -582,6 +606,11 @@ async function unsuspendInstance(): Promise<void> {
 
 async function deleteInstanceWithRefund(): Promise<void> {
   if (!instance.value || !canDeleteWithRefund.value) return
+  if (authStore.isAdmin && TicketInstanceDeleteModal) {
+    deleteBinding.value = { instanceId: instance.value.id, instanceName: mergedInstance.value.name, ...deleteTarget.value }
+    showDeleteModal.value = true
+    return
+  }
   const current = captureContext(), instanceId = instance.value.id
 
   const isPaidInstance = !!mergedInstance.value.packagePlanId
@@ -617,6 +646,44 @@ async function deleteInstanceWithRefund(): Promise<void> {
   }
 }
 
+function onDeleteBusy(value: boolean) {
+  if (value) { invalidateReads(); actionLoading.value = 'delete'; showTerminalModal.value = false }
+  else if (actionLoading.value === 'delete') actionLoading.value = ''
+}
+
+function onDeleteSettled(result: TicketDeletionReceipt, refund: boolean, notify = true) {
+  if (!captureContext()()) return
+  deletionWithRefund.value = refund
+  deletionPending.value = result.pending
+  detailError.value = ''
+  clearStatsInterval(); clearTaskPollingInterval(); activeTask.value = null; stats.value = null
+  if (result.pending) {
+    if (notify) toast.info(t('tickets.instanceDelete.queued'))
+    startRefreshPolling()
+  }
+  else {
+    clearRefreshInterval()
+    optimisticStatus.value = 'deleted'
+    if (instance.value) instance.value.status = 'deleted'
+    if (notify) toast.success(refund ? t('tickets.instanceDelete.refunded', { amount: result.refundAmount.toFixed(2) }) : t('common.deleteSuccess'))
+    emit('deleted', props.instanceSummary.id)
+  }
+}
+
+async function pollDeletionResult(notify = true) {
+  const context = captureContext(), requestId = ++deletionRequestId, id = props.instanceSummary.id
+  const current = () => context() && requestId === deletionRequestId
+  if (!getDeletionResult || !authStore.isAdmin || !current()) return
+  try {
+    const result = await getDeletionResult(id)
+    if (!current()) return
+    if (result.instanceId !== id || typeof result.refundRequested !== 'boolean') throw new Error('TICKET_DELETE_RECEIPT_UNCONFIRMED')
+    if (notify && result.refundRequested !== deletionWithRefund.value) throw new Error('TICKET_DELETE_RECEIPT_UNCONFIRMED')
+    assertTicketDeletionReceipt(result, result.refundRequested)
+    if (!notify || !result.pending) onDeleteSettled(result, result.refundRequested, notify)
+  } catch { /* Preserve the accepted state; the next ordinary refresh retries the read. */ }
+}
+
 function openInstanceDetail(): void {
   if (!captureContext()()) return
   void router.push(instanceDetailPath(props.instanceSummary.id))
@@ -626,6 +693,7 @@ function invalidateReads() {
   latestRequestId++
   statsRequestId++
   taskRequestId++
+  deletionRequestId++
   loading.value = false
 }
 
@@ -649,6 +717,10 @@ function resetContext() {
   terminalForceDisconnect.value = false
   terminalKey.value++
   showDetails.value = false
+  showDeleteModal.value = false
+  deleteBinding.value = null
+  deletionPending.value = false
+  deletionWithRefund.value = false
 
   if (captureContext()()) void loadInstanceContext()
 }
@@ -656,6 +728,11 @@ function resetContext() {
 function activate() { if (!pageActive.value) { pageActive.value = true; resetContext() } }
 function deactivate() { pageActive.value = false; resetContext() }
 watch([() => props.instanceSummary.id, sessionKey], resetContext, { flush: 'sync' })
+watch(() => instance.value?.expiryIdentity, identity => {
+  const binding = deleteBinding.value
+  if (showDeleteModal.value && binding && identity && (identity.ownerId !== binding.ownerId ||
+      identity.hostId !== binding.hostId || identity.incusId !== binding.incusId)) showDeleteModal.value = false
+}, { flush: 'sync' })
 onMounted(activate)
 onActivated(activate)
 onDeactivated(deactivate)
@@ -811,8 +888,8 @@ onBeforeUnmount(() => { alive = false; deactivate() })
               <button v-if="canUnsuspend" class="btn-secondary btn-sm" :disabled="actionLoading === 'unsuspend'" @click="unsuspendInstance">
                 {{ actionLoading === 'unsuspend' ? t('instance.detail.actions.unsuspending') : t('instance.detail.actions.unsuspend') }}
               </button>
-              <button v-if="canDeleteWithRefund" class="btn-danger btn-sm" :disabled="actionLoading === 'delete'" @click="deleteInstanceWithRefund">
-                {{ actionLoading === 'delete' ? t('common.deleting') : (mergedInstance.packagePlanId ? t('admin.billing.deleteRefund') : t('common.delete')) }}
+              <button v-if="canDeleteWithRefund || showDeleteModal" class="btn-danger btn-sm" :disabled="actionLoading === 'delete'" :aria-haspopup="TicketInstanceDeleteModal && authStore.isAdmin ? 'dialog' : undefined" @click="deleteInstanceWithRefund">
+                {{ actionLoading === 'delete' ? t('common.deleting') : t('common.delete') }}
               </button>
               <button class="btn-primary btn-sm" @click="openInstanceDetail">
                 {{ t('common.details') }}
@@ -940,6 +1017,15 @@ onBeforeUnmount(() => { alive = false; deactivate() })
         </div>
       </div>
     </div>
+
+    <TicketInstanceDeleteModal
+      v-if="TicketInstanceDeleteModal && showDeleteModal && pageActive && authStore.isAdmin && deleteBinding"
+      :session-key="sessionKey"
+      v-bind="deleteBinding"
+      @close="showDeleteModal = false"
+      @busy="onDeleteBusy"
+      @settled="onDeleteSettled"
+    />
 
     <TerminalModal
       v-if="pageActive && sessionKey"

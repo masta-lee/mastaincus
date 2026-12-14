@@ -12,7 +12,9 @@ export function recoveryCompletedDeletion(instance:RecoveredGuest) {
   const intent=instance.deletionIntent as Record<string,unknown>|null
   if(instance.status!=='deleted' || instance.deletionBillingPending || instance.provisioningCleanupPending || !intent)return false
   const actor=intent.actor as {id?:number}|undefined
-  return intent.version===1 && intent.status==='done' && typeof intent.revision==='string' &&
+  const supported=intent.version===1 ? intent.adminRefundType!=='daily' : intent.version===2 && intent.mode==='admin' &&
+    intent.adminRefundType==='daily' && intent.refund===true && intent.refundPending===false
+  return supported && intent.status==='done' && typeof intent.revision==='string' &&
     /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(intent.revision) &&
     ['admin','host','owner','user_destroy'].includes(String(intent.mode)) && Number.isSafeInteger(actor?.id) && Number(actor?.id)>0 &&
     intent.ownerId===instance.userId && intent.hostId===instance.hostId && intent.name===instance.incusId &&
