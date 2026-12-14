@@ -8,14 +8,15 @@ const root = fileURLToPath(new URL('..', import.meta.url)).replaceAll('\\', '/')
 const require = createRequire(new URL('../client/package.json', import.meta.url))
 const { createServer } = await import(pathToFileURL(require.resolve('vite')).href)
 const { default: vue } = await import(pathToFileURL(require.resolve('@vitejs/plugin-vue')).href)
-const output = resolve(root, 'logs/quota-views'); mkdirSync(output, { recursive: true }); process.env.TASTE_SKILL_TMP = output
+const output = resolve(root, 'logs/quota-views', `run-${new Date().toISOString().replaceAll(':', '-')}`); mkdirSync(output, { recursive: true }); process.env.TASTE_SKILL_TMP = output
 for (const mode of process.argv.includes('--detail') ? ['detail'] : ['ticket', 'detail']) {
   const fixture = mode === 'ticket' ? 'ticket-instance-card' : 'instance-detail'
+  const fixtureApi = `${root}/scripts/fixtures/${fixture}/${mode === 'ticket' ? 'deferred-api.js' : 'api.js'}`
   const port = mode === 'ticket' ? 19692 : 19693
   const tailwind = require('tailwindcss/loadConfig')(root + '/client/tailwind.config.js')
   tailwind.content = [root + '/client/src/**/*.{vue,js,ts}', `${root}/scripts/fixtures/${fixture}/*.js`]
   const server = await createServer({ configFile: false, cacheDir: resolve(output, mode, 'vite-cache'), root: `${root}/scripts/fixtures/${fixture}`, publicDir: root + '/client/public', plugins: [vue()],
-    resolve: { alias: [{ find: /^@\/api$/, replacement: `${root}/scripts/fixtures/${fixture}/api.js` }, { find: '@', replacement: root + '/client/src' },
+    resolve: { alias: [{ find: /^@\/api(?:\/admin)?$/, replacement: fixtureApi }, { find: '@', replacement: root + '/client/src' },
       ...['vue', 'pinia', 'vue-i18n', 'vue-router'].map(name => ({ find: name, replacement: require.resolve(name === 'vue' ? 'vue/dist/vue.esm-bundler.js' : name) }))], dedupe: ['vue', 'pinia', 'vue-i18n', 'vue-router'] },
     css: { postcss: { plugins: [require('tailwindcss')(tailwind), require('autoprefixer')()] } },
     server: { host: '127.0.0.1', port, strictPort: true, fs: { allow: [root] } },

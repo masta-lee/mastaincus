@@ -1378,3 +1378,6 @@ jobs:
 
       - name: Machine pool region search and scrolling regression
         run: pnpm --filter server test:host-pool-region-filter-browser
+
+      - name: Ticket wallet proration, truncated cents and recovery receipts
+        run: pnpm --filter server test:ticket-refund-guards

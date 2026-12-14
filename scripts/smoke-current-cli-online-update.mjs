@@ -12,7 +12,8 @@ assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
 const originalCliSources = Object.freeze({
   'v1.8.18': '39b7d90e69bfecdae3c0ba04fed3a091e7505345',
-  'v1.8.19': '3e1f45f9644e0850b347bb7539e4791575304043'
+  'v1.8.19': '3e1f45f9644e0850b347bb7539e4791575304043',
+  'v1.8.20': '771fbbca85f76ebe1ad390aee1e419ad2f1a2ee4'
 })
 const baselineVersion = process.env.UPGRADE_DRILL_BASELINE_VERSION
 assert.ok(Object.hasOwn(originalCliSources, baselineVersion))

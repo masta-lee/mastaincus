@@ -17,6 +17,7 @@ function addHost(machine, region) {
     machineGroup: machine?.name ?? null, regionGroup: region?.name ?? null,
     countryCode: region?.countryCode ?? null, publicIp: '192.0.2.10', accountLabel: 'local-fixture',
     poolSingleTenant: true, poolFaulted: false, instanceCount: assigned ? 1 : 0,
+    instances: assigned ? [{ id: hosts.length + 1, name: 'isolated-guest', user: { username: 'isolated-customer' } }] : [],
     agentLastSeenAt: new Date().toISOString(), sellReasons: [],
   })
 }

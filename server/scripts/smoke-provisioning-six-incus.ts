@@ -27,8 +27,9 @@ import { prepareEmptyPoolDisk, prunePoolDiskImageCache } from '../src/services/p
 import { pruneIsolatedPoolImageVolumes } from '../src/lib/pool-disk-isolation-remote.js'
 import { waitForNativePoolPreparation } from './lib/native-pool-readiness.js'
 import { requestInstanceDeletion, processInstanceDeletion, instanceDeletionResult } from '../src/services/instance-deletion.js'
-import { processPoolCleanup } from '../src/services/host-pool-cleanup.js'
+import { processPoolCleanup, readPoolCleanup } from '../src/services/host-pool-cleanup.js'
 import { advisoryTransactionLock, USER_BALANCE_LOCK_NAMESPACE } from '../src/db/advisory-locks.js'
+import { poolCapacityReady } from '../src/lib/pool-stock.js'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -43,7 +44,8 @@ const host = await prisma.host.create({ data: { userId: user.id, name: 'native-i
   certPath: process.env.INCUDAL_PROVISIONING_CERT!, keyPath: process.env.INCUDAL_PROVISIONING_KEY!,
   serverCertificate: cert, serverFingerprint: new X509Certificate(cert).fingerprint256,
   singleTenant: true, status: 'online', isInstalled: true, instanceType: 'container', architecture: process.arch === 'arm64' ? 'aarch64' : 'x86_64',
-  cpuAllowanceMax: 100, memoryMax: 1024, customerDiskGiB: 4, storageSize: 12,
+  resourcePreset: process.arch === 'arm64' ? 'ARM1C' : 'E2',
+  cpuAllowanceMax: process.arch === 'arm64' ? 100 : 200, memoryMax: 1024, customerDiskGiB: 4, storageSize: 12,
   natPublicIp: '11.0.0.99', natBindIp: '11.0.0.99', natPortStart: 1, natPortEnd: 65535,
   portProtocol: 'tcp_udp', portProtocolRevision: 1, portProtocolApplied: 'tcp_udp', portProtocolAppliedRevision: 1,
   onboardingNode: { create: { batchId: batch.id, name: 'native-pool-node', publicIp: '11.0.0.99', managementIp: '10.253.240.2',
@@ -52,6 +54,7 @@ const host = await prisma.host.create({ data: { userId: user.id, name: 'native-i
   agent: { create: { agentId: randomUUID(), secretHash: 'unused-native', secretEncrypted: 'unused-native', enabled: true } },
   storagePools: { create: { name: 'payincus-pool', driver: 'btrfs', purpose: 'instance_data' } }
 } })
+assert.equal(poolCapacityReady(host), true, 'native host fixture must meet the original architecture and capacity checks')
 let refreshTimer: ReturnType<typeof setInterval> | undefined
 let refreshing = false
 let nativeRefundBuyerId: number | undefined, nativeRefundPackageId: number | undefined
@@ -400,8 +403,16 @@ test -L /etc/systemd/system/cloud-init.target.wants/payincus-ipv6.service
       assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: buyer.id } })).balance.minus(beforeWallet).toFixed(2), '0.16', 'native deletion cannot credit the wallet twice')
       // Await the original automatic empty-host check before the existing resale
       // test, so that no background inspection races with its new guest.
-      await processPoolCleanup(host.id)
-      assert.equal((await prisma.host.findUniqueOrThrow({ where: { id: host.id } })).poolFaulted, false, 'confirmed deletion restores the original healthy single-tenant host')
+      const cleanupDeadline = Date.now() + 180000
+      let recoveredHost = await prisma.host.findUniqueOrThrow({ where: { id: host.id } })
+      while (recoveredHost.poolFaulted && Date.now() < cleanupDeadline) {
+        await processPoolCleanup(host.id)
+        recoveredHost = await prisma.host.findUniqueOrThrow({ where: { id: host.id } })
+        const cleanup = readPoolCleanup(recoveredHost.poolCleanup)
+        assert.notEqual(cleanup?.status, 'blocked', 'native host recovery blocked: ' + JSON.stringify(cleanup))
+        if (recoveredHost.poolFaulted) await new Promise(resolve => setTimeout(resolve, 1000))
+      }
+      assert.equal(recoveredHost.poolFaulted, false, 'confirmed deletion restores the original healthy single-tenant host: ' + JSON.stringify(readPoolCleanup(recoveredHost.poolCleanup)))
       console.log(`PASS native ${process.arch} ticket wallet refund: real guest absent, setup excluded, truncated 0.16 credited once, no external refund and original host healthy`)
     } else {
       await prisma.instance.update({ where: { id: instance.id }, data: { status: 'error' } })

@@ -19,7 +19,8 @@ export function verifyLegacyUpgradeInputs(oldBinaryPath, oldPublisherPath, previ
     'v1.0.19': 'a34594709d38a5f7d24f10c462bd4ac2d3bd06ef',
     'v1.0.20': '795c2be2452ee9fe83c1d1ad10c0990ecd428ebd',
     'v1.0.21': '39b7d90e69bfecdae3c0ba04fed3a091e7505345',
-    'v1.0.22': '3e1f45f9644e0850b347bb7539e4791575304043' }
+    'v1.0.22': '3e1f45f9644e0850b347bb7539e4791575304043',
+    'v1.0.23': '771fbbca85f76ebe1ad390aee1e419ad2f1a2ee4' }
   assert.ok(Object.hasOwn(originalSources, oldPublisher.version))
   assert.equal(oldPublisher.sourceCommit, originalSources[oldPublisher.version])
   const oldBinary = read(oldBinaryPath), old = oldPublisher.files?.['linux-' + architecture]

@@ -22,6 +22,7 @@ case "$(basename "$old"):$(sha256sum "$old" | awk '{print $1}')" in
   incudal-v1.8.17-linux-amd64.tar.gz:2e3107aa07827d824623b50ac70cf5242f64252cf5702ccea7721a32db93ef43|incudal-v1.8.17-linux-arm64.tar.gz:a0d3c4f271665d9b087189a3228de563052caa76f0f5721532e498ec76d9c959) ;;
   incudal-v1.8.18-linux-amd64.tar.gz:19275b5ea1df0bfe4dbaa0cfec4f6a517e5b28aa2e725141a88e20b1830f71f1|incudal-v1.8.18-linux-arm64.tar.gz:3731d9310eae9f242975f4df8d6cca1ceed9e8c08200ecaa6dc148902d583ae9) ;;
   incudal-v1.8.19-linux-amd64.tar.gz:bcd9f96649bb3f71bbe58925d243a86a9b3c0713a5af412bf9c699db5201acf4|incudal-v1.8.19-linux-arm64.tar.gz:9b0265d31718f6ce522c48f818e02e765b39d54ac0bf9eb107854bdef202ab4d) ;;
+  incudal-v1.8.20-linux-amd64.tar.gz:1ee11bc284c36e722efa955e3293af939c0477daf2f9965dc60746071fe70702|incudal-v1.8.20-linux-arm64.tar.gz:33da3e1c09fa428470c66b33a1c175960d0e9cfe23980a0c61efc2a935cbb6ef) ;;
   *) printf '%s\n' 'Original upgrade baseline identity mismatch.' >&2; exit 1 ;;
 esac
 UPGRADE_DRILL_BASELINE_VERSION=$(tar -xOf "$old" ./version.json | python3 -c 'import json,sys,re; version=json.load(sys.stdin)["version"]; assert re.fullmatch(r"v\d+\.\d+\.\d+", version); print(version)')
@@ -147,7 +148,7 @@ chmod go-w /opt
 install -d -m 755 /tmp/incudal
 cp "$old" "$old.sha256" /tmp/incudal/
 case "$(basename "$old")" in
-  incudal-v1.8.15-linux-*.tar.gz|incudal-v1.8.16-linux-*.tar.gz|incudal-v1.8.17-linux-*.tar.gz|incudal-v1.8.18-linux-*.tar.gz|incudal-v1.8.19-linux-*.tar.gz) test -s "$old.sig"; cp "$old.sig" /tmp/incudal/ ;;
+  incudal-v1.8.15-linux-*.tar.gz|incudal-v1.8.16-linux-*.tar.gz|incudal-v1.8.17-linux-*.tar.gz|incudal-v1.8.18-linux-*.tar.gz|incudal-v1.8.19-linux-*.tar.gz|incudal-v1.8.20-linux-*.tar.gz) test -s "$old.sig"; cp "$old.sig" /tmp/incudal/ ;;
 esac
 if [[ "$installer_source" == current ]]; then
   # Bind the new installer to the actual signed candidate, while installing the
@@ -354,7 +355,7 @@ fi
   fi
   /usr/local/libexec/incudal/incudal-online-task seal
 )
-if [[ ( $UPGRADE_DRILL_BASELINE_VERSION == v1.8.18 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.19 ) && ( $scenario == clean || $scenario == migrated-atomic ) && $installer_source == legacy ]]; then
+if [[ ( $UPGRADE_DRILL_BASELINE_VERSION == v1.8.18 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.19 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.20 ) && ( $scenario == clean || $scenario == migrated-atomic ) && $installer_source == legacy ]]; then
   stage=actual-installed-cli-update
   # Deliberately use the ordinary root PATH. The CLI must select the fixed
   # systemd launcher itself; the previous direct-spawn/chown failure cannot be

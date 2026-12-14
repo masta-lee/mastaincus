@@ -8,7 +8,7 @@ import HostProtocolBatchModal from './HostProtocolBatchModal.vue'
 import HostHardeningDetails from './HostHardeningDetails.vue'
 import HostAlertPanel from './HostAlertPanel.vue'
 import HostPoolRegionFilter from './HostPoolRegionFilter.vue'
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import api from '@/api/admin'
 import { useToast } from '@/stores/toast'
@@ -50,8 +50,53 @@ const selected = ref<number[]>([])
 const compactView = ref(true)
 const showGroupFilters = ref(false)
 const menuHostId = ref<number | null>(null)
-function toggleHostMenu(id: number) { menuHostId.value = menuHostId.value === id ? null : id }
-function closeHostMenu() { menuHostId.value = null }
+const hostMenuPrefix = `host-actions-${useId()}`
+const hostMenuPosition = ref({ left: 0, top: 0, width: 224, maxHeight: 400, upward: false })
+let hostMenuTrigger: HTMLElement | null = null
+function placeHostMenu() {
+  if (menuHostId.value === null || !hostMenuTrigger) return
+  if (!hostMenuTrigger.isConnected) { closeHostMenu(); return }
+  const bounds = hostMenuTrigger.getBoundingClientRect(), viewport = window.visualViewport
+  const top = viewport?.offsetTop || 0, left = viewport?.offsetLeft || 0
+  const width = viewport?.width || window.innerWidth, height = viewport?.height || window.innerHeight
+  if (bounds.bottom < top || bounds.top > top + height) { closeHostMenu(); return }
+  const popup = document.getElementById(`${hostMenuPrefix}-${menuHostId.value}`)
+  const desired = Math.min(400, popup ? popup.scrollHeight + 2 : 360)
+  const below = top + height - bounds.bottom - 14, above = bounds.top - top - 14
+  const downward = below >= Math.min(desired, above), available = downward ? below : above
+  const overlay = available < 176, popupWidth = Math.max(0, Math.min(224, width - 16))
+  hostMenuPosition.value = {
+    left: Math.max(left + 8, Math.min(bounds.right - popupWidth, left + width - popupWidth - 8)),
+    top: overlay ? top + 8 : downward ? bounds.bottom + 6 : bounds.top - 6,
+    width: popupWidth, maxHeight: Math.max(0, Math.min(400, height - 16, overlay ? height - 16 : available)),
+    upward: !overlay && !downward,
+  }
+}
+function closeHostMenu(restoreFocus = false) {
+  const trigger = hostMenuTrigger
+  menuHostId.value = null; hostMenuTrigger = null
+  if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true })
+}
+function toggleHostMenu(id: number, event: MouseEvent) {
+  if (menuHostId.value === id) { closeHostMenu(true); return }
+  if (!(event.currentTarget instanceof HTMLElement) || !specActive.value || disposed) return
+  hostMenuTrigger = event.currentTarget; menuHostId.value = id; placeHostMenu()
+  void nextTick(() => {
+    if (menuHostId.value !== id) return
+    placeHostMenu()
+    document.getElementById(`${hostMenuPrefix}-${id}`)?.querySelector<HTMLElement>('button:not(:disabled), select:not(:disabled)')?.focus({ preventScroll: true })
+  })
+}
+function onHostMenuScroll(event: Event) {
+  const popup = menuHostId.value === null ? null : document.getElementById(`${hostMenuPrefix}-${menuHostId.value}`)
+  if (popup && event.target instanceof Node && popup.contains(event.target)) return
+  placeHostMenu()
+}
+watch([hosts, locale], () => {
+  if (menuHostId.value === null) return
+  if (!hosts.value.some(host => host.id === menuHostId.value)) closeHostMenu()
+  else void nextTick(placeHostMenu)
+})
 const allSelected = computed({
   get: () => hosts.value.length > 0 && hosts.value.every(host => selected.value.includes(host.id)),
   set: (value: boolean) => { selected.value = value ? hosts.value.map(host => host.id) : [] }
@@ -191,6 +236,7 @@ function clearSpec() {
   specTargets.value = []; specPreset.value = 'E2'; specDisk.value = 30; specError.value = ''
 }
 watch(specSession, clearSpec, { flush: 'sync' })
+watch(specSession, () => closeHostMenu(), { flush: 'sync' })
 watch(specSession, () => protocolRequests.clear(), { flush: 'sync' })
 function storageSession(value: string | null) {
   try { const data = JSON.parse(atob(value!.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))); return `${data.id}:${data.role}:${data.sid || value}` } catch { return value }
@@ -339,21 +385,30 @@ function onMenuOutsideClick(event: MouseEvent) {
   if (target?.closest('.host-row-menu')) return
   closeHostMenu()
 }
-function onMenuEscape(event: KeyboardEvent) { if (event.key === 'Escape') closeHostMenu() }
+function onMenuEscape(event: KeyboardEvent) { if (event.key === 'Escape' && menuHostId.value !== null) { event.preventDefault(); closeHostMenu(true) } }
 onMounted(() => {
   void refresh()
   document.addEventListener('click', onMenuOutsideClick)
   document.addEventListener('keydown', onMenuEscape)
+  window.addEventListener('scroll', onHostMenuScroll, true)
+  window.addEventListener('resize', placeHostMenu)
+  window.visualViewport?.addEventListener('resize', placeHostMenu)
+  window.visualViewport?.addEventListener('scroll', placeHostMenu)
   window.addEventListener('storage', invalidateSpecStorage)
 })
-onDeactivated(() => { specActive.value = false; clearSpec(); clearTimeout(timer); sequence++ })
+onDeactivated(() => { specActive.value = false; closeHostMenu(); clearSpec(); clearTimeout(timer); sequence++ })
 onActivated(() => { if (!specActive.value) { specActive.value = true; void refresh() } })
 onUnmounted(() => {
   disposed = true
+  closeHostMenu()
   specActive.value = false; clearSpec()
   clearTimeout(timer)
   document.removeEventListener('click', onMenuOutsideClick)
   document.removeEventListener('keydown', onMenuEscape)
+  window.removeEventListener('scroll', onHostMenuScroll, true)
+  window.removeEventListener('resize', placeHostMenu)
+  window.visualViewport?.removeEventListener('resize', placeHostMenu)
+  window.visualViewport?.removeEventListener('scroll', placeHostMenu)
   window.removeEventListener('storage', invalidateSpecStorage)
 })
 function findHost(name: string) { search.value = name; machineGroup.value = ''; regionGroup.value = ''; stock.value = ''; page.value = 1; void refresh() }
@@ -466,21 +521,23 @@ defineExpose({ refresh, findHost })
         <div class="col-start-2 xl:col-start-auto flex flex-wrap items-start gap-2 xl:justify-end">
           <RouterLink :to="`/admin/resources/hosts/${host.id}`" class="btn-primary text-xs whitespace-nowrap">{{ t('hostInventory.manage') }}</RouterLink>
           <div class="host-row-menu relative">
-            <button type="button" class="btn-secondary px-2.5 py-1 text-xs" aria-haspopup="true" :aria-expanded="menuHostId === host.id" :aria-label="t('hostInventory.moreActions')" @click="toggleHostMenu(host.id)">⋯</button>
-            <div v-if="menuHostId === host.id" class="card absolute right-0 top-full z-20 mt-1 w-56 p-1 shadow-lg">
-              <button type="button" :class="menuItemClass" @click="closeHostMenu(); openGroups([host])">{{ t('hostInventory.groups') }}</button>
-              <button type="button" :class="menuItemClass" @click="closeHostMenu(); openSpec([host])">{{ t('hostInventory.spec') }}</button>
-              <div class="my-1 border-t border-themed"></div>
-              <div class="flex items-center justify-between gap-2 px-2 py-1 text-xs text-themed-muted"><span>{{ t('hostInventory.protocol') }}</span><select :value="host.portProtocol?.requested || 'tcp_udp'" class="input w-auto py-0.5 text-xs" :disabled="saving" @change="changeProtocol(host, $event)"><option value="tcp_udp">TCP+UDP</option><option value="tcp">TCP</option></select></div>
-              <button v-if="host.publicIpSync?.supported" type="button" :class="menuItemClass" @click="closeHostMenu(); publicIpHost = host">{{ t('hostIpSync.title') }}</button>
-              <button v-if="host.publicIpv6Sync?.supported" type="button" :class="menuItemClass" :disabled="syncingIpv6Host !== null" @click="closeHostMenu(); syncIpv6(host)">{{ t(syncingIpv6Host === host.id ? 'ipv6Delivery.checking' : 'ipv6Delivery.sync') }}</button>
-              <button type="button" :class="menuItemClass" @click="closeHostMenu(); openSsh(host)">SSH</button>
-              <div v-if="host.poolFaulted || host.instances.length === 1" class="my-1 border-t border-themed"></div>
-              <button v-if="host.poolFaulted" type="button" :class="menuItemClass" @click="closeHostMenu(); recoveryHost = host">{{ t('hostPoolOps.recovery.title') }}</button>
-              <button v-if="host.instances.length === 1" type="button" :class="menuItemClass" @click="closeHostMenu(); replacement = host.instances[0]">{{ t('dedicated.replacement.title') }}</button>
-              <div class="my-1 border-t border-themed"></div>
-              <button type="button" class="flex w-full items-center rounded-lg px-2 py-1.5 text-left text-xs transition-colors" :class="host.instanceCount > 0 ? 'cursor-not-allowed text-themed-muted' : 'text-red-600 hover:bg-gray-50 dark:text-red-400 dark:hover:bg-gray-800'" :disabled="host.instanceCount > 0" :title="host.instanceCount > 0 ? t('hostInventory.deleteBusy') : t('common.delete')" @click="closeHostMenu(); removeHost = host">{{ t('common.delete') }}</button>
-            </div>
+            <button type="button" class="btn-secondary min-h-11 min-w-11 px-2.5 py-1 text-xs" aria-haspopup="dialog" :aria-controls="`${hostMenuPrefix}-${host.id}`" :aria-expanded="menuHostId === host.id" :aria-label="t('hostInventory.moreActions')" @click="toggleHostMenu(host.id, $event)">⋯</button>
+            <Teleport to="body">
+              <div v-if="menuHostId === host.id" :id="`${hostMenuPrefix}-${host.id}`" data-host-menu-popup class="host-row-menu host-actions-popup card fixed z-[100] overflow-y-auto overscroll-contain p-1 shadow-lg" role="dialog" :aria-label="t('hostInventory.moreActions')" :style="{ left: `${hostMenuPosition.left}px`, top: `${hostMenuPosition.top}px`, width: `${hostMenuPosition.width}px`, maxHeight: `${hostMenuPosition.maxHeight}px`, transform: hostMenuPosition.upward ? 'translateY(-100%)' : 'none' }">
+                <button type="button" :class="menuItemClass" @click="closeHostMenu(); openGroups([host])">{{ t('hostInventory.groups') }}</button>
+                <button type="button" :class="menuItemClass" @click="closeHostMenu(); openSpec([host])">{{ t('hostInventory.spec') }}</button>
+                <div class="my-1 border-t border-themed"></div>
+                <div class="flex items-center justify-between gap-2 px-2 py-1 text-xs text-themed-muted"><span>{{ t('hostInventory.protocol') }}</span><select :value="host.portProtocol?.requested || 'tcp_udp'" class="input w-auto py-0.5 text-xs" :disabled="saving" @change="changeProtocol(host, $event)"><option value="tcp_udp">TCP+UDP</option><option value="tcp">TCP</option></select></div>
+                <button v-if="host.publicIpSync?.supported" type="button" :class="menuItemClass" @click="closeHostMenu(); publicIpHost = host">{{ t('hostIpSync.title') }}</button>
+                <button v-if="host.publicIpv6Sync?.supported" type="button" :class="menuItemClass" :disabled="syncingIpv6Host !== null" @click="closeHostMenu(); syncIpv6(host)">{{ t(syncingIpv6Host === host.id ? 'ipv6Delivery.checking' : 'ipv6Delivery.sync') }}</button>
+                <button type="button" :class="menuItemClass" @click="closeHostMenu(); openSsh(host)">SSH</button>
+                <div v-if="host.poolFaulted || host.instances.length === 1" class="my-1 border-t border-themed"></div>
+                <button v-if="host.poolFaulted" type="button" :class="menuItemClass" @click="closeHostMenu(); recoveryHost = host">{{ t('hostPoolOps.recovery.title') }}</button>
+                <button v-if="host.instances.length === 1" type="button" :class="menuItemClass" @click="closeHostMenu(); replacement = host.instances[0]">{{ t('dedicated.replacement.title') }}</button>
+                <div class="my-1 border-t border-themed"></div>
+                <button type="button" class="flex w-full items-center rounded-lg px-2 py-1.5 text-left text-xs transition-colors" :class="host.instanceCount > 0 ? 'cursor-not-allowed text-themed-muted' : 'text-red-600 hover:bg-gray-50 dark:text-red-400 dark:hover:bg-gray-800'" :disabled="host.instanceCount > 0" :title="host.instanceCount > 0 ? t('hostInventory.deleteBusy') : t('common.delete')" @click="closeHostMenu(); removeHost = host">{{ t('common.delete') }}</button>
+              </div>
+            </Teleport>
           </div>
         </div>
       </article>
@@ -617,6 +674,11 @@ defineExpose({ refresh, findHost })
 </template>
 
 <style scoped>
+.host-actions-popup { animation: none; transition: none; }
+.host-actions-popup button:focus-visible, .host-actions-popup select:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+@media (max-width: 639px) {
+  .host-actions-popup button, .host-actions-popup select { min-height: 44px; }
+}
 .text-themed-muted { color: #525252 !important; }
 .dark .text-themed-muted { color: #bdbdbd !important; }
 .text-amber-600 { color: #92400e !important; }

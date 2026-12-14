@@ -11,6 +11,7 @@ const require = createRequire(new URL('../client/package.json', import.meta.url)
 const { createServer } = await import(pathToFileURL(require.resolve('vite')).href)
 const { default: vue } = await import(pathToFileURL(require.resolve('@vitejs/plugin-vue')).href)
 const beforeFix = process.argv.includes('--before-fix')
+const hostMenuOnly = process.argv.includes('--host-menu-only')
 const baseOutput = resolve(root, 'logs/host-pool-region-filter')
 const output = resolve(baseOutput, (beforeFix ? 'before-' : 'browser-') + new Date().toISOString().replace(/[:.]/g, '-'))
 mkdirSync(output, { recursive: true }); process.env.TASTE_SKILL_TMP = output
@@ -99,6 +100,28 @@ try {
     ids: [...document.querySelectorAll('[data-region-id]')].map(el => Number(el.dataset.regionId)),
   }))
   const picture = async name => { const path = resolve(output, name + '.png'); await page.screenshot({ path, format: 'png' }); pictures.push(path) }
+  const hostActions = async () => {
+    const anchor = await page.eval(() => {
+      const button = [...document.querySelectorAll('article .host-row-menu > button')][2]
+      button.scrollIntoView({ block: 'center' })
+      window.scrollBy(0, button.getBoundingClientRect().bottom - (innerHeight - 24))
+      window.poolMenuAnchor = button
+      const r = button.getBoundingClientRect()
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+    })
+    await clickAt(anchor)
+    await waitFor(() => !!document.querySelector('[data-host-menu-popup], .host-row-menu > .card'), 'host action menu opens')
+    const geometry = await page.eval(() => {
+      const menu = document.querySelector('[data-host-menu-popup], .host-row-menu > .card'), r = menu.getBoundingClientRect()
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: innerWidth, height: innerHeight,
+        parent: menu.parentElement.tagName, controls: [...menu.querySelectorAll('button, select')].map(el => el.getBoundingClientRect().height) }
+    })
+    assert.ok(geometry.left >= 7 && geometry.right <= geometry.width - 7 && geometry.top >= 7 && geometry.bottom <= geometry.height - 7,
+      'host menu must fit the mobile viewport: ' + JSON.stringify(geometry))
+    assert.equal(geometry.parent, 'BODY', 'row overflow cannot clip the host menu')
+    if (geometry.width < 640) assert.ok(geometry.controls.every(height => height >= 44), JSON.stringify(geometry))
+    return geometry
+  }
   await fresh()
   if (beforeFix) {
     assert.ok(await page.eval(() => document.querySelectorAll('#pool-group-filters button').length > 90))
@@ -108,8 +131,41 @@ try {
     }
     pass('old top filter reproduces more than 90 flat region buttons')
   } else {
+    await page.setViewport({ width: 390, height: 844 }); await fresh()
+    await run(() => window.poolFilterHarness.theme.setTheme('dark'))
+    await hostActions(); await picture('mobile-host-actions-dark')
+    await key('Escape', 'Escape', 27)
+    assert.equal(await page.eval(() => document.querySelector('[data-host-menu-popup]')), null)
+    assert.equal(await page.eval(() => document.activeElement === window.poolMenuAnchor), true)
+    pass('mobile host action popup stays wholly visible and Escape returns to its original host trigger')
+    await hostActions()
+    const targetId = await page.eval(() => window.poolFilterHarness.view().menuHostId)
+    await click('[data-host-menu-popup] > button:first-of-type')
+    await waitFor(() => !!document.querySelector('[role="dialog"][aria-labelledby="host-groups-title"]'), 'original host group action opens')
+    assert.equal(await page.eval(() => document.querySelector('[data-host-menu-popup]')), null)
+    assert.equal(await page.eval(() => window.poolFilterHarness.view().groupTargets[0].id), targetId)
+    await click('[aria-labelledby="host-groups-title"] .modal-footer button[type="button"]')
+    await page.setViewport({ width: 390, height: 240 }); await fresh(); await hostActions()
+    const scrollBefore = await page.eval(() => window.scrollY)
+    const menuWheel = await page.eval(() => {
+      const menu = document.querySelector('[data-host-menu-popup]'), r = menu.getBoundingClientRect()
+      return { x: r.left + r.width / 2, y: r.bottom - 16, height: menu.clientHeight, scroll: menu.scrollHeight }
+    })
+    assert.ok(menuWheel.scroll > menuWheel.height, 'short viewports must scroll the complete host action list')
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', deltaX: 0, deltaY: 400, x: menuWheel.x, y: menuWheel.y }); await sleep(220)
+    assert.ok(await page.eval(() => document.querySelector('[data-host-menu-popup]')?.scrollTop > 0))
+    assert.equal(await page.eval(() => window.scrollY), scrollBefore, 'host menu wheel scroll does not drag the page')
+    const menuScroll = await page.eval(() => document.querySelector('[data-host-menu-popup]').scrollTop)
+    await run(async () => { await window.poolFilterHarness.view().refresh() })
+    assert.equal(await page.eval(() => document.querySelector('[data-host-menu-popup]')?.scrollTop), menuScroll, 'inventory refresh retains the active host menu and scroll')
+    await page.setViewport({ width: 320, height: 640 }); await sleep(120)
+    assert.equal(await page.eval(() => !!document.querySelector('[data-host-menu-popup]')), true, 'viewport resizing retains the menu')
+    await run(() => { window.poolFilterHarness.active.value = false })
+    assert.equal(await page.eval(() => document.querySelector('[data-host-menu-popup]')), null, 'cached inventory cannot leave a teleported host menu behind')
+    pass('real group action keeps its host target, short-screen wheel stays inside, refresh/resize preserve the menu and cached views close it')
+    await page.setViewport({ width: 1440, height: 900 }); await fresh()
     assert.equal(await page.eval(() => document.querySelectorAll('#pool-group-filters button').length), 4)
-    if (!process.argv.includes('--visual-only')) {
+    if (!hostMenuOnly && !process.argv.includes('--visual-only')) {
       await open()
       assert.equal(await page.eval(() => document.activeElement?.getAttribute('role')), 'combobox')
       assert.equal((await ids()).length, 92)
@@ -279,6 +335,7 @@ try {
       measurements.push({ locale, width, theme, closed, menu, status })
       if (locale === 'zh-CN' || locale === 'en' && width === 390) await picture(`${locale}-${theme}-${width}`)
       await search('Tokyo'); assert.equal((await ids()).length, 2); await key('Escape', 'Escape', 27)
+      await hostActions(); await key('Escape', 'Escape', 27)
     }
     await page.setViewport({ width: 390, height: 360 }); await fresh(); await open()
     await search('Tokyo')
