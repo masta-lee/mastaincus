@@ -1,5 +1,7 @@
 # MastaIncus 操作与发行手册
 
+2026-12-15本批正式发行完成：面板v1.8.21于北京时间04:30:07公开，配套Agent v1.0.24，固定产品来源`272580cb85ee18bad8dec424eb56adf5322d6023`。分支/main CI各30/30，正式49376879870为83成功/候选准备skip，46原面板/30原Agent/双首装及Linux262/262通过；正式双包/八面板六Agent匿名资产/原签名/完整归档/双OTA与四份正式最新原生回执已独审。GitHub latest及tag完整来源已核；收尾只追加脱敏文档，产品证据仍归272，不归文档提交。未执行生产OTA/SSH/DNS/数据库/宿主客户操作或历史补款，原长期/失败/灾备与清理边界保持。最终来源与状态见[本版验证](docs/release-v1.8.21-validation.md)，下方为此前时点记录。
+
 本轮新增正式发行授权：owner要求本批全部修复完成后发布新版，候选为面板v1.8.21 / Agent v1.0.24。手机宿主菜单、工单钱包退款、原生夹具修正及最新20/23旧包升级矩阵继续在独立工作区验证；源码Git/CI/main、候选双架构包、正式发行与公开资产分别核证，未达门槛不报告发布完成。该授权不包含生产OTA、SSH/DNS、数据库、宿主/客户操作或历史补款。最新进度见[本版发行验证](docs/release-v1.8.21-validation.md)。
 
 2026-12-15工单退款收尾：真实完成后刷新当前工单客户余额、显示已删除；退款时间固定受理时刻，重试不扣等待时间。当前恢复校验支持明确的日折v2但仍核钱包账本，原v1/回滚读取和宿主核验保护保留。冻结源码类型/守卫/双端后端构建、PG/mTLS及Chrome/实际工单HTTP均已通过，Git/CI/main与新增原生样本终态另核；不扩大为正式发行、生产补款或OSS实机恢复。详见[本批验证](docs/ticket-delete-wallet-refund-2026-12-14.md)。
@@ -22,7 +24,9 @@
 
 ## 维护来源与正式资产
 
-唯一仓库：[masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，PUBLIC，默认main。最新正式[面板v1.8.20](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.20)与[Agent v1.0.23](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.23)固定产品来源`771fbbca85f76ebe1ad390aee1e419ad2f1a2ee4`。分支/main源码CI各30/30，正式面板49012176327为73成功/候选Agent准备预期skip，双首装/40旧worker与CLI/26原Agent、8面板/6Agent公开资产/原签名负控/完整归档及双OTA清单独审通过。包含管理员刷新误退出、登录按钮对比度及正常身份保护下的反爬防护，新抓取额度默认observe；见[本版发行验证](docs/release-v1.8.20-validation.md)。本轮只修源码并发行，没有生产更新或现场操作；CI、公开资产与生产生效分开记录，旧tag/资产/失败保持。
+唯一仓库：[masta-lee/mastaincus](https://github.com/masta-lee/mastaincus)，PUBLIC，默认main。最新正式[面板v1.8.21](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.21)与[Agent v1.0.24](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.24)固定产品来源`272580cb85ee18bad8dec424eb56adf5322d6023`，正式面板49376879870为83成功/候选准备预期skip；分支/main各30/30、46旧面板与CLI/30原Agent/双首装、双包与八面板六Agent公开资产/原签名/归档及双OTA独审通过。包含工单删除与钱包退款、换机与地区筛选、手机宿主菜单、状态行距及已并入main的安全/通知修复；原可售/隔离/身份/维护规则保持。仅源码与发行，生产未更新；见[v21发行验证](docs/release-v1.8.21-validation.md)。
+
+2026-12-13历史正式[面板v1.8.20](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.20)与[Agent v1.0.23](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.23)固定产品来源`771fbbca85f76ebe1ad390aee1e419ad2f1a2ee4`。分支/main源码CI各30/30，正式面板49012176327为73成功/候选Agent准备预期skip，双首装/40旧worker与CLI/26原Agent、8面板/6Agent公开资产/原签名负控/完整归档及双OTA清单独审通过。包含管理员刷新误退出、登录按钮对比度及正常身份保护下的反爬防护，新抓取额度默认observe；见[v20发行验证](docs/release-v1.8.20-validation.md)。该轮只修源码并发行，没有生产更新或现场操作；CI、公开资产与生产生效分开记录，旧tag/资产/失败保持。
 
 2026-12-11历史发行/生产实证：[面板v1.8.19](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.19)与[Agent v1.0.22](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.22)来源`3e1f45f9644e0850b347bb7539e4791575304043`。六条分支、三条main验证全成功；面板正式48730203719为63成功/候选准备预期skip，双首装、34旧worker/真实CLI、22原Agent首升及双包/8公开资产/OTA独审通过，Agent正式9/9及6公开资产通过。生产#74正常从18升19成功，DB/支付门禁实际执行、唯一后端健康及运行封存通过；全208 Agent22运行源/SSH pin/受信兼容监督器再核通过，10客户实际Running且宿主配置/boot/Incus进程/客户身份状态保持。原23旧维护不可售已自动恢复，08:55:51Z样本198可售/10已分配/0不可售、208在线；后续真实新内核维护仍按原规则短时不可售，不能承诺永不出现任何隔离或以数字结案。原#93自然完成、原prepareHash/身份/boot保持；监督器实际为兼容19。详见[v19验证](docs/release-v1.8.19-validation.md)及[完整修复/原失败记录](docs/host-pool-kernel-finalization-repair-2026-12-10.md)。这些为原台账事实，本轮不据此推断当前现场；全池48h、真实OSS/公网整机失联、B1/ARM旧灾备/hold/72h/OCIWorker及历史秘密/整机可信未验范围保持。
 

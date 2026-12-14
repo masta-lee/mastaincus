@@ -2,6 +2,35 @@
 
 记录日期：2026-12-15（北京时间）。Owner明确要求本批全部修完后发新版本；Git/CI/main与正式发行已授权，不覆盖生产OTA、SSH/DNS、生产数据库/宿主/客户操作或历史退款补款。
 
+## 正式发行结果（冻结来源）
+
+面板[v1.8.21](https://github.com/masta-lee/mastaincus/releases/tag/v1.8.21)于北京时间2026-12-15 04:30:07正式公开，配套[Agent v1.0.24](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.24)。正式面板83项成功/仅候选Agent准备预期跳过，全部46原面板、30原Agent和双首装通过；八个面板及六个Agent公开资产、原签名、SHA与来源均已实际核验。GitHub latest已指向v1.8.21，正式发行说明已整理。
+
+产品来源固定为`272580cb85ee18bad8dec424eb56adf5322d6023`，源码交付时分支与main已核远端完整SHA一致；收尾只追加脱敏文档，产品CI/tag/资产仍归此SHA。分支CI49352432405和main CI49370196469各30/30成功；Agent候选49352441904为8成功/发布预期跳过，面板预览49361336699为83成功/发布预期跳过，完整46原面板、30原Agent及双首装全部通过。本地原清单262项唯一覆盖完整，两条环境/并发观察失败按原守卫独立复验自然0；Go全包、类型/双端后端build/dist边界及lint0 errors/原664 warnings通过，原失败不删除。
+
+| 同产品来源流水线 | Run | 终态 |
+| --- | --- | --- |
+| 工作分支源码CI | [49352432405](https://github.com/masta-lee/mastaincus/actions/runs/49352432405) | 30/30成功 |
+| Agent候选 | [49352441904](https://github.com/masta-lee/mastaincus/actions/runs/49352441904) | 8成功/发布预期跳过 |
+| 完整面板预览 | [49361336699](https://github.com/masta-lee/mastaincus/actions/runs/49361336699) | 83成功/发布预期跳过 |
+| main源码CI | [49370196469](https://github.com/masta-lee/mastaincus/actions/runs/49370196469) | 30/30成功 |
+| Agent正式 | [49370196473](https://github.com/masta-lee/mastaincus/actions/runs/49370196473) | 9/9成功 |
+| 面板正式 | [49376879870](https://github.com/masta-lee/mastaincus/actions/runs/49376879870) | 83成功/候选准备预期跳过 |
+
+预览实际双包各331固定Git源码、12关键编译文件、8ELF、三原公钥签名/九负控、权限/链接/完整gzip/tar独审通过。AMD64包221743900B/SHA256`79217ca652a01c5a658db1e5c8deb99d7c7e6086fd61f222728ed4a2a6628654`；ARM64包221050964B/SHA256`2b0425b90b9d533678015e34912636c0f824a595861a910dce56e1542721eb70`。它们是test版本，不能替代正式v1.8.21包核验。
+
+Agent正式49370196473已9/9成功，[v1.0.24](https://github.com/masta-lee/mastaincus/releases/tag/agent-v1.0.24)公开tag指向同产品SHA。六公开资产匿名HTTPS/API大小与摘要、四用途签名/十二负控通过，实际字节与候选和四条最新23原生目标一致；Go1.27.5/双架构核验通过。正式面板run的四份23→24原生回执也已实际下载并核ZIP/API摘要大小，正常升级和坏响应MAC后回到原23运行、原配置/unit保持、当前Agent/监督器SHA与公开包一致。当前构建使用`-buildvcs=false`，来源按同run、publisher完整sourceCommit及资产绑定，不声称存在vcs.revision。
+
+main CI成功后才创建并推送annotated面板v1.8.21；tag对象`924418b67547c3ab2afb4f6d1f16c1cf6bedc1c9`、peeled产品SHA已核。正式[49376879870](https://github.com/masta-lee/mastaincus/actions/runs/49376879870)由该tag自动触发，event=push/headBranch=v1.8.21/headSha同产品，已completed/success。正式双构建、Linux AMD64原清单262/262自然0、双包独审、46原面板/30原Agent/双首装及实际发布全部成功，无隐藏失败step；旧tag/失败/所有长期灾备边界保持。已完成job的日志通过官方jobs/logs API获取；`gh run view --job --log`仍要求整run结束，读取拒绝不算CI失败、不重跑流水线。
+
+正式AMD64包221742412B/SHA256`7936e1f2bc7c486a922b9d24d174663220f7fd14e7d99787eea3a5b6d94388b0`，ARM64包221050908B/SHA256`9c6ec2a4fd6a5f62752af05e123a643cd5bd4a48458f1084ffb9112f8be5ded1`。两artifact ZIP的API大小/摘要、实际tar各331源码/12关键编译文件/8ELF、三原公钥签名/九负控、31548/31545成员及3176链接、权限与完整gzip/tar全部通过；未执行下载的组件，不复用test版摘要。对应私有回执为`formal-artifact-audit.json`、`audit-amd64-v1.8.21.json`、`audit-arm64-v1.8.21.json`与`formal-linux-full-suite-audit.json`，原日志只留本地。
+
+八个正式公开资产已通过无认证HTTPS逐个实际下载，API大小与摘要匹配；两tar逐字节摘要与上述正式artifact一致。SHA sidecar文件名/内容正确、原签名与OTA每架构signature一致；`incudal-v1.8.21-ota-manifest.json`和`ota-manifest.json`原字节相同，SHA256为`bc7b182f682b78141433e561a36b4e9cc18f6b6bdc16aec8920c061d34ee741d`，gitTag/version/gitCommit、Linux架构、大小/摘要及正式下载URL全部一致。公开清单changelog沿现有流水线为该产品最后提交标题，正式修复说明已写入Release正文；未替换已公开包、签名或清单。
+
+最终小证据`logs/release-v21/release-completed.json`的SHA256为`b82f249f6ebb3be61554f98801d060bb3f35865fed370267e73c35c6db5fe0ff`，绑定六条同SHA运行终态、正式tag对象、正式/公开双包与四份正式Agent原生回执。原日志、截图、临时签名材料与原始库仅留本地、不提交。以下在途/失败文字是各前轮时点记录，不能覆盖本节终态。
+
+本轮不连接或操作生产主控、SSH/DNS、OTA、数据库、宿主/客户，不补历史退款。原48h/72h、真实OSS/公网整机失联、B1/ARM/hold/OCIWorker及历史秘密/整机可信未验范围保持；原换机系统级菜单内滚轮未单独实证的边界见[换机验证](host-replacement-region-selection-2026-12-14.md)。源码、CI、公开资产、浏览器操作和生产生效分别记录，本次发行不代表完整灾备验收完成。
+
 ## 本次范围
 
 - 工单实例卡统一删除按钮与仅删除/删除并退款弹窗。月费÷30×实际小数剩余天数，初装费不退，最终截断两位；全部入钱包，包括第三方付款购买的实例。时间固定在持久受理时间，远端/入账故障重试不扣客户等待时间。
@@ -9,6 +38,17 @@
 - 完成后刷新当前工单客户余额，旧上下文/其他目标/处理中回执不冒充到账；已删除状态不落入已停止默认文案。全项目简洁UI规则保持在AGENTS/OWNER/HANDOFF，公式和流程留在内部文档。
 - 手机宿主更多操作菜单移至独立浮层、屏幕内定位、向上展开/限高内滚；保留原按钮/宿主目标及可售规则。详见[手机菜单验证](host-pool-mobile-actions-2026-12-15.md)与[工单钱包验证](ticket-delete-wallet-refund-2026-12-14.md)。
 - 包含main中v20后的已验证地区筛选/换机下拉、付款通知分行、Agent/Public API入场保护及Go1.27.5补丁修复；不混入主工作区未提交内容。
+
+## 主要实现文件
+
+| 范围 | 文件与目的 |
+| --- | --- |
+| 机器池与换机 | `HostInventoryPanel.vue`修复手机菜单、统一状态行距；`HostPoolRegionFilter.vue`集中可搜索地区；`HostReplacementModal.vue`先地区后宿主并保留正在操作的下拉。三语名称与原地区编号保持。 |
+| 工单界面 | `TicketInstanceDeleteModal.vue`、`TicketInstanceOwnerCard.vue`、`TicketsView.vue`统一删除选择和当前客户余额反馈；`client/src/api/admin.ts`、`ticket-delete-receipt.ts`及对应类型核真实完成/处理中回执。 |
+| 钱包与恢复 | `ticket-refund-calc.ts`、`ticket-instance-refund.ts`、`admin-ticket-refund.ts`实现实际时间日折与钱包入账；`instance-deletion.ts`、`admin-billing.ts`及两个`platform-recovery-lifecycle`模块保留持久任务、实际删除确认、账目与回滚读取保护。 |
+| 鉴权、通知与发行 | `public-api-auth.ts`、`agent-request-body.ts`、`agent-request-budget.ts`和Agent/Public API路由处理当前身份与正文入场；`admin-alerts.ts`、`checkout-orders.ts`按配置分行通知；`agent/go.mod`、版本文件和CI/原生/发行workflow更新补丁工具链、测试夹具与20/23旧包矩阵。 |
+
+源码差异以固定产品SHA对原v1.8.20为准；新增守卫/浏览器/原生夹具随产品提交入库。本轮收尾仅追加脱敏文档，不修改这些已验证实现或重新计算产品来源。
 
 ## 原失败与修正
 
