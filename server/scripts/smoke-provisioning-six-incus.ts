@@ -30,6 +30,7 @@ import { requestInstanceDeletion, processInstanceDeletion, instanceDeletionResul
 import { processPoolCleanup, readPoolCleanup } from '../src/services/host-pool-cleanup.js'
 import { advisoryTransactionLock, USER_BALANCE_LOCK_NAMESPACE } from '../src/db/advisory-locks.js'
 import { poolCapacityReady } from '../src/lib/pool-stock.js'
+import { presetQuota } from '../src/lib/onboarding-resources.js'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -40,12 +41,14 @@ assert.ok(database.pathname.endsWith('_pool_test'))
 const cert = readFileSync('/var/lib/incus/server.crt', 'utf8')
 const user = await prisma.user.create({ data: { username: `native-${randomUUID()}`, role: 'admin', balance: 100, passwordHash: 'unusable-native-fixture' } })
 const batch = await prisma.hostOnboardingBatch.create({ data: { id: randomUUID(), createdById: user.id, name: 'native-pool', accountLabel: 'disposable', defaults: {} } })
+const resourcePreset = process.arch === 'arm64' ? 'ARM1C' : 'E2'
+const quota = presetQuota(resourcePreset)
 const host = await prisma.host.create({ data: { userId: user.id, name: 'native-incus', url: 'https://127.0.0.1:18443',
   certPath: process.env.INCUDAL_PROVISIONING_CERT!, keyPath: process.env.INCUDAL_PROVISIONING_KEY!,
   serverCertificate: cert, serverFingerprint: new X509Certificate(cert).fingerprint256,
   singleTenant: true, status: 'online', isInstalled: true, instanceType: 'container', architecture: process.arch === 'arm64' ? 'aarch64' : 'x86_64',
-  resourcePreset: process.arch === 'arm64' ? 'ARM1C' : 'E2',
-  cpuAllowanceMax: process.arch === 'arm64' ? 100 : 200, memoryMax: 1024, customerDiskGiB: 4, storageSize: 12,
+  resourcePreset,
+  cpuAllowanceMax: quota.cpuAllowanceMax, memoryMax: Math.max(1024, quota.memoryMax), customerDiskGiB: 4, storageSize: 12,
   natPublicIp: '11.0.0.99', natBindIp: '11.0.0.99', natPortStart: 1, natPortEnd: 65535,
   portProtocol: 'tcp_udp', portProtocolRevision: 1, portProtocolApplied: 'tcp_udp', portProtocolAppliedRevision: 1,
   onboardingNode: { create: { batchId: batch.id, name: 'native-pool-node', publicIp: '11.0.0.99', managementIp: '10.253.240.2',
