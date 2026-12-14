@@ -35,6 +35,10 @@
 
 ## CI 与交付
 
-新浏览器回归登记为需 Chrome/Vite 的集成检查并加入 Build job，原换机 PG 夹具加入 pool shard 1。前一正文修正 CI `49233011185` 的 amd64 Incus cleanup 在安装依赖时遇到 Runner 自带微软软件源 403，原日志保留。沿用仓库已有 Ubuntu 官方源受限 APT_CONFIG 做法，仅该 CI 临时夹具使用官方 Ubuntu 软件源，包签名检查保持；不修改镜像、产品安装器或生产源。当前继续核最终源码 SHA、完整 CI 与 main，不称交付或生产生效完成。
+新浏览器回归登记为需 Chrome/Vite 的集成检查并加入 Build job，原换机 PG 夹具加入 pool shard 1。前一正文修正 CI `49233011185` 的 amd64 Incus cleanup 在安装依赖时遇到 Runner 自带微软软件源 403，原日志保留，同 SHA 重试后 30/30 成功。沿用仓库已有 Ubuntu 官方源受限 APT_CONFIG 做法，仅该 CI 临时夹具使用官方 Ubuntu 软件源，包签名检查保持；不修改镜像、产品安装器或生产源。
+
+产品 `5002dba087bb1a389976a08f8aa428b5833fd34c` 已提交/推工作分支并安全非强制快进 main，远端完整 SHA 已核。[分支 CI 49240072116](https://github.com/masta-lee/mastaincus/actions/runs/49240072116) 与 [main CI 49244380068](https://github.com/masta-lee/mastaincus/actions/runs/49244380068) 各 30/30 成功；[main Agent 49244380303](https://github.com/masta-lee/mastaincus/actions/runs/49244380303) 为 8 成功、发布预期 skip。Linux CI 的真实原生菜单/地区/最新资格与 18 组合浏览器回归也通过。冻结产品后额外在忽略目录验证实际打开菜单时选中 host500 消失：仍保持原生 popup 打开，失效目标禁止提交；没有为这一复核修改产品代码。
+
+两项源码的 Git/CI/main 交付完成。最后核绝对数据目录、postmaster PID 与唯一 loopback listener 后正常停止专用 PostgreSQL，原数据/失败保留；浏览器和本地 inspector 已关闭。收尾仅脱敏文档，产品成绩仍属 5002，文档提交不另冒充 CI。生产未连接或修改，正式 tag/Release/OTA/宿主客户操作为零；系统级菜单内滚轮未单独实证的限制继续保留。
 
 本批本地千台 Agent 重连实证属于前序正文修正：库存始终 998 可售/2 已分配/0 不可售，并保持原两条合成客户记录；换机弹窗不改变这套库存规则。真实阿里 OSS、A 整机失联后 B 恢复与原宿主自动接管、B1/ARM/hold/72h/全池48h/OCIWorker 和整机可信缺口继续保留，本批不扩大为原生客户换机或完整灾备通过。

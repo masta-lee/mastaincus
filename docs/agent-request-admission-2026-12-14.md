@@ -51,6 +51,10 @@
 
 修正后的预算全套、后端类型、wire 原向量/背压、原当前身份写锁竞态与 7 并发、升级期限和机器池守卫通过；再次完整执行真实 HTTP/HMAC/PostgreSQL 千台回归：同时 65,865,000 字节与 200 伪造、两轮后续心跳均通过，独立客户端 1000 有效回执用时 84,206.2ms、6360 次尝试/4306 瞬时超时，采样库存始终 998/2/0，15 秒检查内所有名额归零。重启隔离数据库时首轮端口配置未恢复，连接失败日志另外保留；核对独立数据路径后仅监听 127.0.0.1:56144，再完成验证。
 
-源码 Git/CI/main 依 AGENTS §7.1，继续推修正并跟踪新 SHA 完整 CI；当前不称 main 或新 CI 完成。没有正式 tag、Release 或生产动作。原 v20/Agent23 正式资产不变；本地源码通过不等于生产已使用。
+正文修正产品 `47a98c4e568c5d1b0efa1cd70bd3feb0c9ef9fa2` 的 [CI 49233011185](https://github.com/masta-lee/mastaincus/actions/runs/49233011185) 已在 attempt 2 达到 30/30 成功；第一轮唯一失败为 Runner 自带微软 APT 源 403，原日志保留，重试成功，没有放宽任何产品守卫。其实际千台重连及后续两轮库存持续 998/2/0，独立客户端 1000 有效回执用时 52,142.5ms、3233 次尝试/1455 瞬时超时，原 15 秒检查内预算归零。
+
+后续合入管理员换机地区选择修复，最终产品 `5002dba087bb1a389976a08f8aa428b5833fd34c` 已安全非强制快进并推送 main，核对远端完整 SHA。[工作分支 CI 49240072116](https://github.com/masta-lee/mastaincus/actions/runs/49240072116) 与 [main CI 49244380068](https://github.com/masta-lee/mastaincus/actions/runs/49244380068) 均为同产品 SHA 的 30/30 成功，[main Agent 49244380303](https://github.com/masta-lee/mastaincus/actions/runs/49244380303) 为 8 成功、发布预期 skip。两项源码一起完成既有 Git/CI/main 链；收尾只更新脱敏文档，所有产品 CI 证据仍归 5002，不将文档提交冒充已测产品 SHA。
+
+专用 PostgreSQL 最后核绝对数据目录、postmaster PID 与唯一 127.0.0.1:56144 listener 后正常停止，原数据/失败日志保留。没有正式 tag、Release 或生产动作。原 v20/Agent23 正式资产不变；源码/CI/main 完成不等于生产已使用。
 
 真实阿里 OSS 云传输、A 整机失联后 B 新装恢复/原宿主公网自动接管、完整资金解除保护、B1/ARM/hold/72h/全池48h/OCIWorker 与历史整机可信缺口继续保留；本批没有把局部心跳或合成客户记录视为完整灾备验收。
