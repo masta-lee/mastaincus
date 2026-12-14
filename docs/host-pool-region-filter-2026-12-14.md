@@ -1,6 +1,6 @@
 # 机器池地区筛选与状态行距（2026-12-14）
 
-本批按 owner 最新授权调整机器池上方筛选区，并补齐管理按钮左侧的状态行距。基线为 `ce8ad9ca76a00ad1415dea4930072db630882207`，独立工作区 `host-pool-region-filter/payincus`，分支 `codex/host-pool-region-filter`。本地验收与代码复核已完成；源码 Git/同 SHA CI/main 交付另记终态，不把本地通过当作生产生效。
+本批按 owner 最新授权调整机器池上方筛选区，并补齐管理按钮左侧的状态行距。基线为 `ce8ad9ca76a00ad1415dea4930072db630882207`，独立工作区 `host-pool-region-filter/payincus`，分支 `codex/host-pool-region-filter`。产品 `debc0fade4d636a6d85d5b698aeddd9c1fa5b958` 已安全非强制快进 main，远端完整 SHA 核对一致；[分支 CI](https://github.com/masta-lee/mastaincus/actions/runs/49284417468) 与 [main CI](https://github.com/masta-lee/mastaincus/actions/runs/49289929658) 各 30/30，失败步骤为 0。CI Build 中新增真实浏览器回归也已通过。收尾只提交脱敏文档，成绩归产品 debc0fad；源码/CI 与正式发行和生产生效分开。
 
 ## 实际变化
 
