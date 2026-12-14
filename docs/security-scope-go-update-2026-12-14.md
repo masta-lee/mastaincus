@@ -48,7 +48,20 @@ Agent、网关、监督器相关 CI/发行/原生验证入口统一使用 Go 1.2
 
 ## 源码交付与未验范围
 
-本批源码提交、同 SHA CI、双架构原生组件/完整包以及 main 交付尚待核验，不能以本地通过代替。
+产品源码 `2780411f01f5f896e15c55bbdfcc4f495ced507f` 已推送工作分支并安全快进 main，完整远端与未占用本地 ref 已核。以下全部为该相同产品 SHA 的终态证据：
+
+| 云端验证 | 结果 |
+|---|---|
+| 分支源码 CI [49178031030](https://github.com/masta-lee/mastaincus/actions/runs/49178031030) | 30/30 成功 |
+| main 源码 CI [49180924057](https://github.com/masta-lee/mastaincus/actions/runs/49180924057) | 30/30 成功，含全部网页正常用户/管理员流程 |
+| Agent 预览 [49178030878](https://github.com/masta-lee/mastaincus/actions/runs/49178030878) / main [49180924239](https://github.com/masta-lee/mastaincus/actions/runs/49180924239) | 各 8 项成功，正式发布预期 skipped |
+| 面板完整预览 [49178030943](https://github.com/masta-lee/mastaincus/actions/runs/49178030943) | 明确 v1.8.20-test.2780411，73 项成功，正式发布预期 skipped；双构建/组件/候选准备、26 旧 Agent、40 旧 worker 与双首装全过 |
+
+本次收尾仅提交脱敏验证/交接文档，使用 `[skip ci]`；产品源码、签名包与上述 CI 仍绑定 2780411f，不归属于后续纯文档提交。临时本地 PostgreSQL 已核专用目录/进程/19857端口后正常停止，原日志和数据保留。正式 v20/Agent23、生产及长期未验范围保持。
+
+两实际完整包独立核验通过：AMD64 为 221703686 字节、SHA256 `8169f9d7667ccb878bbdc254e0635bf9b07e49280a79ce14207ba4572e1c85d9`；ARM64 为 221017727 字节、SHA256 `f42fa5c7c9e7df58b43c924a28a9947c8c4e5b98eea5ed4e4721492ce1630303`。各 331 源码文件、三个实际编译文件（含本批 OAuth 修复）、两架构八 ELF、原签名/九负控、权限/链接与完整 gzip/tar 通过。Agent 四用途原签名/十二负控与六文件 bundle 同源核验通过；实际网关/维护/Incus/Agent/监督器共十二 Go 二进制均为 go1.27.5。
+
+当前预览复用正式 v20 已有的面板 v1.8.14–19 / Agent v1.0.17–22 起点。本批不正式发行；下一正式版本必须加入当前已公开 v1.8.20 / Agent v1.0.23 的真实原包升级/回滚起点，不将本次旧矩阵说成该最新起点也已完成。原正式 tag、资产与签名不改写。
 
 OSS 上传/加密、整库导入和版本兼容主要由原 Node 后端与恢复脚本处理。本批没有改变它们；现有备份/恢复守卫与历史夹具通过，不等于真实阿里 OSS 云传输、A 整机完全失联后 B 恢复、原宿主公网自动接管或解除保护后完整营业已验收。原 B1/ARM/失败/hold/72h、全池 48h、OCIWorker、身份/客户/金额保护与整机可信重建缺口保持。
 
