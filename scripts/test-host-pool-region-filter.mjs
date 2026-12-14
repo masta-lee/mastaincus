@@ -101,16 +101,22 @@ try {
   }))
   const picture = async name => { const path = resolve(output, name + '.png'); await page.screenshot({ path, format: 'png' }); pictures.push(path) }
   const hostActions = async () => {
-    const anchor = await page.eval(() => {
+    const anchor = await page.eval(async () => {
+      await document.fonts.ready
       const button = [...document.querySelectorAll('article .host-row-menu > button')][2]
-      button.scrollIntoView({ block: 'center' })
-      window.scrollBy(0, button.getBoundingClientRect().bottom - (innerHeight - 24))
+      button.scrollIntoView({ block: 'center', behavior: 'instant' })
+      window.scrollBy({ top: button.getBoundingClientRect().bottom - (innerHeight - 24), behavior: 'instant' })
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
       window.poolMenuAnchor = button
       const r = button.getBoundingClientRect()
-      return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+      const x = r.x + r.width / 2, y = r.y + r.height / 2, hit = document.elementFromPoint(x, y)
+      return { x, y, control: button.getAttribute('aria-controls'), hit: hit === button || button.contains(hit),
+        top: r.top, bottom: r.bottom, scroll: window.scrollY }
     })
-    await clickAt(anchor)
-    await waitFor(() => !!document.querySelector('[data-host-menu-popup], .host-row-menu > .card'), 'host action menu opens')
+    assert.equal(anchor.hit, true, 'host action pointer must hit its settled trigger: ' + JSON.stringify(anchor))
+    await clickAt({ x: anchor.x, y: anchor.y })
+    await waitFor(() => !!document.querySelector('[data-host-menu-popup], .host-row-menu > .card'), 'host action menu opens: ' + JSON.stringify(anchor))
+    assert.equal(await page.eval(() => document.querySelector('[data-host-menu-popup]')?.id), anchor.control, 'the actual click must open its original host')
     const geometry = await page.eval(() => {
       const menu = document.querySelector('[data-host-menu-popup], .host-row-menu > .card'), r = menu.getBoundingClientRect()
       return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: innerWidth, height: innerHeight,

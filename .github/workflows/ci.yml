@@ -1381,3 +1381,13 @@ jobs:
 
       - name: Ticket wallet proration, truncated cents and recovery receipts
         run: pnpm --filter server test:ticket-refund-guards
+
+      - name: Preserve isolated pool browser failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: isolated-pool-browser-failure
+          path: |
+            logs/host-pool-region-filter/browser-*/failure.png
+            logs/host-pool-region-filter/browser-*/failure.txt
+          if-no-files-found: ignore
