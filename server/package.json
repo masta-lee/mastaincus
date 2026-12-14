@@ -601,6 +601,7 @@
     "test:dedicated-delivery": "node --import tsx scripts/test-dedicated-delivery.ts",
     "test:host-replacement-integration": "node --import tsx scripts/test-host-replacement-integration.ts",
     "test:host-replacement-browser": "node ../scripts/test-host-replacement-browser.mjs",
+    "test:host-pool-region-filter-browser": "node ../scripts/test-host-pool-region-filter.mjs",
     "test:platform-backup-interruption-guards": "node --import tsx scripts/test-platform-backup-interruption-guards.ts",
     "test:platform-backup-guards": "node --import tsx scripts/test-platform-backup-guards.ts",
     "test:platform-recovery-review": "node --import tsx scripts/test-platform-recovery-review.ts",

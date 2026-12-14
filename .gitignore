@@ -203,3 +203,5 @@ namecrane_modules/
 /agent/internal/provisioning/compat/*.gz
 /agent/internal/provisioning/compat/manifest-*.json
 /agent/internal/provisioning/compat_payload_*.go
+
+!docs/host-pool-region-filter-2026-12-14.md

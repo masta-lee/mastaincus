@@ -8728,6 +8728,7 @@ onboarding: {
     },
 
 hostInventory: {
+  regionFilter: {"choose":"选择地区","search":"搜索城市、国家或机型","clearSearch":"清空地区搜索","empty":"没有匹配的地区","showEmpty":"显示空地区（{count}）","changed":"地区列表已更新，请重新选择。","missing":"地区 #{id}"},
   hostPublicIpv6: "宿主公网 IPv6",
   managementRepair: {
     errors: {

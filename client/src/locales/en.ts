@@ -8655,6 +8655,7 @@ onboarding: {
     },
 
 hostInventory: {
+  regionFilter: {"choose":"Choose a region","search":"Search city, country or machine group","clearSearch":"Clear region search","empty":"No matching regions","showEmpty":"Show empty regions ({count})","changed":"Regions have changed. Choose again.","missing":"Region #{id}"},
   hostPublicIpv6: "Host public IPv6",
   managementRepair: {
     errors: {

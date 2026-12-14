@@ -7,6 +7,7 @@ import HostPublicIpModal from './HostPublicIpModal.vue'
 import HostProtocolBatchModal from './HostProtocolBatchModal.vue'
 import HostHardeningDetails from './HostHardeningDetails.vue'
 import HostAlertPanel from './HostAlertPanel.vue'
+import HostPoolRegionFilter from './HostPoolRegionFilter.vue'
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import api from '@/api/admin'
@@ -41,27 +42,12 @@ const machineGroup = ref<number | ''>('')
 const regionGroup = ref<number | ''>('')
 const stock = ref<ManagedHost['stock'] | ''>('')
 const groups = ref<HostMachineGroup[]>([])
-const regions = computed(() => groups.value.find(group => group.id === machineGroup.value)?.regions || [])
-type RegionChip = { id: number; machineGroupId: number; name: string; counts: HostStockCounts }
-const zeroCounts: HostStockCounts = { total: 0, available: 0, assigned: 0, unavailable: 0 }
-const regionChips = computed<RegionChip[]>(() => (machineGroup.value === '' ? groups.value.flatMap(group => group.regions) : regions.value)
-  .map(region => ({ id: region.id, machineGroupId: region.machineGroupId, name: region.name, counts: region.counts || zeroCounts })))
-const activeRegionChips = computed(() => regionChips.value.filter(chip => chip.counts.total > 0)
-  .sort((a, b) => (b.counts.available - a.counts.available) || (b.counts.total - a.counts.total) || a.name.localeCompare(b.name)))
-const emptyRegionChips = computed(() => regionChips.value.filter(chip => chip.counts.total === 0).sort((a, b) => a.name.localeCompare(b.name)))
-function selectRegionChip(chip: RegionChip) { selectGroup(chip.machineGroupId, chip.id) }
-function regionChipLabel(chip: RegionChip) {
-  if (machineGroup.value !== '') return chip.name
-  const group = groups.value.find(item => item.id === chip.machineGroupId)
-  return group ? group.name + ' · ' + chip.name : chip.name
-}
 const summary = ref<HostStockCounts>({ total: 0, available: 0, assigned: 0, unavailable: 0 })
 const ungrouped = ref<HostStockCounts>({ total: 0, available: 0, assigned: 0, unavailable: 0 })
 const loading = ref(true)
 const failed = ref(false)
 const selected = ref<number[]>([])
 const compactView = ref(true)
-const showEmptyRegions = ref(false)
 const showGroupFilters = ref(false)
 const menuHostId = ref<number | null>(null)
 function toggleHostMenu(id: number) { menuHostId.value = menuHostId.value === id ? null : id }
@@ -397,23 +383,16 @@ defineExpose({ refresh, findHost })
           <button type="button" :class="machineGroup === 0 ? chipOn : chipIdle" @click="selectGroup(0)">{{ t('hostInventory.machineUnset') }}<span class="opacity-60">{{ ungrouped.total }}</span></button>
         </div>
       </div>
-      <div v-if="regionChips.length" class="flex flex-wrap items-start gap-2">
-        <span class="pt-1.5 text-xs whitespace-nowrap text-themed-muted">{{ t('hostInventory.regionGroup') }}</span>
-        <div class="flex min-w-0 flex-wrap gap-1.5">
-          <button type="button" :class="regionGroup === '' ? chipOn : chipIdle" @click="selectGroup(machineGroup)">{{ t('hostInventory.allRegions') }}</button>
-          <button v-for="chip in activeRegionChips" :key="chip.id" type="button" :class="regionGroup === chip.id ? chipOn : chipIdle" @click="selectRegionChip(chip)">{{ regionChipLabel(chip) }}<span class="opacity-60">{{ chip.counts.available > 0 ? t('hostInventory.regionStockShort', { available: chip.counts.available }) : t('hostInventory.regionFull') }}</span></button>
-          <button type="button" :class="regionGroup === 0 ? chipOn : chipIdle" @click="selectGroup(machineGroup, 0)">{{ t('hostInventory.regionUnset') }}</button>
-          <button v-if="emptyRegionChips.length" type="button" :class="chipIdle + ' border-dashed text-themed-muted'" @click="showEmptyRegions = !showEmptyRegions">{{ showEmptyRegions ? t('hostInventory.hideEmptyRegions') : t('hostInventory.emptyRegions', { count: emptyRegionChips.length }) }}{{ showEmptyRegions ? ' ▴' : ' ▾' }}</button>
-        </div>
-      </div>
-      <div v-if="showEmptyRegions && emptyRegionChips.length" class="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto rounded-lg border border-dashed border-themed p-2">
-        <button v-for="chip in emptyRegionChips" :key="chip.id" type="button" :class="chipIdle + ' border-dashed text-themed-muted'" @click="selectRegionChip(chip)">{{ regionChipLabel(chip) }}</button>
-      </div>
     </div>
-    <form class="grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(12rem,1fr)_10rem_auto] gap-2" @submit.prevent="filter">
-      <input v-model="search" type="search" class="input col-span-2 sm:col-span-1 w-full min-w-0" maxlength="100" :aria-label="t('common.search')" :placeholder="t('hostInventory.search')" />
-      <select v-model="stock" class="input w-full min-w-0" :aria-label="t('hostInventory.stockLabel')" @change="filter"><option value="">{{ t('hostInventory.allStock') }}</option><option v-for="value in ['available', 'assigned', 'unavailable']" :key="value" :value="value">{{ t('hostInventory.stock.' + value) }}</option></select>
-      <button class="btn-secondary whitespace-nowrap" type="submit">{{ t('common.search') }}</button>
+    <form data-pool-filters class="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]" @submit.prevent="filter">
+      <div class="grid min-w-0 grid-cols-2 gap-2">
+        <HostPoolRegionFilter :groups="groups" :machine-group="machineGroup" :model-value="regionGroup" @select="selectGroup($event.machineGroupId, $event.regionGroupId)" />
+        <select v-model="stock" class="input h-11 w-full min-w-0 sm:h-10" :aria-label="t('hostInventory.stockLabel')" @change="filter"><option value="">{{ t('hostInventory.allStock') }}</option><option v-for="value in ['available', 'assigned', 'unavailable']" :key="value" :value="value">{{ t('hostInventory.stock.' + value) }}</option></select>
+      </div>
+      <div class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-2">
+        <input v-model="search" type="search" class="input h-11 w-full min-w-0 sm:h-10" maxlength="100" :aria-label="t('common.search')" :placeholder="t('hostInventory.search')" />
+        <button class="btn-secondary h-11 whitespace-nowrap sm:h-10" type="submit">{{ t('common.search') }}</button>
+      </div>
     </form>
     <div class="flex flex-wrap items-center justify-between gap-3">
       <label class="flex items-center gap-2 text-sm text-themed"><input v-model="allSelected" type="checkbox" :disabled="!hosts.length" />{{ t('hostInventory.selectPage') }}</label>
@@ -467,16 +446,16 @@ defineExpose({ refresh, findHost })
           <button v-else type="button" class="mt-2 inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs text-amber-700 transition-colors hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300" @click="openSpec([host])">{{ t('hostInventory.specMissing') }}</button>
           <p v-if="host.resourceSnapshot && !compactView" class="text-xs text-themed-muted mt-1">{{ t('hostInventory.detectedMemory', { memory: host.resourceSnapshot.probe.memoryMiB, pool: host.storageSize }) }}</p>
         </div>
-        <div class="col-start-2 xl:col-start-auto min-w-0 space-y-2">
+        <div data-host-stock-status class="col-start-2 xl:col-start-auto flex min-w-0 flex-col items-start gap-1 [&>p]:leading-5">
           <p class="flex flex-wrap items-center gap-2 text-xs"><span class="h-2 w-2 rounded-full" :class="host.status === 'online' ? 'bg-green-500' : 'bg-gray-400'"></span><span class="text-themed">{{ host.status === 'online' ? t('hostPoolOps.managementOnline') : status(host) }}</span><span class="text-themed-muted">{{ host.architecture }}</span></p>
           <HostManagementRepairStatus :state="host.managementRepair" />
           <div class="flex flex-wrap items-center gap-1.5" aria-live="polite">
-            <p v-if="host.portProtocol?.status === 'applied'" class="text-xs text-green-600 dark:text-green-400">{{ t(host.portProtocol.applied === 'tcp' ? 'hostPoolOps.udpClosed' : 'hostPoolOps.udpOpen') }}</p>
+            <p v-if="host.portProtocol?.status === 'applied'" class="text-xs leading-5 text-green-600 dark:text-green-400">{{ t(host.portProtocol.applied === 'tcp' ? 'hostPoolOps.udpClosed' : 'hostPoolOps.udpOpen') }}</p>
             <button v-else type="button" :class="protocolChipClass(host)" :title="protocolChipTitle(host)" :disabled="saving" @click="applyProtocol(host, host.portProtocol?.requested || 'tcp_udp')">{{ protocolChipText(host) }}</button>
             <button v-if="host.poolFaulted" type="button" class="inline-flex items-center rounded-full border border-red-300 bg-red-50 px-3 py-1 text-xs text-red-700 transition-colors hover:bg-red-100 dark:border-red-900 dark:bg-red-950 dark:text-red-300" :title="t('hostPoolOps.quarantineHint')" @click="recoveryHost = host">{{ t('hostPoolOps.recovery.title') }}</button>
           </div>
           <p class="text-xs text-themed-muted">{{ t('hostPoolOps.assignedInstances', { count: host.instanceCount }) }}</p>
-          <button type="button" class="text-xs text-themed underline underline-offset-4 min-h-[44px] text-left" :title="t('securityHardening.detail')" @click="hardeningHost = host">{{t('securityHardening.title')}} · {{t('securityHardening.' + (host.securityHardening?.status || 'pending'))}}</button>
+          <button type="button" data-host-hardening class="inline-flex min-h-[44px] max-w-full items-center text-left text-xs leading-5 text-themed underline underline-offset-4 xl:min-h-5" :title="t('securityHardening.detail')" @click="hardeningHost = host">{{ t('securityHardening.title') }} · {{ t('securityHardening.' + (host.securityHardening?.status || 'pending')) }}</button>
           <p class="text-xs font-medium" :class="host.stock === 'available' ? 'text-green-600 dark:text-green-400' : 'text-themed-muted'">{{ t('hostInventory.stock.' + host.stock) }}</p>
           <p v-if="host.sellReason" class="text-xs font-medium text-amber-600 dark:text-amber-400">{{ sellReasonText(host.sellReason) }}</p>
           <p v-if="host.poolFaulted && !compactView" class="text-xs text-themed-muted">{{ t('hostPoolOps.quarantineHint') }}</p>

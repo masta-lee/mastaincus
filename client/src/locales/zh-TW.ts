@@ -9068,6 +9068,7 @@ onboarding: {
     },
 
 hostInventory: {
+  regionFilter: {"choose":"選擇地區","search":"搜尋城市、國家或機型","clearSearch":"清空地區搜尋","empty":"沒有符合的地區","showEmpty":"顯示空地區（{count}）","changed":"地區清單已更新，請重新選擇。","missing":"地區 #{id}"},
   hostPublicIpv6: "宿主公網 IPv6",
   managementRepair: {
     errors: {

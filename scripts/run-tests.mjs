@@ -79,6 +79,7 @@ const EXCLUDED_FROM_SUITE = new Map([
   ['test:admin-user-email-browser', 'requires Chrome/Edge and local Vite; real UsersView/email modal, three locales/viewports/themes, repeat submit and stale replies with isolated API fixture'],
   ['test:gateway-recheck-ui', 'requires Chrome/Edge and local Vite; actual gateway panel with isolated API, repeated read-only checks, old-plan protection and first setup'],
   ['test:host-replacement-browser', 'requires Chrome/Edge and local Vite; actual native dropdown across polling with 1000 synthetic candidates, regions, current stock, stale responses and locale/theme/viewport states; deferred API only'],
+  ['test:host-pool-region-filter-browser', 'requires Chrome/Edge and local Vite; real inventory panel with 1000 synthetic hosts, grouped region search, DOM wheel, original 15s/3s polling, IDs, keyboard and responsive themes; read-only API fixture'],
   ['test:admin-instance-expiry-integration', 'requires isolated local *_pool_test PostgreSQL; actual admin expiry API, monetary invariants, audit rollback and renewal/deletion/authorization races'],
   ['test:admin-instance-renewal-price-integration', 'requires isolated local *_pool_test PostgreSQL; signed admin price API, final/zero-price renewals, paid refunds, authorization/row-lock races, audit rollback and automatic scheduler'],
   ['test:pool-instance-renewal-price-resale', 'requires isolated local *_pool_test PostgreSQL; modified current instance, verified empty pool cleanup and same-host resale at original product price'],
