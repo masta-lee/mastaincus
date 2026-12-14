@@ -13,10 +13,16 @@ app.decorateRequest('agentWireBodyHash', null)
 let releaseHandler: (() => void) | undefined
 let handlers = 0
 const order: string[] = []
+let headerGate: Promise<void> | undefined, headerEntered: (() => void) | undefined, headerChecked: (() => void) | undefined, headerDisconnected: (() => void) | undefined
 app.post('/report', {
   onRequest: async (request, reply) => {
     // This server tests only budgeting. Production uses the verified HMAC ID.
+    if (request.headers['x-fixture-agent'] === 'cancel-before-admit') {
+      request.raw.socket.once('close', () => headerDisconnected?.())
+      headerEntered?.(); await headerGate
+    }
     budget.admit(request, reply, String(request.headers['x-fixture-agent']))
+    if (request.headers['x-fixture-agent'] === 'cancel-before-admit') headerChecked?.()
   },
   preParsing: captureAgentBodyHash
 }, request => withAgentRequestProcessing(request, async () => {
@@ -59,6 +65,19 @@ async function send(agent: string, body = '{}', hold = false, path = '/report') 
 }
 try {
   await app.listen({ host: '127.0.0.1', port: 0 })
+  for (const bodySent of [false, true]) {
+    let releaseHeader!: () => void
+    headerGate = new Promise<void>(resolve => { releaseHeader = resolve })
+    const entered = new Promise<void>(resolve => { headerEntered = resolve }), checked = new Promise<void>(resolve => { headerChecked = resolve })
+    const disconnected = new Promise<void>(resolve => { headerDisconnected = resolve })
+    const cancelledBeforeAdmission = open('cancel-before-admit', bodySent ? 2 : 20)
+    if (bodySent) cancelledBeforeAdmission.request.end('{}')
+    await entered; cancelledBeforeAdmission.request.destroy(); await cancelledBeforeAdmission.response; await disconnected
+    releaseHeader(); await checked
+    assert.deepEqual(budget.snapshot(), { activeRequests: 0, bufferedBytes: 0, agents: 0 }, 'disconnect during asynchronous header authentication cannot acquire a dead reservation')
+    assert.equal(handlers, 0, 'an already disconnected authenticated request must not enter the handler')
+  }
+  headerGate = undefined; headerEntered = undefined; headerChecked = undefined; headerDisconnected = undefined
   const first = open('a', 20, '{'), second = open('a', 20, '{')
   await wait(() => budget.snapshot().activeRequests === 2 && budget.snapshot().bufferedBytes === 2)
   assert.equal((await send('a')).status, 429, 'duplicate authenticated identity has its own concurrency cap')

@@ -63,6 +63,12 @@ export function createAgentRequestBudget(limits: Readonly<AgentRequestBudgetLimi
 
   function admit(request: FastifyRequest, reply: FastifyReply, agentId: string): boolean {
     if (reservations.has(request)) throw new Error('Agent request already admitted')
+    // Header authentication awaits the database. A disconnect can happen before
+    // our lifecycle listeners exist; do not reserve or parse that dead request.
+    if (request.raw.aborted || request.raw.socket?.destroyed || reply.raw.destroyed) {
+      reply.hijack()
+      return false
+    }
     const agent = agents.get(agentId) ?? { requests: 0, bytes: 0 }
     const status = agent.requests >= limits.concurrentPerAgent ? 429 : active >= limits.concurrent ? 503 : null
     if (status) {
