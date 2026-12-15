@@ -35,12 +35,16 @@
 - 18组真实Chrome：三语×1440/768/390×亮暗，焦点/键盘、失败保留与重试通过。使用隔离API，不操作生产客户。
 - Linux私有namespace真实WG/pinned SSH/新UDP往返、INPUT和OUTPUT分别阻断新连接负控通过，原WG保持。接口重建及模拟旧boot记录能恢复原端口、旧配置保持；`actualOsReboot: false`，不能宣称真实整机重启通过。生产网关原公钥前后匹配。
 - Linux root DNS文件/端口/锁24项、gateway45项和upgrade13项全部通过。Windows完整gateway45项曾13项失败，因无`os.O_DIRECTORY`/目录fsync；原失败保留，转Linux私有目录原测试通过，不放宽产品权限。
-- 本地全量263仍在Windows原installer大矩阵执行，不能记全量已通过。初次全量开始后源码又变更，成绩不能归最终冻结SHA；最终同SHA Linux CI另核。
+- 本地初次全量263条实际执行完毕：261通过、2失败，耗时68分钟。失败为admin-alert旧守卫仍要求整轮now、DNS convergence夹具未载入新增维护门禁及端口回执；已保持原CAS/未来保护并补实际门禁和同revision旧成功补齐回归，两组复验通过。初次全量开始后源码变更，成绩不能归最终冻结SHA；最终同SHA Linux CI另核。
 
 ## 升级与未完成边界
 
 当前生产v1.8.21/Agent24。补当前v21双架构clean/migrated-atomic/rollback原worker及正常CLI回归；原正式SHA sidecar、asset metadata、publisher signature已重核，固定AMD64 `7936e1f2bc7c486a922b9d24d174663220f7fd14e7d99787eea3a5b6d94388b0`、ARM64 `9c6ec2a4fd6a5f62752af05e123a643cd5bd4a48458f1084ffb9112f8be5ded1`，不重打或移动旧tag。
 
 固定源码授权继续commit/push/同SHA必需CI/main。非tag分支semver预览核完整签名候选和真实旧worker，不发布Release。正式tag/Release未执行；生产代码须走原签名资产、DB/支付就绪、唯一后端路径，不现场复制源码或伪造封存。
+
+首轮产品提交4d74caaa8dc1c80c4eb1f29be89dc5377afa3e3b已推送并核远端完整SHA；源码CI49584156925及候选49584062635的repository守卫失败：新增当前v21六场景后实际52项，旧守卫仍断言46、只解析到v20。已保留旧46并扩展为52、逐架构/场景核v21，正常CLI回归加原v21来源272580cb85ee18bad8dec424eb56adf5322d6023，公开v21清单gitCommit前12位又核匹配；原失败日志保留，后续新SHA CI与候选另核，不重跑同输入凑绿。
+
+2026-12-16修正后的完整repository守卫又在Linux私有源码目录通过，覆盖八个原版本双架构下载、有限重试、校验拒绝、原签名缺失与交接、52项矩阵、原CLI来源及其余既有门槛；主控原唯一业务后端PID保持。私有验证第一次未压缩源码传输终止、紧凑副本缺server/scripts及README的.env.example/LICENSE，均为执行测试前的本地副本准备缺口；保留原记录，补实际Git源码后原测试通过，不修改生产文件或放宽守卫。
 
 长期可售观察、实际OS重启、真实OSS/公网DNS/A整机完全失联、B1/ARM旧灾备、hold/72h/OCIWorker与整机可信边界保持，不由本批私有namespace或三台恢复代替。原始日志/密码/连接仅仓库外私有保存，禁止Git/CI/Release上传。

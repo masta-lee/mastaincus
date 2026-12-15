@@ -153,7 +153,9 @@ assert.ok(
   hostAlertPolicy.includes('HOST_OFFLINE_ALERT_AFTER_MS = 3 * 60 * 1000') &&
     hostAvailabilitySource.includes("enabled: true, status: 'online', lastSeenAt: { lt: staleBefore }") &&
     hostAvailabilitySource.includes('adminOfflineAlertedAt: agent.adminOfflineAlertedAt || now') &&
-    hostAvailabilitySource.includes('canConfirmHostRecovery(incident.recoveryHeartbeatAt, agent.lastSeenAt, now)') &&
+    hostAvailabilitySource.includes('const checkedAt = observedNow()') &&
+    hostAvailabilitySource.includes('agent.lastSeenAt >= freshAfter && agent.lastSeenAt <= checkedAt') &&
+    hostAvailabilitySource.includes('canConfirmHostRecovery(incident.recoveryHeartbeatAt, agent.lastSeenAt, checkedAt)') &&
     hostAvailabilitySource.includes('lastSeenAt: agent.lastSeenAt }, data: { adminOfflineAlertedAt: null }') &&
     workerSource.includes('scanHostAvailability(now') && workerSource.includes('deliverHostAlertDigests(now') &&
     !workerSource.includes('notifyAdminHostOffline(') && !workerSource.includes('notifyAdminHostRecovered(') &&

@@ -44,16 +44,20 @@ const endpoint = load('server/src/services/onboarding-gateway-endpoint.ts', {
   '../db/prisma.js': { prisma }, '../lib/host-onboarding.js': onboarding, '../lib/onboarding-gateway-endpoint.js': domain,
   '../db/user-write-authorization.js': { authorizeUserWrite: () => { throw new Error('Web session authorization belongs to the real PostgreSQL channel test') } }
 })
+const maintenancePlan = load('server/src/lib/host-maintenance-plan.ts')
+const kernelPlan = load('server/src/lib/host-kernel-maintenance-plan.ts', { './host-maintenance-plan.js': maintenancePlan })
+const maintenanceGate = load('server/src/lib/host-maintenance-gate.ts', { '../db/prisma.js': { prisma },
+  './host-maintenance-plan.js': maintenancePlan, './host-kernel-maintenance-plan.js': kernelPlan })
 const imports = { '../db/prisma.js': { prisma }, '../lib/host-onboarding.js': onboarding,
   './platform-backup-core.js': { recoveryHeld: () => hold }, './onboarding-gateway-endpoint.js': endpoint,
   './onboarding-ssh.js': { gatewayConfigured: () => true, installGatewayHostDns: () => { throw new Error('Unexpected real deployment') } },
-  '../lib/gateway-dns-queue.js': queue }
+  '../lib/gateway-dns-queue.js': queue, '../lib/host-maintenance-gate.js': maintenanceGate }
 const createService = () => load('server/src/services/host-gateway-dns.ts', imports)
 const key = 'onboarding_gateway_dns_host_' + node.id
 const state = () => JSON.parse(records.get(key).value)
 const setState = value => records.set(key, { key, value: JSON.stringify(value), updatedAt: new Date() })
 const deploy = async (id, input) => ({ nodeId: id, endpoint: input.hostname + ':' + input.port, revision: input.revision,
-  dnsRefreshInstalled: true, keysAndRoutesPreserved: true })
+  dnsRefreshInstalled: true, keysAndRoutesPreserved: true, listenPortPersisted: input.persistListenPort === true })
 async function main() {
   let service = createService()
   await endpoint.saveStableGatewayEndpoint({ hostname: 'old.example.com', port: 51820 }, 1, '')
@@ -68,6 +72,21 @@ async function main() {
   assert.equal(view.installed, false); assert.equal(view.state, 'queued'); assert.equal(view.appliedRevision, 1); assert.equal(view.desiredRevision, 2)
   await service.dispatchHostGatewayDns(deploy)
   assert.equal((await service.listHostGatewayDns())[0].installed, true)
+  // Old success without a listener proof converges even at the same revision.
+  setState({ ...state(), listenPortPersisted: false })
+  assert.equal((await service.listHostGatewayDns())[0].installed, false)
+  await service.dispatchHostGatewayDns(deploy)
+  assert.equal(state().listenPortPersisted, true)
+  assert.equal((await service.listHostGatewayDns())[0].installed, true)
+  // The actual maintenance gate pauses installation, without remote writes.
+  node.host.securityHardening = { maintenance: { recipe: 'alpine-apparmor-grub-v1' } }
+  setState({ ...state(), installed: false, state: 'queued', retryAt: 0 })
+  await service.dispatchHostGatewayDns(async () => assert.fail('active or unproved maintenance must preserve remote material'))
+  assert.equal(state().state, 'queued'); assert.equal(state().code, 'GATEWAY_DNS_HOST_BUSY')
+  delete node.host.securityHardening
+  setState({ ...state(), retryAt: 0 })
+  await service.dispatchHostGatewayDns(deploy)
+  assert.equal(state().state, 'succeeded')
   // A crash after saving settings but before enqueue is recovered from storage.
   await endpoint.saveStableGatewayEndpoint({ hostname: 'third.example.com', port: 51820 }, 1, 'new.example.com')
   service = createService()
