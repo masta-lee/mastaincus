@@ -51,4 +51,10 @@ da607612源码CI49588810330已通过原repository/66installer/Python/DNS守卫�
 
 8c6bbdea的CI49592080008通过原repository/installer/DNS门槛后，新诊断明确临时SSHD缺/run/sshd。CI补root0755运行目录，私有SSHD按标准PAM检查系统账户、仍禁密码及交互登录，不改变任何账户凭据。原生成公钥和所有产品SSH/UDP期限保持；新Linux原生全部四场景又通过、网关原公钥保持。旧来源的已完成部分、失败日志与取消记录均保留，最终新SHA另验，不混为发行或生产通过。
 
+ee36967e最终分支CI49594593934为30/30，Ubuntu真实镜像测试在完整Running/原密码SSH/清理通过后触发15分钟取消，原日志已保留，仅重跑该项后同SHA全绿。已安全快进main并核远端，main CI49603743548另核。候选49594605382双构建、AMD263、两包独立原公钥签名/拒绝负控、各328源码/8ELF、完整gzip/tar/路径/权限/链接通过；AMD64包221787744B/SHA25669a354d4d29b48ebd376532c3f205d399482dc2968ba0911f6b706b4ef774119，ARM64包221094971B/SHA2566f692e611a6285ae4afc3928aff18c918cb84fee70201a2449cff34f4b8b2346。该候选为88成功、v14 ARM current-installer根回滚启动读者1失败、正式Release预期skip；不能宣称完整候选通过。
+
+该失败的原始12份快照中，第11份已实际记录同一后端invocation的启动脚本PID33732、native CLD_EXITED/0、完整单调开始/结束时间；当时状态仍start-post。第12份是同一MainPID33731/启动时间的active/running，后续daemon-reload清空了执行tuple。只修测试证据关联：完整成功退出须与后续同一invocation/MainPID/启动时间/重启计数、受保护unit与参数哈希的active快照匹配，并有两读之间的真实reload记录；仅有启动中成功退出、清零tuple或其他进程均不能通过。新增17组拒绝控制、原始未改ARM失败回执验证以及Linux完整repository守卫通过；产品协议、权限、签名、Root命令/单位、数据库与期限不变。修正后新SHA的源码/候选/正式与生产仍分别核，不以修复读者冒充旧运行成功。
+
+2026-12-16 owner明确完成后发布新版本、保障主控和其他宿主，继续完整门槛后正式v22及原授权正常主控更新、全池现用端口补齐/告警核验。专用本地PG55481在核真实data目录和端口后正常停止，原始证据保留；不删除缓存/备份或影响其他测试库。
+
 长期可售观察、实际OS重启、真实OSS/公网DNS/A整机完全失联、B1/ARM旧灾备、hold/72h/OCIWorker与整机可信边界保持，不由本批私有namespace或三台恢复代替。原始日志/密码/连接仅仓库外私有保存，禁止Git/CI/Release上传。

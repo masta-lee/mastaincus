@@ -724,6 +724,46 @@ for (const change of [
 const unstableExecution = structuredClone(recordedExecution)
 unstableExecution[1].stableInvocation = false
 assert.equal(hasRecordedRepositoryStartup(resetSnapshot, unstableExecution), false)
+const beforeActiveSnapshot = structuredClone(resetSnapshot)
+beforeActiveSnapshot.unit.NRestarts = 0
+const beforeActive = structuredClone(executionUnit)
+Object.assign(beforeActive, {ActiveState: 'activating', SubState: 'start-post', ActiveEnterTimestampMonotonic: 5, NRestarts: 0})
+const beforeActiveReports = [
+  {phase: 'current-startup-observer-ready', readonly: true, normalizer: executionNormalizer},
+  {phase: 'current-startup-observer-snapshot', stableInvocation: true, ordinal: 1,
+    realtimeMicroseconds: 120, monotonicNanoseconds: 32000, unit: beforeActive},
+  {phase: 'current-startup-observer-snapshot', stableInvocation: true, ordinal: 2,
+    realtimeMicroseconds: 140, monotonicNanoseconds: 34000, unit: beforeActiveSnapshot.unit},
+  {phase: 'current-startup-observer-manager-reload', realtimeMicroseconds: 130, messageSha256: 'e'.repeat(64)},
+  {phase: 'current-startup-observer-finished', readonly: true, snapshots: 2, normalizer: executionNormalizer}
+]
+assert.equal(hasCompletedRepositoryStartup({unit: beforeActive}), false, 'a pre-activation exit alone cannot prove active startup')
+assert.equal(hasRecordedRepositoryStartup(beforeActiveSnapshot, beforeActiveReports), true,
+  'a native successful exit before activation requires a later exact active invocation and intervening recorded reload')
+for (const mutate of [
+  (s, r) => {r.splice(3, 1)},
+  (s, r) => {r[1].unit.InvocationID = 'f'.repeat(32)},
+  (s, r) => {r[1].unit.MainPID = 8},
+  (s, r) => {r[1].unit.ExecStartPost[0].pid = 0},
+  (s, r) => {r[1].unit.ExecStartPost[0].exitStatus = 7},
+  (s, r) => {r[1].unit.ExecStartPost[0].stopMonotonicUsec = 31},
+  (s, r) => {r[1].unit.ExecStartPost[0].source = 'unknown-source'},
+  (s, r) => {r[1].unit.NRestarts = 1},
+  (s, r) => {r[1].unit.SubState = 'start-pre'},
+  (s, r) => {r[2].stableInvocation = false},
+  (s, r) => {r[2].unit.ActiveState = 'activating'},
+  (s, r) => {r[2].unit.MainPID = 8},
+  (s, r) => {r[2].unit.ActiveEnterTimestampMonotonic = 31},
+  (s, r) => {r[2].unit.FragmentPath[0].sha256 = 'f'.repeat(64)},
+  (s, r) => {r[2].unit.ExecStartPost[0].argumentsSha256 = 'f'.repeat(64)},
+  (s, r) => {r[3].realtimeMicroseconds = 119},
+  (s, r) => {r[3].realtimeMicroseconds = 141},
+]) {
+  const invalidSnapshot = structuredClone(beforeActiveSnapshot), invalidReports = structuredClone(beforeActiveReports)
+  mutate(invalidSnapshot, invalidReports)
+  assert.equal(hasRecordedRepositoryStartup(invalidSnapshot, invalidReports), false,
+    'an unmatched, unsuccessful, stale or unobserved pre-activation exit cannot complete startup evidence')
+}
 const partialSnapshot = structuredClone(completedSnapshot)
 partialSnapshot.unit.NRestarts = 0
 partialSnapshot.unit.ExecStartPost[0].startRealtimeUsec = 0

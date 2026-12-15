@@ -96,6 +96,43 @@ function observedCompletionAfterReload(sample, reports) {
   })
 }
 
+function recordedExitBeforeActivation(sample, unit, reports) {
+  const observed = sample?.unit
+  const entry = repositoryStartup(observed)
+  const positive = value => Number.isSafeInteger(value) && value > 0
+  if (sample?.stableInvocation !== true || observed?.ActiveState !== 'activating' ||
+      observed.SubState !== 'start-post' || observed.Result !== 'success' ||
+      !positive(sample.ordinal) || !positive(sample.realtimeMicroseconds) || !positive(sample.monotonicNanoseconds) ||
+      !Number.isSafeInteger(unit.NRestarts) || unit.NRestarts < 0 || observed.NRestarts !== unit.NRestarts ||
+      !entry || entry.ignoreErrors !== false || entry.source !== 'native-systemd-dbus-execution-tuple' ||
+      !executionFields.every(field => Number.isSafeInteger(entry[field]) && entry[field] >= 0) ||
+      entry.exitCode !== 1 || entry.exitStatus !== 0 || entry.pid <= 0 ||
+      entry.startRealtimeUsec <= 0 || entry.stopRealtimeUsec <= 0 ||
+      entry.startMonotonicUsec < unit.ExecMainStartTimestampMonotonic ||
+      entry.stopMonotonicUsec < entry.startMonotonicUsec || entry.stopMonotonicUsec > unit.ActiveEnterTimestampMonotonic ||
+      sample.realtimeMicroseconds < entry.stopRealtimeUsec || sample.monotonicNanoseconds < entry.stopMonotonicUsec * 1000) return false
+  // Join the native successful exit to a later, stable active observation of
+  // this exact invocation. The recorded reload must separate both reads; a
+  // cleared tuple or a successful exit from a different backend proves nothing.
+  return reports.some(after => {
+    const active = after?.unit
+    const reset = repositoryStartup(active)
+    if (after?.phase !== 'current-startup-observer-snapshot' || after.stableInvocation !== true ||
+        !positive(after.ordinal) || after.ordinal <= sample.ordinal ||
+        !positive(after.realtimeMicroseconds) || !positive(after.monotonicNanoseconds) ||
+        after.realtimeMicroseconds < sample.realtimeMicroseconds || after.monotonicNanoseconds < sample.monotonicNanoseconds ||
+        !activeInvocation(active) || active.InvocationID !== unit.InvocationID || active.MainPID !== unit.MainPID ||
+        active.ExecMainStartTimestampMonotonic !== unit.ExecMainStartTimestampMonotonic ||
+        active.ActiveEnterTimestampMonotonic !== unit.ActiveEnterTimestampMonotonic || active.NRestarts !== unit.NRestarts ||
+        !sameProtectedFiles(active.FragmentPath, unit.FragmentPath) || !sameProtectedFiles(active.DropInPaths, unit.DropInPaths) ||
+        !reset || reset.ignoreErrors !== false || reset.source !== 'native-systemd-dbus-execution-tuple' ||
+        reset.argumentsSha256 !== entry.argumentsSha256 || !executionFields.every(field => reset[field] === 0)) return false
+    return reports.some(reload => reload?.phase === 'current-startup-observer-manager-reload' &&
+      positive(reload.realtimeMicroseconds) && /^[a-f0-9]{64}$/.test(reload.messageSha256 || '') &&
+      reload.realtimeMicroseconds >= sample.realtimeMicroseconds && reload.realtimeMicroseconds <= after.realtimeMicroseconds)
+  })
+}
+
 export function hasRecordedRepositoryStartup(snapshot, reports) {
   const unit = snapshot?.unit
   const current = repositoryStartup(unit)
@@ -117,12 +154,13 @@ export function hasRecordedRepositoryStartup(snapshot, reports) {
   return samples.some(sample => {
     const observed = sample.unit
     const entry = repositoryStartup(observed)
+    const beforeActivation = cleared && recordedExitBeforeActivation(sample, unit, reports)
     return sample.stableInvocation === true &&
-      (hasCompletedRepositoryStartup(sample) || observedCompletionAfterReload(sample, reports)) &&
+      (hasCompletedRepositoryStartup(sample) || observedCompletionAfterReload(sample, reports) || beforeActivation) &&
       (cleared || executionFields.every(field => entry?.[field] === current[field])) &&
       observed.InvocationID === unit.InvocationID && observed.MainPID === unit.MainPID &&
       observed.ExecMainStartTimestampMonotonic === unit.ExecMainStartTimestampMonotonic &&
-      observed.ActiveEnterTimestampMonotonic === unit.ActiveEnterTimestampMonotonic &&
+      (beforeActivation || observed.ActiveEnterTimestampMonotonic === unit.ActiveEnterTimestampMonotonic) &&
       sameProtectedFiles(observed.FragmentPath, unit.FragmentPath) &&
       sameProtectedFiles(observed.DropInPaths, unit.DropInPaths) &&
       /^[a-f0-9]{64}$/.test(entry.argumentsSha256 || '') && entry.argumentsSha256 === current.argumentsSha256
