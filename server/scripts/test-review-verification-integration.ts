@@ -17,7 +17,12 @@ const registrationEmail = `register-${email}`
 const registrationIds: number[] = []
 try {
   const generated = await Promise.all(Array.from({ length: 12 }, (_, i) => createVerificationCode(i % 2 ? email.toUpperCase() : email, 'register')))
-  assert.equal(generated.filter(Boolean).length, 5, 'parallel requests share the per-email hourly budget')
+  assert.equal(generated.filter(Boolean).length, 1, 'parallel requests share the per-email 60-second interval')
+  assert.equal(await createVerificationCode(email, 'password_reset'), null, 'changing purpose cannot evade the send interval')
+  for (let sent = 1; sent < 5; sent++) {
+    await prisma.emailVerificationCode.updateMany({ where: { email }, data: { createdAt: new Date(Date.now() - 61000) } })
+    assert.ok(await createVerificationCode(email, 'register'), 'another code is allowed after the interval')
+  }
   assert.equal(await prisma.emailVerificationCode.count({ where: { email } }), 5)
   assert.equal(await createVerificationCode(email, 'password_reset'), null, 'changing purpose cannot evade the send budget')
   const pending = await prisma.emailVerificationCode.findFirstOrThrow({ where: { email, expiresAt: { gt: new Date() } } })
@@ -63,6 +68,7 @@ try {
   const claims = await Promise.all(Array.from({ length: 8 }, () => claimOperationVerificationRequirement(user.id, 'change_password', undefined, verificationActor)))
   assert.equal(claims.filter(result => result.verified).length, 1)
   await prisma.user.update({ where: { id: user.id }, data: { email: replay, twoFactorEnabled: true, twoFactorSecret: 'fixture-secret', twoFactorRecoveryCodes: 'fixture-codes' } })
+  await prisma.emailVerificationCode.updateMany({ where: { email: replay }, data: { createdAt: new Date(Date.now() - 61000) } })
   const resetCode = await createVerificationCode(replay, 'password_reset')
   assert.ok(resetCode)
   const resetState = await get2FAMutationState(user.id)

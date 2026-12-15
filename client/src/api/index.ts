@@ -271,9 +271,9 @@ const api = {
       http.post('/auth/login', { username, password, totpCode, recoveryCode, turnstileToken } as LoginRequest & { totpCode?: string; recoveryCode?: string; turnstileToken?: string }),
     register: (data: RegisterRequest & { emailCode?: string }): Promise<RegisterResponse> =>
       http.post('/auth/register', data),
-    sendVerificationCode: (email: string, turnstileToken?: string): Promise<{ message: string; expiresAt: string }> =>
+    sendVerificationCode: (email: string, turnstileToken?: string): Promise<{ message: string; expiresAt: string; retryAfterSeconds?: number }> =>
       http.post('/auth/send-verification-code', { email, turnstileToken }),
-    sendForgotPasswordCode: (email: string, turnstileToken?: string): Promise<{ message: string; expiresAt: string }> =>
+    sendForgotPasswordCode: (email: string, turnstileToken?: string): Promise<{ message: string; expiresAt: string; retryAfterSeconds?: number }> =>
       http.post('/auth/forgot-password/send-code', { email, turnstileToken }),
     resetPassword: (email: string, code: string, password: string, turnstileToken?: string): Promise<{ message: string; twoFactorDisabled: boolean }> =>
       http.post('/auth/forgot-password/reset', { email, code, password, turnstileToken }),

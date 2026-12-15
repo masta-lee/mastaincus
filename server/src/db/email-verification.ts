@@ -14,6 +14,7 @@ const CODE_EXPIRATION_MINUTES = 10
 
 // Rate limit: max codes per email per hour
 const MAX_CODES_PER_HOUR = 5
+export const VERIFICATION_SEND_INTERVAL_SECONDS = 60
 const MAX_VERIFICATION_ATTEMPTS = 5
 
 function purposeWhere(purpose: EmailVerificationPurpose) {
@@ -67,6 +68,14 @@ export async function createVerificationCode(
             return null // Rate limited
         }
 
+        const latest = await tx.emailVerificationCode.findFirst({
+            where: { email: normalizedEmail }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            select: { createdAt: true }
+        })
+        if (latest && now.getTime() - latest.createdAt.getTime() < VERIFICATION_SEND_INTERVAL_SECONDS * 1000) {
+            return null
+        }
+
         // Expire existing pending codes so only the newest code works while recent rows remain for rate limiting.
         await tx.emailVerificationCode.updateMany({
             where: {
@@ -93,6 +102,19 @@ export async function createVerificationCode(
 
         return { code, expiresAt }
     })
+}
+
+/** Return the remaining recipient wait, retaining the same cross-purpose history. */
+export async function verificationSendRetryAfter(email: string): Promise<number> {
+    const now = Date.now()
+    const rows = await prisma.emailVerificationCode.findMany({
+        where: { email: email.toLowerCase().trim(), createdAt: { gte: new Date(now - 3600000) } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { createdAt: true }
+    })
+    const latest = rows[rows.length - 1]
+    const cooldown = latest ? latest.createdAt.getTime() + VERIFICATION_SEND_INTERVAL_SECONDS * 1000 - now : 0
+    const hourly = rows.length >= MAX_CODES_PER_HOUR ? rows[rows.length - MAX_CODES_PER_HOUR].createdAt.getTime() + 3600000 - now : 0
+    return Math.max(1, Math.min(3600, Math.ceil(Math.max(cooldown, hourly) / 1000)))
 }
 
 /**

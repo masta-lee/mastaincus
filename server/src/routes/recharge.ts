@@ -47,9 +47,9 @@ import {
   type UpayProOrder
 } from '../lib/upaypro.js'
 import {
-  buildRechargeProviderConfigSnapshot,
-  resolveRechargeProviderConfigSnapshot
+  buildRechargeProviderConfigSnapshot
 } from '../lib/recharge-provider-snapshot.js'
+import { resolveAuditedRechargeProviderConfig, type RechargeSnapshotAudit } from '../lib/recharge-provider-snapshot-audit.js'
 import { createLog } from '../db/logs.js'
 import { prisma } from '../db/prisma.js'
 import { sendNotification } from '../lib/notifier.js'
@@ -174,7 +174,18 @@ function parsePositiveJsonMoney(value: unknown): number | null {
     return null
   }
 
-  return value
+  return db.isSupportedRechargeMoney(value) ? value : null
+}
+
+function normalizeRechargeRequestBody(value: unknown): Record<string, unknown> | null {
+  // Repay's payment method is optional; an omitted body uses the saved method.
+  if (value === undefined) return {}
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : null
+}
+
+function recordRechargeInputRejected(userId: number, reason: string): void {
+  void createLog(userId, 'security', 'recharge.input_rejected', `Recharge input rejected: ${reason}`, 'warning')
 }
 
 function parseOptionalPositiveInteger(value: string | undefined, fallback: number): number {
@@ -530,12 +541,13 @@ function getHeleketStatusMessage(status: string): string {
   return getHeleketStatusDescription(status)
 }
 
-function resolveRechargeProviderConfig(
+async function resolveRechargeProviderConfig(
   providerType: string,
   currentConfig: Record<string, unknown>,
-  snapshotValue: unknown
-): { config: Record<string, unknown>; source: 'snapshot' | 'provider' } {
-  return resolveRechargeProviderConfigSnapshot(providerType, currentConfig, snapshotValue)
+  snapshotValue: unknown,
+  audit: RechargeSnapshotAudit
+): Promise<{ config: Record<string, unknown>; source: 'snapshot' | 'provider' }> {
+  return resolveAuditedRechargeProviderConfig(providerType, currentConfig, snapshotValue, audit)
 }
 
 function buildRechargeRecordView(record: {
@@ -1023,7 +1035,12 @@ export default async function rechargeRoutes(app: FastifyInstance): Promise<void
       }
 
       const user = request.user!
-      const { providerId, amount, paymentMethod, creditTarget: creditTargetInput, requestId } = request.body as {
+      const body = normalizeRechargeRequestBody(request.body)
+      if (!body) {
+        recordRechargeInputRejected(user.id, 'INVALID_BODY')
+        return reply.status(400).send({ error: '充值参数无效' })
+      }
+      const { providerId, amount, paymentMethod, creditTarget: creditTargetInput, requestId } = body as {
         providerId: unknown
         amount: unknown
         paymentMethod?: string  // 支付方式：alipay, wxpay 等
@@ -1035,6 +1052,7 @@ export default async function rechargeRoutes(app: FastifyInstance): Promise<void
       const rechargeAmount = parsePositiveJsonMoney(amount)
       const creditTarget = creditTargetInput === undefined ? null : parsePositiveJsonMoney(creditTargetInput)
       if (creditTargetInput !== undefined && creditTarget === null) {
+        recordRechargeInputRejected(user.id, 'INVALID_CREDIT_TARGET')
         return reply.status(400).send({ error: '充值金额无效' })
       }
 
@@ -1044,6 +1062,7 @@ export default async function rechargeRoutes(app: FastifyInstance): Promise<void
       }
 
       if (rechargeAmount === null) {
+        recordRechargeInputRejected(user.id, 'INVALID_AMOUNT')
         return reply.status(400).send({ error: '充值金额无效' })
       }
 
@@ -1111,6 +1130,11 @@ export default async function rechargeRoutes(app: FastifyInstance): Promise<void
           '拒绝创建实际到账金额无效的充值订单'
         )
         return reply.status(400).send({ error: '充值金额扣除手续费后必须大于 0 元' })
+      }
+      if (!db.isSupportedRechargeMoney(fee, true) || !db.isSupportedRechargeMoney(actualAmount) ||
+          !db.isSupportedRechargeMoney(payableAmount)) {
+        recordRechargeInputRejected(user.id, 'DERIVED_AMOUNT_OUT_OF_RANGE')
+        return reply.status(400).send({ error: '充值金额或手续费超出支持范围' })
       }
       const expiredAt = getRechargeOrderExpiryAt(provider.type, providerConfig)
       const orderNo = db.generateOrderNo()
@@ -1368,7 +1392,16 @@ export default async function rechargeRoutes(app: FastifyInstance): Promise<void
 
       const user = request.user!
       const { orderNo } = request.params as { orderNo: string }
-      const { paymentMethod } = request.body as { paymentMethod?: string }
+      const body = normalizeRechargeRequestBody(request.body)
+      if (!body) {
+        recordRechargeInputRejected(user.id, 'INVALID_REPAY_BODY')
+        return reply.status(400).send({ error: '支付参数无效' })
+      }
+      const { paymentMethod } = body
+      if (paymentMethod !== undefined && (typeof paymentMethod !== 'string' || paymentMethod.length > 100)) {
+        recordRechargeInputRejected(user.id, 'INVALID_PAYMENT_METHOD')
+        return reply.status(400).send({ error: '支付方式无效' })
+      }
 
       const record = await db.getRechargeRecordByOrderNo(orderNo)
       if (!record) {
@@ -1401,10 +1434,11 @@ export default async function rechargeRoutes(app: FastifyInstance): Promise<void
       const providerConfig = typeof provider.config === 'string'
         ? JSON.parse(provider.config)
         : (provider.config || {}) as Record<string, unknown>
-      const { config: effectiveProviderConfig } = resolveRechargeProviderConfig(
+      const { config: effectiveProviderConfig } = await resolveRechargeProviderConfig(
         provider.type,
         providerConfig,
-        (record as any).providerConfigSnapshot
+        (record as any).providerConfigSnapshot,
+        { request, providerId: provider.id, recordId: record.id, operation: 'repay' }
       )
       const providerValidation = await validateActiveRechargeProviderRuntime({ type: provider.type, config: effectiveProviderConfig })
       if (!providerValidation.valid) {
@@ -1484,6 +1518,12 @@ export default async function rechargeRoutes(app: FastifyInstance): Promise<void
 
       if (paymentAttempt) {
         paymentDetails = mergeRechargePaymentAttempt(paymentDetails, paymentAttempt)
+      }
+
+      if (!db.isSupportedRechargeMoney(rechargeAmount) || !db.isSupportedRechargeMoney(fee, true) ||
+          !db.isSupportedRechargeMoney(actualAmount) || !db.isSupportedRechargeMoney(payableAmount)) {
+        recordRechargeInputRejected(user.id, 'REPAY_AMOUNT_OUT_OF_RANGE')
+        return reply.status(400).send({ error: '充值金额或手续费超出支持范围' })
       }
 
       let payUrl: string | null = null
@@ -1649,10 +1689,11 @@ export default async function rechargeRoutes(app: FastifyInstance): Promise<void
       const config = typeof provider.config === 'string'
         ? JSON.parse(provider.config)
         : (provider.config || {}) as Record<string, unknown>
-      const { config: effectiveConfig } = resolveRechargeProviderConfig(
+      const { config: effectiveConfig } = await resolveRechargeProviderConfig(
         provider.type,
         config,
-        (record as any).providerConfigSnapshot
+        (record as any).providerConfigSnapshot,
+        { request, providerId: provider.id, recordId: record.id, operation: 'verify' }
       )
 
       const rechargeAmount = Number(record.amount)
@@ -2555,7 +2596,12 @@ export default async function rechargeRoutes(app: FastifyInstance): Promise<void
   }, async (request, reply) => {
     try {
       const { orderNo } = request.params as { orderNo: string }
-      const { tradeNo: rawTradeNo, actualAmount: rawActualAmount } = request.body as {
+      const body = normalizeRechargeRequestBody(request.body)
+      if (!body) {
+        recordRechargeInputRejected(request.user!.id, 'INVALID_COMPLETION_BODY')
+        return reply.status(400).send({ error: '充值参数无效' })
+      }
+      const { tradeNo: rawTradeNo, actualAmount: rawActualAmount } = body as {
         tradeNo?: unknown
         actualAmount?: unknown
       }
@@ -2619,7 +2665,12 @@ export default async function rechargeRoutes(app: FastifyInstance): Promise<void
   }, async (request, reply) => {
     try {
       const { orderNo } = request.params as { orderNo: string }
-      const { reason: rawReason } = request.body as { reason?: unknown }
+      const body = normalizeRechargeRequestBody(request.body)
+      if (!body) {
+        recordRechargeInputRejected(request.user!.id, 'INVALID_FAILURE_BODY')
+        return reply.status(400).send({ error: '充值参数无效' })
+      }
+      const { reason: rawReason } = body as { reason?: unknown }
       const reason = normalizeOptionalTrimmedString(rawReason, MAX_RECHARGE_ADMIN_REASON_LENGTH)
       if (reason === null) {
         return reply.status(400).send({ error: '失败原因格式无效或过长' })
@@ -2705,10 +2756,11 @@ export default async function rechargeRoutes(app: FastifyInstance): Promise<void
     const preliminaryRecord = preliminaryOrderNo
       ? await db.getRechargeRecordByOrderNo(preliminaryOrderNo)
       : null
-    const { config, source: configSource } = resolveRechargeProviderConfig(
+    const { config, source: configSource } = await resolveRechargeProviderConfig(
       provider.type,
       currentConfig,
-      (preliminaryRecord as any)?.providerConfigSnapshot
+      (preliminaryRecord as any)?.providerConfigSnapshot,
+      { request, providerId: provider.id, recordId: preliminaryRecord?.id ?? null, operation: 'callback' }
     )
     const providerValidation = validateActiveRechargeProvider({ type: provider.type, config })
     if (!providerValidation.valid) {

@@ -12,6 +12,7 @@ import type { NotificationChannel } from '../types/database.js'
 import { assertSafeWebhookUrl, OutboundTargetValidationError } from '../lib/outbound-security.js'
 import { NotificationChannelMutationError } from '../db/notifications.js'
 import { openNotificationConfig } from '../lib/notification-config.js'
+import { recordConnectionTest } from '../lib/connection-test-audit.js'
 
 const telegramBotTokenPattern = /^[1-9]\d{5,19}:[A-Za-z0-9_-]{20,}$/
 const telegramChatIdPattern = /^-?\d{1,20}$|^@[A-Za-z0-9_]{5,32}$/
@@ -385,7 +386,14 @@ export default async function notificationRoutes(fastify: FastifyInstance) {
       return reply.code(403).send(apiError(ErrorCode.FORBIDDEN))
     }
 
-    const result = await testNotificationChannel(channel as NotificationChannel)
+    let result
+    try { result = await testNotificationChannel(channel as NotificationChannel) }
+    catch (error) {
+      await recordConnectionTest(request, 'notification', channelId, channel.type, 500, 'TEST_FAILED')
+      throw error
+    }
+    await recordConnectionTest(request, 'notification', channelId, channel.type,
+      result.success ? 200 : 400, result.success ? 'OK' : 'TEST_FAILED')
 
     if (result.success) {
       return { message: 'Test notification sent' }

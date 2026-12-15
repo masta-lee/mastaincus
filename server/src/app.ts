@@ -78,7 +78,9 @@ import {
 // 导入速率限制配置
 import {
   globalRateLimit,
-  findRateLimitRule,
+  configuredRateLimitKey,
+  configuredRateLimitError,
+  isPublicVerificationRequest,
   applyConfiguredRouteRateLimits,
   isWhitelisted,
   printRateLimitSummary
@@ -179,7 +181,14 @@ const fastify = Fastify({
 // 自定义 schema 验证错误处理，返回友好的错误信息
 import type { FastifyError } from 'fastify'
 
-fastify.setErrorHandler((error: FastifyError, _request, reply) => {
+fastify.setErrorHandler((error: FastifyError, request, reply) => {
+  if (error.code === 'RATE_LIMIT_EXCEEDED' && isPublicVerificationRequest(request)) {
+    const wait = Number(reply.getHeader('retry-after'))
+    const retryAfterSeconds = Number.isFinite(wait) && wait > 0 ? Math.min(3600, Math.ceil(wait)) : 60
+    return reply.code(429).header('Retry-After', String(retryAfterSeconds)).send({
+      code: 'TOO_MANY_VERIFICATION_REQUESTS', error: 'Too many verification requests, please try again later', retryAfterSeconds
+    })
+  }
   if ((error as FastifyError & { code?: string }).code === 'FST_REQ_FILE_TOO_LARGE') {
     return reply.code(413).send({
       error: 'Uploaded file is too large',
@@ -346,25 +355,8 @@ await fastify.register(rateLimit, {
   global: true,
   max: globalRateLimit.max,
   timeWindow: globalRateLimit.timeWindow,
-  keyGenerator: (request) => {
-    // 使用 IP + 路径作为限制键，实现接口级别限制
-    const rule = findRateLimitRule(request.url, request.method)
-    if (rule) {
-      return `${request.ip}:${rule.path}`
-    }
-    return request.ip
-  },
-  errorResponseBuilder: (_request, context) => {
-    const error = new Error('Too many requests, please try again later') as Error & {
-      statusCode?: number
-      code?: string
-      retryAfter?: string
-    }
-    error.statusCode = context.statusCode
-    error.code = 'RATE_LIMIT_EXCEEDED'
-    error.retryAfter = context.after
-    return error
-  },
+  keyGenerator: configuredRateLimitKey,
+  errorResponseBuilder: configuredRateLimitError,
   // 跳过白名单路径和非 API 请求
   allowList: (request) => {
     if (!request.url.startsWith('/api/')) {

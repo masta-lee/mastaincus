@@ -50,6 +50,11 @@ environment:
  * 新增守卫若不属于这一类，请加进根 package.json 的 `testGuards`，不要加到这里。
  */
 const EXCLUDED_FROM_SUITE = new Map([
+  ['test:verification-hardening-browser', 'requires Chrome/Edge and local Vite; real register/reset duplicate/cooldown/429/stale-email/tab-resume/unmount/resend behavior, three languages/widths and both themes'],
+  ['test:password-login-hardening', 'requires isolated local *_pool_test PostgreSQL; actual HTTP/row-lock login, durable MFA replay, separate-process restart and session-storage rollback'],
+  ['test:public-verification-hardening', 'requires isolated local *_pool_test PostgreSQL; real public auth routes with in-memory SMTP boundary, neutral receipts, recipient cooldown/quota and bounded delivery'],
+  ['test:recharge-input-hardening', 'requires isolated local *_pool_test PostgreSQL; actual recharge/repay/admin input boundaries, gross-up/derived capacity, unchanged ledger and attributable invalid snapshot rejection'],
+  ['test:connection-test-audit', 'requires isolated local *_pool_test PostgreSQL; real owner-gated storage/notification tests, bounded storage concurrency, original private-target guard and controlled audit'],
   ['test:repository-startup-normalizer', 'requires native Linux root; actual fixed-path-mapped metadata normalizer in private roots, pre-seal upgrade states and optional authenticated original archive; run in both release architectures'],
   ['test:security-csp-browser', 'requires both built frontend entries and Chrome; actual CSP headers, three locales, working login/theme and inline script rejection'],
   ['test:smtp-security-transport', 'requires disposable local TCP/TLS SMTP listeners and OpenSSL; actual delivery, bad certificate and downgrade rejection, no file/URL access'],

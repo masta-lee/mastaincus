@@ -6,6 +6,11 @@
   "main": "dist/app.js",
   "types": "dist/app.d.ts",
   "scripts": {
+    "test:password-login-hardening": "node --import tsx scripts/test-password-login-hardening.ts",
+    "test:public-verification-hardening": "node --import tsx scripts/test-public-verification-hardening.ts",
+    "test:recharge-input-hardening": "node --import tsx scripts/test-recharge-input-hardening.ts",
+    "test:connection-test-audit": "node --import tsx scripts/test-connection-test-audit.ts",
+    "test:verification-hardening-browser": "node ../scripts/test-verification-hardening-browser.mjs",
     "test:financial-integrity-guards": "node --import tsx scripts/test-financial-integrity-guards.ts",
     "test:financial-integrity": "node --import tsx scripts/test-financial-integrity.ts",
     "test:resource-size": "node --import tsx scripts/test-resource-size.ts",

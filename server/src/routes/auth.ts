@@ -1,11 +1,12 @@
 import { recoveryHeld, BackupError } from '../services/platform-backup-core.js'
-import { recoveryOperator, recoveryOperatorPayload, authenticateRecoveryOperator } from '../services/platform-recovery-operator.js'
+import { recoveryOperatorPayload, authenticateRecoveryOperator } from '../services/platform-recovery-operator.js'
 /**
  * 认证路由
  */
 
 // @ts-ignore - bcryptjs has its own types
 import bcrypt from 'bcryptjs'
+import { randomBytes } from 'node:crypto'
 import { nanoid } from 'nanoid'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import * as db from '../db/index.js'
@@ -39,9 +40,11 @@ import type { LoginRequest, RegisterRequest } from '../types/api.js'
 import { apiError, ErrorCode } from '../lib/errors.js'
 import { FinancialIntegrityError } from '../lib/financial-integrity.js'
 import { AuthenticationIntegrityError } from '../lib/authentication-integrity.js'
+import { completePasswordLogin, PasswordLoginProofExpiredError } from '../lib/password-login.js'
 import { turnstileVerifier, registrationTurnstileVerifier } from '../lib/turnstile.js'
 import { isSmtpEnabled, sendVerificationEmail, sendLoginAlertEmail, sendFreeSiteRegisterGiftEmail } from '../lib/mailer.js'
-import { createVerificationCode } from '../db/email-verification.js'
+import { createVerificationCode, verificationSendRetryAfter, VERIFICATION_SEND_INTERVAL_SECONDS } from '../db/email-verification.js'
+import { reserveVerificationDelivery } from '../lib/verification-delivery.js'
 import { validateEmailDomain } from '../lib/email-domain.js'
 import {
     claimOperationVerificationRequirement
@@ -66,6 +69,8 @@ import {
 
 const POSITIVE_INTEGER_PATTERN = /^[1-9]\d*$/
 const LOGIN_IDENTIFIER_MAX_LENGTH = 254
+// Give unknown identifiers the same password work without exposing a usable account.
+const dummyPasswordHash = bcrypt.hash(randomBytes(32).toString('hex'), 12)
 
 function parsePositiveInteger(value: string | undefined, fallback: number): number {
   if (!value || !POSITIVE_INTEGER_PATTERN.test(value)) {
@@ -115,6 +120,51 @@ async function buildAuthUserPayload(user: {
 }
 
 export default async function authRoutes(fastify: FastifyInstance) {
+  async function requestPublicVerificationEmail(
+    email: string, purpose: 'register' | 'password_reset', request: FastifyRequest, reply: FastifyReply
+  ) {
+    const startedAt = Date.now()
+    const requestId = /^[a-zA-Z0-9-]{1,80}$/.test(String(request.id)) ? String(request.id) : 'unavailable'
+    const reservation = reserveVerificationDelivery()
+    if (!reservation) return reply.code(503).send({ code: 'VERIFICATION_SERVICE_BUSY', error: 'Verification service is busy; retry shortly' })
+    try {
+      const user = await db.findUserByEmail(email)
+      // Both known and unknown addresses retain identical cooldown/quota history.
+      const result = purpose === 'register'
+        ? await createVerificationCode(email, 'register')
+        : await createVerificationCode(email, 'password_reset')
+      if (!result) {
+        const retryAfterSeconds = await verificationSendRetryAfter(email)
+        reservation.release()
+        await new Promise(resolve => setTimeout(resolve, Math.max(0, 150 - (Date.now() - startedAt))))
+        return reply.code(429).header('Retry-After', String(retryAfterSeconds)).send({
+          ...apiError(ErrorCode.TOO_MANY_VERIFICATION_REQUESTS), retryAfterSeconds
+        })
+      }
+      const shouldSend = purpose === 'register' ? !user : !!user && user.status !== 'banned'
+      reservation.run(async () => {
+        let outcome = 'suppressed'
+        if (shouldSend) {
+          try {
+            const sent = await sendVerificationEmail(email, result.code, 10,
+              purpose === 'password_reset' ? 'reset_password' : 'register')
+            outcome = sent.success ? 'sent' : 'failed'
+          } catch { outcome = 'failed' }
+        }
+        await createLog(null, 'security', 'auth.verification_delivery',
+          `Email verification ${purpose}: ${outcome} [request: ${requestId}] [IP: ${request.ip}]`,
+          outcome === 'failed' ? 'failed' : 'success')
+      })
+      // SMTP duration and account eligibility cannot change this response.
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, 150 - (Date.now() - startedAt))))
+      return { message: 'Verification request accepted',
+        expiresAt: new Date(startedAt + 600000).toISOString(), retryAfterSeconds: VERIFICATION_SEND_INTERVAL_SECONDS }
+    } catch (error) {
+      reservation.release()
+      throw error
+    }
+  }
+
   async function ensureRegistrationEnabled(reply: FastifyReply): Promise<boolean> {
     const registrationEnabled = await db.isRegistrationEnabled()
     if (!registrationEnabled) {
@@ -135,28 +185,10 @@ export default async function authRoutes(fastify: FastifyInstance) {
         }
       }
     }
-  }, async (request: FastifyRequest<{ Body: { username: string } }>, _reply: FastifyReply) => {
-    const { username } = request.body
-    if (recoveryHeld()) {
-      const operator = await recoveryOperator()
-      return { requires2FA: username === operator.username && !!operator.mfa }
-    }
-
-    // 查询用户（支持用户名或邮箱）
-    const user = await db.findUserByUsernameOrEmail(username)
-    if (!user) {
-      // 为了安全，不透露用户是否存在，统一返回不需要2FA
-      return { requires2FA: false }
-    }
-
-    if (user.status === 'banned') {
-      // 封禁账号也不暴露 2FA 配置，真正登录时会返回封禁错误。
-      return { requires2FA: false }
-    }
-
-    // 检查是否启用了 2FA
-    const twoFAEnabled = await db.is2FAEnabled(user.id)
-    return { requires2FA: twoFAEnabled }
+  }, async () => {
+    // Keep the legacy shape without revealing an account's existence or MFA.
+    // Password login requests MFA only after a correct password.
+    return { requires2FA: false }
   })
 
   // 用户登录 (支持 2FA)
@@ -211,6 +243,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
     }
 
     if (!user) {
+      await bcrypt.compare(password, await dummyPasswordHash)
       request.log.debug({ username }, '[login] 用户不存在')
       recordLoginFailure(clientIp, username.toLowerCase().trim())
       await logSecurityEvent(SecurityEventType.LOGIN_FAILED, null, {
@@ -222,28 +255,9 @@ export default async function authRoutes(fastify: FastifyInstance) {
     }
     request.log.debug({ userId: user.id, username: user.username, status: user.status }, '[login] 找到用户')
 
-    // 检查账户状态
-    if (user.status === 'banned') {
-      await logSecurityEvent(SecurityEventType.LOGIN_FAILED, user.id, {
-        ip: clientIp,
-        username,
-        reason: 'Account banned'
-      })
-      // 如果有封禁原因，返回该原因
-      if (user.ban_reason) {
-        return reply.code(403).send({
-          error: user.ban_reason,
-          code: ErrorCode.ACCOUNT_BANNED
-        })
-      }
-      return reply.code(403).send(apiError(ErrorCode.ACCOUNT_BANNED))
-    }
-
     // 验证密码
     request.log.debug({
-      passwordLength: password?.length,
-      hashPrefix: user.password_hash?.substring(0, 10),
-      hashLength: user.password_hash?.length
+      passwordLength: password?.length
     }, '[login] 开始验证密码')
 
     const validPassword = await bcrypt.compare(password, user.password_hash)
@@ -260,82 +274,57 @@ export default async function authRoutes(fastify: FastifyInstance) {
       return reply.code(401).send(apiError(ErrorCode.INVALID_CREDENTIALS))
     }
 
-    // 检查是否启用了 2FA
-    const twoFAEnabled = await db.is2FAEnabled(user.id)
-    if (twoFAEnabled) {
-      // 用户启用了2FA，必须提供验证码或恢复码
-      if (!totpCode && !recoveryCode) {
+    // A correct password may reveal this account's own ban reason.
+    if (user.status === 'banned') {
+      await logSecurityEvent(SecurityEventType.LOGIN_FAILED, user.id, {
+        ip: clientIp, username: user.username, reason: 'Account banned'
+      })
+      return reply.code(403).send(user.ban_reason
+        ? { error: user.ban_reason, code: ErrorCode.ACCOUNT_BANNED }
+        : apiError(ErrorCode.ACCOUNT_BANNED))
+    }
+
+    const userAgent = request.headers['user-agent'] || 'unknown'
+    let loginSession
+    try {
+      loginSession = await completePasswordLogin({
+        id: user.id, username: user.username, role: user.role, email: user.email,
+        passwordHash: user.password_hash, identifier: username
+      }, { totpCode, recoveryCode }, { ip: clientIp, userAgent })
+    } catch (error) {
+      if (error instanceof PasswordLoginProofExpiredError) {
         recordLoginFailure(clientIp, `user:${user.id}`)
         await logSecurityEvent(SecurityEventType.LOGIN_FAILED, user.id, {
-          ip: clientIp,
-          username: user.username,
-          reason: '2FA required but not provided'
-        })
-        return reply.code(401).send(apiError(ErrorCode.TWO_FA_REQUIRED))
-      }
-
-      let verified = false
-
-      // 优先验证 TOTP 码
-      if (totpCode) {
-        const secret = await db.get2FASecret(user.id)
-        if (secret) {
-          const decryptedSecret = decryptSensitiveDataStrict(secret)
-          if (decryptedSecret && verify2FAToken(totpCode, decryptedSecret)) {
-            verified = true
-          }
-        }
-      }
-
-      // 如果 TOTP 验证失败，尝试恢复码
-      if (!verified && recoveryCode) {
-        const recoveryState = await db.get2FAMutationState(user.id)
-        const encryptedCodes = recoveryState?.twoFactorRecoveryCodes
-        if (encryptedCodes) {
-          const codes = readRecoveryCodeHashes(encryptedCodes)
-          if (codes) {
-            try {
-              const { createHash } = await import('node:crypto')
-              const codeIndex = codes.indexOf(createHash('sha256').update(recoveryCode.toUpperCase()).digest('hex'))
-              if (codeIndex !== -1) {
-                // 恢复码有效，移除已使用的恢复码
-                codes.splice(codeIndex, 1)
-                const newEncryptedCodes = encryptSensitiveData(JSON.stringify({ version: 1, hashes: codes }))
-                verified = Boolean(recoveryState && recoveryState.twoFactorEnabled &&
-                  recoveryState.passwordHash === user.password_hash &&
-                  await db.replace2FAStateIfCurrent(recoveryState, { twoFactorRecoveryCodes: newEncryptedCodes }))
-
-                if (verified) await logSecurityEvent(SecurityEventType.LOGIN_SUCCESS, user.id, {
-                  ip: clientIp,
-                  username,
-                  reason: `Used recovery code, ${codes.length} remaining`
-                })
-              }
-            } catch {
-              // JSON 解析失败，忽略
-            }
-          }
-        }
-      }
-
-      if (!verified) {
-        // 使用用户ID进行锁定，确保无论使用用户名还是邮箱登录，都能正确锁定
-        recordLoginFailure(clientIp, `user:${user.id}`)
-        await logSecurityEvent(SecurityEventType.LOGIN_FAILED, user.id, {
-          ip: clientIp,
-          username: user.username,
-          reason: 'Invalid 2FA code or recovery code'
+          ip: clientIp, username: user.username, reason: 'Login TOTP expired while creating session'
         })
         return reply.code(401).send(apiError(ErrorCode.INVALID_2FA_CODE))
       }
+      if (error instanceof AuthenticationIntegrityError || error instanceof FinancialIntegrityError) {
+        return reply.code(401).send({ code: 'AUTHENTICATION_INTEGRITY_FAILED', error: 'Authentication integrity validation failed' })
+      }
+      request.log.error({ code: 'AUTH_SERVICE_UNAVAILABLE' }, 'Login session creation unavailable')
+      return reply.code(503).send({ code: 'AUTH_SERVICE_UNAVAILABLE', error: 'Authentication service temporarily unavailable' })
     }
-    // 如果用户没有启用2FA，即使提供了2FA代码也忽略（不验证）
+    if (!loginSession.success) {
+      const reason = loginSession.reason === 'mfa_required' ? '2FA required but not provided'
+        : loginSession.reason === 'mfa_replayed' ? 'Login TOTP already used'
+          : loginSession.reason === 'state_changed' ? 'Authentication state changed during login' : 'Invalid 2FA code or recovery code'
+      if (loginSession.reason !== 'state_changed') recordLoginFailure(clientIp, `user:${user.id}`)
+      await logSecurityEvent(SecurityEventType.LOGIN_FAILED, user.id, { ip: clientIp, username: user.username, reason })
+      if (loginSession.reason === 'state_changed') return reply.code(409).send({ code: 'AUTHENTICATION_STATE_CHANGED', error: 'Authentication state changed; retry login' })
+      if (loginSession.reason === 'mfa_required') return reply.code(401).send(apiError(ErrorCode.TWO_FA_REQUIRED))
+      if (loginSession.reason === 'mfa_replayed') return reply.code(401).send({ code: 'LOGIN_MFA_REPLAYED', error: 'Verification code already used; enter a new code' })
+      return reply.code(401).send(apiError(ErrorCode.INVALID_2FA_CODE))
+    }
+    const { refreshToken } = loginSession
+    if (loginSession.recoveryCodesRemaining !== undefined) await logSecurityEvent(SecurityEventType.LOGIN_SUCCESS, user.id, {
+      ip: clientIp, username, reason: `Used recovery code, ${loginSession.recoveryCodesRemaining} remaining`
+    })
 
     // 登录成功，清除失败记录（使用用户ID）
     clearLoginFailure(clientIp, `user:${user.id}`)
 
-    // 在创建新会话之前检测异地登录（修复时序问题）
-    const userAgent = request.headers['user-agent'] || 'unknown'
+    // 在写入本次登录历史之前检测异地登录。
     let loginAlertInfo: { isNewIp: boolean; isNewDevice: boolean } | null = null
     const protectDemoAccount = shouldProtectDemoAccount(request, user)
     if (user.email && !protectDemoAccount) {
@@ -346,8 +335,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
       }
     }
 
-    // 生成 Refresh Token (长期，存储到 Redis)
-    const refreshToken = await generateRefreshToken(user.id, user.username, user.role, clientIp, userAgent)
+    // The refresh record was committed together with the current MFA proof above.
 
     // 提取会话标识（Refresh Token 的前20个字符）
     const sessionId = getRefreshTokenSessionId(refreshToken)
@@ -444,7 +432,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
         type: 'object',
         required: ['email'],
         properties: {
-          email: { type: 'string', format: 'email' },
+          email: { type: 'string', format: 'email', maxLength: 254 },
           turnstileToken: { type: 'string' }
         }
       }
@@ -473,31 +461,13 @@ export default async function authRoutes(fastify: FastifyInstance) {
       return reply.code(400).send(apiError(ErrorCode.EMAIL_CONTAINS_ILLEGAL))
     }
 
-    // Check if email is already registered
-    const existingUser = await db.findUserByEmail(email)
-    if (existingUser) {
-      return reply.code(400).send(apiError(ErrorCode.EMAIL_ALREADY_REGISTERED))
-    }
-
     // Check email domain whitelist
     const domainValidation = await validateEmailDomain(email)
     if (!domainValidation.valid) {
       return reply.code(400).send(apiError(ErrorCode.EMAIL_DOMAIN_NOT_ALLOWED, domainValidation.domain))
     }
 
-    // Create verification code
-    const result = await createVerificationCode(email, 'register')
-    if (!result) {
-      return reply.code(429).send(apiError(ErrorCode.TOO_MANY_VERIFICATION_REQUESTS))
-    }
-
-    // Send email
-    const sendResult = await sendVerificationEmail(email, result.code, 10)
-    if (!sendResult.success) {
-      return reply.code(500).send(apiError(ErrorCode.EMAIL_SEND_FAILED))
-    }
-
-    return { message: 'Verification code sent', expiresAt: result.expiresAt.toISOString() }
+    return requestPublicVerificationEmail(email, 'register', request, reply)
   })
 
   // 用户注册 (支持邀请码可选，支持邮件验证码)
@@ -515,7 +485,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
             pattern: '^[a-zA-Z][a-zA-Z0-9_-]*$'  // 必须以字母开头
           },
           password: { type: 'string', minLength: 8, maxLength: 128 },
-          email: { type: 'string', format: 'email' },
+          email: { type: 'string', format: 'email', maxLength: 254 },
           inviteCode: { type: 'string' },
           turnstileToken: { type: 'string' },
           emailCode: { type: 'string', minLength: 6, maxLength: 6 }
@@ -602,18 +572,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
       }
     }
 
-    // 检查用户名是否存在
-    const existingUser = await db.findUserByUsername(username)
-    if (existingUser) {
-      return reply.code(400).send(apiError(ErrorCode.USER_EXISTS))
-    }
-
-    // 检查邮箱是否已被注册
-    const existingUserByEmail = await db.findUserByEmail(email)
-    if (existingUserByEmail) {
-      return reply.code(400).send(apiError(ErrorCode.EMAIL_ALREADY_REGISTERED))
-    }
-
+    // Uniqueness is checked in the creation transaction after email-code proof.
     // 哈希密码 (使用更高的 cost factor)
     const passwordHash = await bcrypt.hash(password, 12)
 
@@ -1285,7 +1244,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
         type: 'object',
         required: ['email'],
         properties: {
-          email: { type: 'string', format: 'email' },
+          email: { type: 'string', format: 'email', maxLength: 254 },
           turnstileToken: { type: 'string' }
         }
       }
@@ -1310,36 +1269,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
       return reply.code(400).send(apiError(ErrorCode.EMAIL_CONTAINS_ILLEGAL))
     }
 
-    // 检查邮箱是否已注册（找回密码需要邮箱已注册）
-    const user = await db.findUserByEmail(email)
-    if (!user) {
-      // 为了安全，不透露邮箱是否已注册，统一返回成功
-      // 但实际不发送邮件
-      return { message: 'If the email is registered, a verification code will be sent', expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString() }
-    }
-    if (user.status === 'banned') {
-      if (user.ban_reason) {
-        return reply.code(403).send({
-          error: user.ban_reason,
-          code: ErrorCode.ACCOUNT_BANNED
-        })
-      }
-      return reply.code(403).send(apiError(ErrorCode.ACCOUNT_BANNED))
-    }
-
-    // 创建验证码
-    const result = await createVerificationCode(email, 'password_reset')
-    if (!result) {
-      return reply.code(429).send(apiError(ErrorCode.TOO_MANY_VERIFICATION_REQUESTS))
-    }
-
-    // 发送邮件（使用 reset_password 用途）
-    const sendResult = await sendVerificationEmail(email, result.code, 10, 'reset_password')
-    if (!sendResult.success) {
-      return reply.code(500).send(apiError(ErrorCode.EMAIL_SEND_FAILED))
-    }
-
-    return { message: 'Verification code sent', expiresAt: result.expiresAt.toISOString() }
+    return requestPublicVerificationEmail(email, 'password_reset', request, reply)
   })
 
   // 重置密码
@@ -1350,7 +1280,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
         type: 'object',
         required: ['email', 'code', 'password'],
         properties: {
-          email: { type: 'string', format: 'email' },
+          email: { type: 'string', format: 'email', maxLength: 254 },
           code: { type: 'string', minLength: 6, maxLength: 6 },
           password: { type: 'string', minLength: 8, maxLength: 128 },
           turnstileToken: { type: 'string' }
@@ -1385,19 +1315,10 @@ export default async function authRoutes(fastify: FastifyInstance) {
 
     // 查找用户并先检查状态，避免封禁账号消耗验证码
     const user = await db.findUserByEmail(email)
-    if (!user) {
+    if (!user || user.status === 'banned') {
+      // Match active-account password work without revealing an account or its ban.
+      await bcrypt.hash(password, 12)
       return reply.code(400).send(apiError(ErrorCode.INVALID_EMAIL_CODE))
-    }
-
-    if (user.status === 'banned') {
-      // 如果有封禁原因，返回该原因
-      if (user.ban_reason) {
-        return reply.code(403).send({
-          error: user.ban_reason,
-          code: ErrorCode.ACCOUNT_BANNED
-        })
-      }
-      return reply.code(403).send(apiError(ErrorCode.ACCOUNT_BANNED))
     }
 
     const resetState = await db.get2FAMutationState(user.id)

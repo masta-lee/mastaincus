@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
+import { computed, ref, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
@@ -13,6 +13,7 @@ import api from '@/api'
 import { useBrand } from '@/composables/useBrand'
 import { dashboardPath, loginPath } from '@/utils/app-paths'
 import { useReveal } from '@/composables/useReveal'
+import { useVerificationCooldown, verificationRetrySeconds } from '@/composables/useVerificationCooldown'
 
 const isAdminEntry = import.meta.env.VITE_APP_ENTRY === 'admin'
 
@@ -54,17 +55,9 @@ const configLoading = ref<boolean>(true)
 // Email verification
 const emailVerificationEnabled = ref<boolean>(false)
 const sendingCode = ref<boolean>(false)
-const codeSent = ref<boolean>(false)
-const codeCountdown = ref<number>(0)
-let countdownTimer: ReturnType<typeof setInterval> | null = null
-
-// 组件卸载时清理定时器
-onUnmounted(() => {
-  if (countdownTimer) {
-    clearInterval(countdownTimer)
-    countdownTimer = null
-  }
-})
+const codeSentEmail = ref<string>('')
+const codeSent = computed(() => Boolean(codeSentEmail.value) && codeSentEmail.value === form.value.email.trim().toLowerCase())
+const { remainingSeconds: codeCountdown, start: startCodeCountdown } = useVerificationCooldown(() => form.value.email)
 
 // Email domain whitelist
 const emailDomainWhitelistEnabled = ref<boolean>(false)
@@ -125,6 +118,7 @@ function getRegisterTurnstileToken(): string | null | undefined {
 
 // Show email confirmation before sending code
 function handleSendCodeClick(): void {
+  if (sendingCode.value || codeCountdown.value > 0) return
   if (!registrationEnabled.value) {
     error.value = t('auth.registrationClosedMessage')
     return
@@ -180,6 +174,7 @@ onMounted(async () => {
 
 // Send verification code (called after confirmation)
 async function sendVerificationCode(): Promise<void> {
+  if (sendingCode.value || codeCountdown.value > 0) return
   if (!registrationEnabled.value) {
     error.value = t('auth.registrationClosedMessage')
     return
@@ -187,31 +182,25 @@ async function sendVerificationCode(): Promise<void> {
 
   const verificationToken = getRegisterTurnstileToken()
   if (verificationToken === null) return
+  const requestedEmail = form.value.email.trim().toLowerCase()
 
   sendingCode.value = true
   error.value = ''
 
   try {
-    await api.auth.sendVerificationCode(
-      form.value.email,
+    const response = await api.auth.sendVerificationCode(
+      requestedEmail,
       verificationToken || undefined
     )
-    codeSent.value = true
-    // Start countdown
-    codeCountdown.value = 60
-    countdownTimer = setInterval(() => {
-      codeCountdown.value--
-      if (codeCountdown.value <= 0) {
-        if (countdownTimer) {
-          clearInterval(countdownTimer)
-          countdownTimer = null
-        }
-      }
-    }, 1000)
+    codeSentEmail.value = requestedEmail
+    startCodeCountdown(verificationRetrySeconds(response), requestedEmail)
     // Token can only be used once. Keep the form and refresh only the challenge.
     resetTurnstileChallenge()
   } catch (err: any) {
-    error.value = translateError(err)
+    if (form.value.email.trim().toLowerCase() === requestedEmail) error.value = translateError(err)
+    if (err?.httpStatus === 429 || err?.code === 'TOO_MANY_VERIFICATION_REQUESTS') {
+      startCodeCountdown(verificationRetrySeconds(err), requestedEmail)
+    }
     resetTurnstileChallenge()
   } finally {
     sendingCode.value = false
@@ -312,11 +301,6 @@ async function handleRegister(): Promise<void> {
     localStorage.setItem('token', response.token)
     authStore.syncToken()
     await authStore.fetchCurrentUser()
-    // Clean up countdown timer
-    if (countdownTimer) {
-      clearInterval(countdownTimer)
-      countdownTimer = null
-    }
     if (isAdminEntry || authStore.isAdmin) {
       await authStore.logout()
       success.value = false
@@ -453,7 +437,7 @@ async function handleRegister(): Promise<void> {
               </button>
             </div>
             <p v-if="codeSent" class="nimbus-hint nimbus-hint--ok">
-              {{ $t('auth.codeSentHint') }}
+              {{ $t('auth.verificationRequested') }}
             </p>
           </div>
 
@@ -609,6 +593,13 @@ async function handleRegister(): Promise<void> {
 .nimbus-auth {
   position: relative;
   overflow: hidden;
+}
+
+.nimbus-auth .btn-primary,
+.modal-content .btn-primary {
+  background: var(--kawaii-primary) !important;
+  color: var(--kawaii-on-primary) !important;
+  box-shadow: none !important;
 }
 
 .nimbus-aurora {

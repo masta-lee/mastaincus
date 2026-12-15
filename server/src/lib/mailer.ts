@@ -673,7 +673,7 @@ export async function sendVerificationEmail(
         return { success: true }
     } catch (error: unknown) {
         const errorMessage = error instanceof Error ? error.message : String(error)
-        console.error('Failed to send verification email:', errorMessage)
+        console.error('Verification email delivery failed', { code: 'EMAIL_SEND_FAILED' })
         return { success: false, error: errorMessage }
     }
 }

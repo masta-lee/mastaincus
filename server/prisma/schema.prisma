@@ -458,6 +458,7 @@ model User {
   transfersSent        InstanceTransfer[]    @relation("TransferFrom")
   transfersReceived    InstanceTransfer[]    @relation("TransferTo")
   refreshTokens        RefreshToken[]
+  passwordLoginMfaUses  PasswordLoginMfaUse[]
   tokenInvalidations   TokenInvalidation[]
 
   // 用户资源关系
@@ -581,6 +582,19 @@ model RegistrationReceipt {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
   @@index([source, createdAt])
   @@map("registration_receipts")
+}
+
+// A login TOTP is accepted once for this account and current MFA identity.
+// Keep this purpose separate from management-gateway reauthentication.
+model PasswordLoginMfaUse {
+  userId Int @map("user_id")
+  secretVersion String @map("secret_version")
+  step Int
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([userId, secretVersion])
+  @@map("password_login_mfa_uses")
 }
 
 model DeletedPaymentReceipt {

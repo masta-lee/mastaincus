@@ -11,6 +11,7 @@ import api from '@/api'
 import { useBrand } from '@/composables/useBrand'
 import { loginPath } from '@/utils/app-paths'
 import { useReveal } from '@/composables/useReveal'
+import { useVerificationCooldown, verificationRetrySeconds } from '@/composables/useVerificationCooldown'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -27,6 +28,8 @@ const password = ref<string>('')
 const confirmPassword = ref<string>('')
 const loading = ref<boolean>(false)
 const sendingCode = ref<boolean>(false)
+const { remainingSeconds: codeCountdown, start: startCodeCountdown } = useVerificationCooldown(() => email.value)
+let codeRequestVersion = 0
 const error = ref<string>('')
 const success = ref<string>('')
 const step = ref<'email' | 'verify'>('email')
@@ -68,6 +71,7 @@ function getForgotPasswordTurnstileToken(): string | null | undefined {
 }
 
 async function sendVerificationCode(): Promise<void> {
+  if (sendingCode.value || loading.value || codeCountdown.value > 0) return
   if (!email.value || !email.value.includes('@')) {
     error.value = t('auth.invalidEmail')
     return
@@ -75,22 +79,30 @@ async function sendVerificationCode(): Promise<void> {
 
   const verificationToken = getForgotPasswordTurnstileToken()
   if (verificationToken === null) return
+  const requestedEmail = email.value.trim().toLowerCase()
+  const requestVersion = ++codeRequestVersion
 
   sendingCode.value = true
   error.value = ''
   success.value = ''
 
   try {
-    await api.auth.sendForgotPasswordCode(email.value, verificationToken || undefined)
-    success.value = t('auth.forgotPassword.codeSent')
-    step.value = 'verify'
+    const response = await api.auth.sendForgotPasswordCode(requestedEmail, verificationToken || undefined)
+    startCodeCountdown(verificationRetrySeconds(response), requestedEmail)
+    if (requestVersion === codeRequestVersion && email.value.trim().toLowerCase() === requestedEmail) {
+      success.value = t('auth.verificationRequested')
+      step.value = 'verify'
+    }
     // Reset turnstile
     if (turnstileRef.value) {
       turnstileRef.value.reset?.()
     }
     turnstileToken.value = ''
   } catch (err: any) {
-    error.value = translateError(err)
+    if (requestVersion === codeRequestVersion && email.value.trim().toLowerCase() === requestedEmail) error.value = translateError(err)
+    if (err?.httpStatus === 429 || err?.code === 'TOO_MANY_VERIFICATION_REQUESTS') {
+      startCodeCountdown(verificationRetrySeconds(err), requestedEmail)
+    }
     // Reset turnstile on error
     if (turnstileRef.value) {
       turnstileRef.value.reset?.()
@@ -102,6 +114,7 @@ async function sendVerificationCode(): Promise<void> {
 }
 
 async function resetPassword(): Promise<void> {
+  if (loading.value || sendingCode.value) return
   if (!code.value || code.value.length !== 6) {
     error.value = t('auth.invalidCode')
     return
@@ -171,6 +184,7 @@ async function resetPassword(): Promise<void> {
 }
 
 function backToEmail() {
+  codeRequestVersion++
   step.value = 'email'
   code.value = ''
   password.value = ''
@@ -262,10 +276,10 @@ function backToEmail() {
 
           <button
             type="submit"
-            :disabled="sendingCode"
+            :disabled="sendingCode || codeCountdown > 0"
             class="btn-primary w-full nimbus-submit"
           >
-            {{ sendingCode ? $t('common.sending') : $t('auth.forgotPassword.sendCode') }}
+            {{ sendingCode ? $t('common.sending') : codeCountdown > 0 ? `${codeCountdown}s` : $t('auth.forgotPassword.sendCode') }}
           </button>
 
           <button
@@ -291,18 +305,25 @@ function backToEmail() {
 
           <div class="nimbus-field">
             <label class="nimbus-label">{{ $t('auth.verificationCode') }}</label>
-            <input
-              v-model="code"
-              type="text"
-              maxlength="6"
-              class="input font-mono tracking-[0.3em]"
-              :placeholder="$t('auth.verificationCodePlaceholder')"
-              autocomplete="one-time-code"
-              required
-            />
-            <p class="nimbus-hint">
-              {{ $t('auth.forgotPassword.codeHint') }}
-            </p>
+            <div class="flex gap-2">
+              <input
+                v-model="code"
+                type="text"
+                maxlength="6"
+                class="input min-w-0 flex-1 font-mono tracking-[0.3em]"
+                :placeholder="$t('auth.verificationCodePlaceholder')"
+                autocomplete="one-time-code"
+                required
+              />
+              <button
+                type="button"
+                :disabled="sendingCode || loading || codeCountdown > 0"
+                class="btn-secondary shrink-0 tabular-nums"
+                @click="sendVerificationCode"
+              >
+                {{ sendingCode ? $t('common.sending') : codeCountdown > 0 ? `${codeCountdown}s` : $t('auth.resendCode') }}
+              </button>
+            </div>
           </div>
 
           <div class="nimbus-field">
@@ -391,6 +412,12 @@ function backToEmail() {
 .nimbus-auth {
   position: relative;
   overflow: hidden;
+}
+
+.nimbus-auth .btn-primary {
+  background: var(--kawaii-primary) !important;
+  color: var(--kawaii-on-primary) !important;
+  box-shadow: none !important;
 }
 
 .nimbus-aurora {

@@ -568,6 +568,22 @@ jobs:
       - name: Consumed verification grants preserve send history and profile rollback
         if: matrix.shard == 4
         run: pnpm --filter server test:review-verification-integration
+      - name: Password login claims MFA once and preserves transactional session rollback
+        if: matrix.shard == 3
+        timeout-minutes: 3
+        run: pnpm --filter server test:password-login-hardening
+      - name: Public verification receipts, recipient cooldown and bounded mail delivery
+        if: matrix.shard == 4
+        timeout-minutes: 3
+        run: pnpm --filter server test:public-verification-hardening
+      - name: Recharge input and derived amount capacity reject without money side effects
+        if: matrix.shard == 5
+        timeout-minutes: 3
+        run: pnpm --filter server test:recharge-input-hardening
+      - name: Connection test ownership and safe persistent results
+        if: matrix.shard == 2
+        timeout-minutes: 3
+        run: pnpm --filter server test:connection-test-audit
       - name: Admin and user PUSH preserve verification and instance billing contracts
         if: matrix.shard == 5
         run: pnpm --filter server test:admin-instance-push-integration
@@ -1372,6 +1388,8 @@ jobs:
 
       - name: Login contrast and CSP browser regression
         run: pnpm --filter server test:security-csp-browser
+      - name: Verification cooldown, recipient isolation and resend browser regression
+        run: pnpm --filter server test:verification-hardening-browser
 
       - name: Regional host replacement native dropdown regression
         run: pnpm --filter server test:host-replacement-browser

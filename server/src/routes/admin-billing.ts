@@ -35,7 +35,7 @@ import {
   getRechargePayableAmount,
   mergeHeleketPaymentDetails
 } from '../lib/recharge-payment-details.js'
-import { resolveRechargeProviderConfigSnapshot } from '../lib/recharge-provider-snapshot.js'
+import { resolveAuditedRechargeProviderConfig, type RechargeSnapshotAudit } from '../lib/recharge-provider-snapshot-audit.js'
 import { createInboxMessage } from '../db/inbox.js'
 import { getDateStringInTimezone, getTodayRange, getThisMonthStart, getLastMonthRange } from '../lib/timezone.js'
 import { validateName, encryptSensitiveData } from '../lib/security.js'
@@ -331,12 +331,13 @@ function getTradeNoForIndex(orderNo: string, tradeNo: string | null | undefined)
   return `__NO_TRADE_NO__${orderNo}`
 }
 
-function resolveRechargeProviderConfig(
+async function resolveRechargeProviderConfig(
   providerType: string,
   currentConfig: Record<string, unknown>,
-  snapshotValue: unknown
-): { config: Record<string, unknown>; source: 'snapshot' | 'provider' } {
-  return resolveRechargeProviderConfigSnapshot(providerType, currentConfig, snapshotValue)
+  snapshotValue: unknown,
+  audit: RechargeSnapshotAudit
+): Promise<{ config: Record<string, unknown>; source: 'snapshot' | 'provider' }> {
+  return resolveAuditedRechargeProviderConfig(providerType, currentConfig, snapshotValue, audit)
 }
 
 // ==================== 辅助函数 ====================
@@ -3217,10 +3218,11 @@ export default async function adminBillingRoutes(app: FastifyInstance): Promise<
       const config = typeof provider.config === 'string'
         ? JSON.parse(provider.config)
         : (provider.config || {}) as Record<string, unknown>
-      const { config: effectiveConfig } = resolveRechargeProviderConfig(
+      const { config: effectiveConfig } = await resolveRechargeProviderConfig(
         provider.type,
         config,
-        (record as any).providerConfigSnapshot
+        (record as any).providerConfigSnapshot,
+        { request, providerId: provider.id, recordId: record.id, operation: 'admin_sync' }
       )
 
       const rechargeAmount = Number(record.amount)

@@ -12,6 +12,7 @@ import { normalizeStorageBasePath } from '../storage/path.js'
 import type { StorageType } from '@prisma/client'
 import { assertSafeStorageTarget, OutboundTargetValidationError } from '../lib/outbound-security.js'
 import { runStorageTest } from '../lib/request-budget.js'
+import { recordConnectionTest } from '../lib/connection-test-audit.js'
 
 interface CreateStorageConfigBody {
     name: string
@@ -381,10 +382,15 @@ export default async function storageConfigRoutes(fastify: FastifyInstance) {
             const provider = StorageFactory.create(config)
             await runStorageTest(()=>provider.testConnection())
 
+            await recordConnectionTest(request, 'storage', id, config.type, 200, 'OK')
+
             return { success: true, message: '连接测试成功' }
         } catch (err) {
             const errorMessage = err instanceof Error ? err.message : String(err)
-            if ((err as {statusCode?:number}).statusCode===429) return reply.code(429).send({success:false,error:'STORAGE_TEST_BUSY',message:errorMessage})
+            const busy = (err as {statusCode?:number}).statusCode === 429
+            await recordConnectionTest(request, 'storage', id, config.type, busy ? 429 : 400,
+                busy ? 'STORAGE_TEST_BUSY' : 'CONNECTION_TEST_FAILED')
+            if (busy) return reply.code(429).send({success:false,error:'STORAGE_TEST_BUSY',message:errorMessage})
             return reply.code(400).send({
                 success: false,
                 error: 'CONNECTION_TEST_FAILED',

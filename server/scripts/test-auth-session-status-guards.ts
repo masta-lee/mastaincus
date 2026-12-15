@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
+import type { FastifyRequest } from 'fastify'
+import { configuredRateLimitError } from '../src/config/rate-limit.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
@@ -117,16 +119,14 @@ assert.ok(
   'global authentication must re-check current user status and reject banned users'
 )
 
-assert.ok(
-  appSource.includes('errorResponseBuilder: (_request, context) => {') &&
-    appSource.includes("new Error('Too many requests, please try again later')") &&
-    appSource.includes('error.statusCode = context.statusCode') &&
-    appSource.includes("error.code = 'RATE_LIMIT_EXCEEDED'") &&
-    appSource.includes('error.retryAfter = context.after') &&
-    appSource.includes('return error') &&
-    !appSource.includes('errorResponseBuilder: (_request, context) => ({'),
-  'rate limit errorResponseBuilder must throw an Error with statusCode so throttled requests return 429 instead of 500'
-)
+const throttleError = configuredRateLimitError({} as FastifyRequest, { statusCode: 429, after: '1 hour' }) as Error & {
+  statusCode: number; code: string; retryAfter: string
+}
+assert.ok(appSource.includes('errorResponseBuilder: configuredRateLimitError') && throttleError instanceof Error,
+  'the installed rate-limit builder must return an actual Error')
+assert.equal(throttleError.statusCode, 429, 'throttled requests keep 429 instead of becoming 500')
+assert.equal(throttleError.code, 'RATE_LIMIT_EXCEEDED')
+assert.equal(throttleError.retryAfter, '1 hour')
 
 assert.ok(
   appSource.includes("fastify.decorate('authenticate', async function") &&
@@ -147,15 +147,9 @@ assert.ok(
     loginRoute.includes('maxLength: LOGIN_IDENTIFIER_MAX_LENGTH'),
   'email-capable login and 2FA precheck identifiers must allow normal email lengths'
 )
-const check2FAUserMissingIndex = check2FARoute.indexOf('if (!user)')
-const check2FABannedIndex = check2FARoute.indexOf("if (user.status === 'banned')")
-const check2FAEnabledIndex = check2FARoute.indexOf('const twoFAEnabled = await db.is2FAEnabled(user.id)')
-assert.notEqual(check2FAUserMissingIndex, -1, 'check-2fa must handle missing users without disclosure')
-assert.notEqual(check2FABannedIndex, -1, 'check-2fa must handle banned users without 2FA disclosure')
-assert.notEqual(check2FAEnabledIndex, -1, 'check-2fa must query 2FA state for eligible users')
 assert.ok(
-  check2FAUserMissingIndex < check2FABannedIndex && check2FABannedIndex < check2FAEnabledIndex,
-  'check-2fa must not reveal 2FA status for banned accounts'
+  check2FARoute.includes('return { requires2FA: false }') && !check2FARoute.includes('db.'),
+  'unauthenticated check-2fa must disclose no account or MFA state and perform no account lookup'
 )
 assert.ok(
   loginRoute.includes('findUserByUsernameOrEmail(username)') &&
@@ -201,19 +195,14 @@ assert.ok(
   'refresh must re-check current user status, clear banned sessions, and sign new tokens with the current database role'
 )
 
-const forgotSendUserLookupIndex = forgotPasswordSendCodeRoute.indexOf('const user = await db.findUserByEmail(email)')
-const forgotSendStatusCheckIndex = forgotPasswordSendCodeRoute.indexOf("if (user.status === 'banned')")
-const forgotSendCreateCodeIndex = forgotPasswordSendCodeRoute.indexOf("const result = await createVerificationCode(email, 'password_reset')")
-assert.notEqual(forgotSendUserLookupIndex, -1, 'forgot-password send-code must look up the user before creating reset codes')
-assert.notEqual(forgotSendStatusCheckIndex, -1, 'forgot-password send-code must check banned status')
-assert.notEqual(forgotSendCreateCodeIndex, -1, 'forgot-password send-code verification creation call not found')
 assert.ok(
-  forgotSendUserLookupIndex < forgotSendStatusCheckIndex && forgotSendStatusCheckIndex < forgotSendCreateCodeIndex,
-  'forgot-password send-code must reject banned accounts before creating or sending reset codes'
+  forgotPasswordSendCodeRoute.includes("requestPublicVerificationEmail(email, 'password_reset', request, reply)") &&
+    authRouteSource.includes("const shouldSend = purpose === 'register' ? !user : !!user && user.status !== 'banned'"),
+  'public code requests must have neutral receipts, while banned accounts receive no reset email'
 )
 
 const forgotResetUserLookupIndex = forgotPasswordResetRoute.indexOf('const user = await db.findUserByEmail(email)')
-const forgotResetStatusCheckIndex = forgotPasswordResetRoute.indexOf("if (user.status === 'banned')")
+const forgotResetStatusCheckIndex = forgotPasswordResetRoute.indexOf("if (!user || user.status === 'banned')")
 const forgotResetVerifyCodeIndex = forgotPasswordResetRoute.indexOf('await db.resetPasswordWithEmailVerification(resetState, code, passwordHash)')
 assert.notEqual(forgotResetUserLookupIndex, -1, 'forgot-password reset must look up the user before consuming reset codes')
 assert.notEqual(forgotResetStatusCheckIndex, -1, 'forgot-password reset must check banned status')

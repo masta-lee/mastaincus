@@ -13,7 +13,8 @@
  * - 敏感操作: 严格限制
  */
 
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
+import { registrationSource } from '../lib/registration-source.js'
 
 export interface RateLimitRule {
     /** 路由路径 (支持通配符) */
@@ -654,6 +655,34 @@ export const rateLimitWhitelist = {
 }
 
 // ==================== 辅助函数 ====================
+
+const PUBLIC_VERIFICATION_ROUTES = new Set([
+    '/api/auth/send-verification-code',
+    '/api/auth/forgot-password/send-code'
+])
+
+export function isPublicVerificationRequest(request: FastifyRequest): boolean {
+    return request.method === 'POST' && PUBLIC_VERIFICATION_ROUTES.has(request.routeOptions.url ?? '')
+}
+
+export function configuredRateLimitError(_request: FastifyRequest, context: { statusCode: number; after: string }): Error {
+    return Object.assign(new Error('Too many requests, please try again later'), {
+        statusCode: context.statusCode, code: 'RATE_LIMIT_EXCEEDED', retryAfter: context.after
+    })
+}
+
+/** Only public verification mail groups IPv6 /64 sources. Other APIs retain
+ * their existing per-IP and per-route keys and limits. */
+export function configuredRateLimitKey(request: FastifyRequest): string {
+    if (isPublicVerificationRequest(request)) {
+        let source: string
+        try { source = registrationSource(request.ip).source }
+        catch { source = 'invalid-source' }
+        return `verification-mail:${source}:${request.routeOptions.url}`
+    }
+    const rule = findRateLimitRule(request.url, request.method)
+    return rule ? `${request.ip}:${rule.path}` : request.ip
+}
 
 /**
  * 根据请求路径和方法查找匹配的速率限制规则

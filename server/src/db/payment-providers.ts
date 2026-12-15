@@ -6,6 +6,14 @@ import { prisma } from './prisma.js'
 import type { PaymentProvider, PaymentProviderType, PaymentProviderStatus } from '@prisma/client'
 import { encryptSensitiveData, decryptSensitiveData } from '../lib/security.js'
 
+// Recharge principal, credited amount, and fee are PostgreSQL Decimal(10, 2).
+export const MAX_RECHARGE_AMOUNT = 99_999_999.99
+export function isSupportedRechargeMoney(value: unknown, allowZero = false): value is number {
+  return typeof value === 'number' && Number.isFinite(value) &&
+    (allowZero ? value >= 0 : value > 0) && value <= MAX_RECHARGE_AMOUNT &&
+    Number.isSafeInteger(Math.round(value * 100)) && Math.round(value * 100) <= 9_999_999_999
+}
+
 // ==================== 类型定义 ====================
 
 export interface CreatePaymentProviderInput {
@@ -556,6 +564,7 @@ export function calculateActualAmount(provider: PaymentProvider, amount: number)
  * 返回 null 表示该配置下无论如何都到不了目标（手续费率 >= 100%）。
  */
 export function calculateRechargeAmountForCredit(provider: PaymentProvider, creditTarget: number): number | null {
+  if (!isSupportedRechargeMoney(creditTarget)) return null
   const target = Number(creditTarget.toFixed(2))
   if (!Number.isFinite(target) || target <= 0) return null
 
@@ -569,9 +578,11 @@ export function calculateRechargeAmountForCredit(provider: PaymentProvider, cred
 
   // 先按费率解一次，再用实际到账函数逐分校验，避免浮点取整后少一分钱。
   let amount = Math.ceil(((target + feeFixed) / (1 - feeRate)) * 100) / 100
+  if (!isSupportedRechargeMoney(amount)) return null
   let guard = 0
   while (calculateActualAmount(provider, amount) < target) {
     amount = Number((amount + 0.01).toFixed(2))
+    if (!isSupportedRechargeMoney(amount)) return null
     if (++guard > 10000) return null
   }
   return amount
@@ -581,6 +592,7 @@ export function calculateRechargeAmountForCredit(provider: PaymentProvider, cred
  * 验证充值金额是否在渠道允许范围内
  */
 export function validateRechargeAmount(provider: PaymentProvider, amount: number): { valid: boolean; error?: string } {
+  if (!isSupportedRechargeMoney(amount)) return { valid: false, error: '充值金额超出支持范围' }
   const minAmount = Number(provider.minAmount)
   const maxAmount = provider.maxAmount ? Number(provider.maxAmount) : null
 
