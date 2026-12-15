@@ -87,6 +87,20 @@ async function main() {
   setState({ ...state(), retryAt: 0 })
   await service.dispatchHostGatewayDns(deploy)
   assert.equal(state().state, 'succeeded')
+  // Concurrent gateway operations use the same nonblocking native lock.
+  // Contention waits with the existing backoff and preserves the pending work.
+  setState({ ...state(), installed: false, state: 'queued', attempt: 0, retryAt: 0 })
+  let gatewayLockAttempts = 0
+  await service.dispatchHostGatewayDns(async () => { gatewayLockAttempts++; throw new onboarding.OnboardingError('GATEWAY_RECOVERY_BUSY') })
+  assert.equal(state().state, 'queued'); assert.equal(state().code, 'GATEWAY_RECOVERY_BUSY')
+  assert.equal(state().attempt, 1); assert.ok(state().retryAt > Date.now())
+  await service.dispatchHostGatewayDns(async () => { gatewayLockAttempts++; throw new Error('must wait for the retry time') })
+  assert.equal(gatewayLockAttempts, 1)
+  setState({ ...state(), retryAt: 0 })
+  await service.dispatchHostGatewayDns(deploy)
+  assert.equal(state().state, 'succeeded'); assert.equal(state().listenPortPersisted, true)
+  assert.equal(queue.gatewayDnsRetry('GATEWAY_RECOVERY_BUSY', queue.GATEWAY_DNS_MAX_ATTEMPTS, 1000), 901000)
+  assert.equal(queue.gatewayDnsRetry('GATEWAY_RECOVERY_IDENTITY_CHANGED', 1, 1000), null)
   // A crash after saving settings but before enqueue is recovered from storage.
   await endpoint.saveStableGatewayEndpoint({ hostname: 'third.example.com', port: 51820 }, 1, 'new.example.com')
   service = createService()

@@ -696,6 +696,30 @@ jobs:
             runner: ubuntu-24.04-arm
             baseline_version: v1.8.21
             scenario: rollback
+          - arch: amd64
+            runner: ubuntu-24.04
+            baseline_version: v1.8.22
+            scenario: clean
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.22
+            scenario: clean
+          - arch: amd64
+            runner: ubuntu-24.04
+            baseline_version: v1.8.22
+            scenario: migrated-atomic
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.22
+            scenario: migrated-atomic
+          - arch: amd64
+            runner: ubuntu-24.04
+            baseline_version: v1.8.22
+            scenario: rollback
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.22
+            scenario: rollback
     permissions:
       contents: read
     steps:
@@ -715,7 +739,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           baseline_version='${{ matrix.baseline_version }}'
-          case "$baseline_version" in v1.8.14|v1.8.15|v1.8.16|v1.8.17|v1.8.18|v1.8.19|v1.8.20|v1.8.21) ;; *) exit 1 ;; esac
+          case "$baseline_version" in v1.8.14|v1.8.15|v1.8.16|v1.8.17|v1.8.18|v1.8.19|v1.8.20|v1.8.21|v1.8.22) ;; *) exit 1 ;; esac
           legacy_archive="incudal-${baseline_version}-linux-${{ matrix.arch }}.tar.gz"
           legacy_patterns=(--pattern "$legacy_archive" --pattern "$legacy_archive.sha256")
           if [[ "$baseline_version" != v1.8.14 ]]; then legacy_patterns+=(--pattern "$legacy_archive.sig"); fi
