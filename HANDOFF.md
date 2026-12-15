@@ -1,5 +1,7 @@
 # MastaIncus 当前交接
 
+2026-12-16来源8c6bbdea的CI49592080008已定位新增失败为GitHub测试机缺/run/sshd，临时SSHD退出；新诊断明确此依赖，原repository/installer/DNS守卫保持通过。仅在CI准备root0755运行目录、私有SSHD使用标准PAM账户检查，密码/交互登录仍禁用，原公钥及产品协议/期限不变；新Linux私有网络全部原4场景又通过，生产网关原公钥保持。旧来源候选49592087267 ARM构建成功，最终新SHA随后继续源码/签名候选，旧失败/未完成/取消均保留，不用旧部分成绩代替最终验收；告警源码仍未部署。
+
 2026-12-16da607612已推送并核完整SHA；源码CI49588810330已越过原repository/66installer/Python/DNS门槛，但临时SSH测试环境空扫描在真实UDP产品预检前StopIteration。仅补私有SSHD有界启动等待、固定系统工具、明确日志和原生成公钥核验，产品代码/期限/身份保持，新Linux私有WG/SSH/UDP/防火墙负控与接口重建复验通过，实际OS reboot未验。该SHA候选49588820115的ARM构建与AMD全263守卫已通过，不能代替修正后新SHA源码CI/候选；原失败与部分成绩保留。00:29再核#50精确库存available、#109/#263在线verified，旧部署open告警自然降为1；未部署新告警源码或新正式发行。后续继续最终新SHA的Git/CI/main与签名候选，见[本批验证](docs/host-udp-alert-recovery-2026-12-15.md)。
 
 2026-12-16首轮源码4d74caaa8dc1c80c4eb1f29be89dc5377afa3e3b已提交推送并核远端。初次Windows全量263实际261通过/2失败，两处旧guard已按每条checkedAt、原维护门禁和持久端口回执修正并复验通过；首轮源码CI49584156925和候选49584062635的repository guard仍按旧46计数，新增v21后实际52，现已保留全部旧46、完整加当前双架构三场景/签名及CLI原来源，完整Linux私有root守卫通过，原业务后端PID保持。初次候选2构建失败、2compat成功/5依赖skip，日志保留；新SHA CI/候选随后另核，不沿旧失败输入重跑或据部分成绩交付main。业务源码与三台现场恢复保持，告警代码尚未部署、未新正式tag/Release；详情见[本批验证](docs/host-udp-alert-recovery-2026-12-15.md)。

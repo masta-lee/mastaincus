@@ -49,4 +49,6 @@
 
 da607612源码CI49588810330已通过原repository/66installer/Python/DNS守卫，随后私有网络用例在临时SSHD尚未取得扫描结果时StopIteration，尚未执行UDP产品预检。仅修测试环境：使用固定系统SSH二进制，15秒有限启动等待与明确失败日志，扫描必须匹配原生成公钥；产品SSH/UDP期限与原身份保护不变。新原生WG/pinned SSH/UDP/双向防火墙负控/接口重建又通过，实际OS reboot仍未验。该来源候选49588820115的ARM构建成功、AMD全263守卫成功后进入前端构建；旧来源结果与最终新SHA分开，不据部分通过发行。
 
+8c6bbdea的CI49592080008通过原repository/installer/DNS门槛后，新诊断明确临时SSHD缺/run/sshd。CI补root0755运行目录，私有SSHD按标准PAM检查系统账户、仍禁密码及交互登录，不改变任何账户凭据。原生成公钥和所有产品SSH/UDP期限保持；新Linux原生全部四场景又通过、网关原公钥保持。旧来源的已完成部分、失败日志与取消记录均保留，最终新SHA另验，不混为发行或生产通过。
+
 长期可售观察、实际OS重启、真实OSS/公网DNS/A整机完全失联、B1/ARM旧灾备、hold/72h/OCIWorker与整机可信边界保持，不由本批私有namespace或三台恢复代替。原始日志/密码/连接仅仓库外私有保存，禁止Git/CI/Release上传。

@@ -72,7 +72,7 @@ try:
         run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(directory / label)])
     write(directory / 'sshd.conf', '\n'.join(['Port 22222', 'ListenAddress 10.253.252.2', 'HostKey ' + str(directory / 'ssh-host'),
           'AuthorizedKeysFile ' + str(directory / 'management.pub'), 'PidFile ' + str(directory / 'sshd.pid'), 'PermitRootLogin yes',
-          'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'UsePAM no', 'StrictModes yes', 'LogLevel ERROR']) + '\n')
+          'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'UsePAM yes', 'StrictModes yes', 'LogLevel ERROR']) + '\n')
     daemon_log = (directory / 'sshd.log').open('w')
     daemon = subprocess.Popen(['ip', 'netns', 'exec', names[1], '/usr/sbin/sshd', '-D', '-e', '-f', str(directory / 'sshd.conf')], stdout=daemon_log, stderr=daemon_log)
     startup_deadline = time.monotonic() + 15
