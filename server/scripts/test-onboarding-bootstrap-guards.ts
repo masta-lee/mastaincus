@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { prepareKeyScript, installerStartScript, installerPollScript, preflightScript } from '../src/services/onboarding-scripts.js'
+import { prepareKeyScript, wireguardScript, installerStartScript, installerPollScript, preflightScript } from '../src/services/onboarding-scripts.js'
 import { canAutomaticallyResumeOnboarding, onboardingRetryDelay } from '../src/lib/onboarding-retry.js'
 import { sanitizeObject } from '../src/lib/log-sanitizer.js'
 import { shellQuote } from '../src/lib/host-onboarding.js'
@@ -53,6 +53,31 @@ const directory = mkdtempSync(join(tmpdir(), 'onboarding-bootstrap-'))
 const bash = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash'
 try {
   for (const path of ['etc/apk', 'etc/sysctl.d', 'etc/modules-load.d', 'usr/local/libexec', `root/.incudal-onboarding/${id}`]) mkdirSync(join(directory, path), { recursive: true })
+  const tunnelScript = wireguardScript(id, { publicKey: Buffer.alloc(32, 2).toString('base64'), controlIp: '10.253.240.1', network: '10.253.240.0/20',
+    managementIp: '10.253.240.2', endpoint: 'gateway.example.com:51820', sshHost: 'gateway.example.com', managementSshPublicKey: 'ssh-ed25519 fixture-public-management' })
+    .replaceAll('/etc/', './etc/').replaceAll('/root/', './root/')
+  const tunnelPath = join(directory, 'tunnel.sh'), tunnelConfig = join(directory, 'etc/wireguard/incudal-mgmt.conf')
+  writeFileSync(join(directory, `root/.incudal-onboarding/${id}/wg.key`), 'private-tunnel-fixture')
+  const runTunnel = (port = '40774') => {
+    writeFileSync(tunnelPath, `set -eu\nwg() { printf '%s\\n' '${port}'; }\nsystemctl() { :; }\n${tunnelScript}`)
+    return spawnSync(bash, [tunnelPath], { cwd: directory, encoding: 'utf8', timeout: 10000, windowsHide: true })
+  }
+  const initialTunnel = runTunnel()
+  assert.equal(initialTunnel.status, 0, initialTunnel.stdout + initialTunnel.stderr)
+  assert.match(initialTunnel.stdout, /INCUDAL_LISTEN_PORT:40774/)
+  assert.match(readFileSync(tunnelConfig, 'utf8'), /^ListenPort = 40774$/m, 'a new configuration records the actual first listener')
+  assert.doesNotMatch(initialTunnel.stdout, /private-tunnel-fixture/)
+  const legacyConfig = readFileSync(tunnelConfig, 'utf8').replace('ListenPort = 40774\n', '')
+  writeFileSync(tunnelConfig, legacyConfig)
+  assert.equal(runTunnel('57841').status, 0)
+  assert.equal(readFileSync(tunnelConfig, 'utf8'), legacyConfig, 'legacy WireGuard configuration and maintenance identity bytes remain unchanged')
+  for (const port of ['0', '65536', 'invalid']) {
+    assert.notEqual(runTunnel(port).status, 0)
+    assert.equal(readFileSync(tunnelConfig, 'utf8'), legacyConfig)
+  }
+  rmSync(tunnelConfig)
+  rmSync(join(directory, `root/.incudal-onboarding/${id}/wg.key`))
+  console.log('PASS actual tunnel shell records new listener, preserves legacy configuration, rejects invalid ports and never returns the private key')
   for (const [os, arch] of [['alpine', 'x86_64'], ['alpine', 'aarch64'], ['debian', 'x86_64'], ['debian', 'aarch64']]) {
     writeFileSync(join(directory, 'etc/os-release'), `ID=${os}\nVERSION_ID=${os === 'alpine' ? '3.22.2' : '13'}\n`)
     writeFileSync(join(directory, 'etc/apk/repositories'), 'https://dl-cdn.alpinelinux.org/alpine/v3.22/main\n')

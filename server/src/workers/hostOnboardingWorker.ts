@@ -12,7 +12,7 @@ import { createLog } from '../db/logs.js'
 import { readOnboardingCredentials } from '../lib/onboarding-credentials.js'
 import { ONBOARDING_RETRY_CODES, canAutomaticallyResumeOnboarding } from '../lib/onboarding-retry.js'
 import { OnboardingError, shellQuote as q, onboardingPanelOrigin, type OnboardingDefaults, type OnboardingCredentials } from '../lib/host-onboarding.js'
-import { connectOnboardingSsh, gatewayConfigured, sshExec } from '../services/onboarding-ssh.js'
+import { connectOnboardingSsh, gatewayConfigured, sshExec, seedGatewayHostEndpoint } from '../services/onboarding-ssh.js'
 import { lockOnboardingLifecycle, processOnboardingRetirements, inspectCurrentOnboardingSystem, enrollOnboardingGateway, readPeerRetirement } from '../services/onboarding-lifecycle.js'
 import { currentHostAddressWhere, lockOnboardingAddresses } from '../services/onboarding-conflicts.js'
 import { preflightScript, prepareKeyScript, wireguardScript, installerStartScript, installerPollScript } from '../services/onboarding-scripts.js'
@@ -196,7 +196,14 @@ async function runNode(node: NonNullable<Awaited<ReturnType<typeof claimHostOnbo
     gatewayStage = false
     if (!gateway.managementIp) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
     await checkpoint('tunnel', { managementIp: gateway.managementIp, nodePublicKey: publicKey })
-    await execute(ssh, 'sh -s', wireguardScript(node.id, gateway), 60000)
+    const tunnel = await execute(ssh, 'sh -s', wireguardScript(node.id, gateway), 60000)
+    const listenPort = Number(tunnel.match(/^INCUDAL_LISTEN_PORT:([0-9]+)\r?$/m)?.[1])
+    if (!Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535) throw new OnboardingError('MANAGEMENT_NETWORK_CONFLICT')
+    if (gateway.endpointSeedVersion === 1) {
+      await assertOnboardingLease(node)
+      await seedGatewayHostEndpoint(node.id, { nodePublicKey: publicKey, managementIp: gateway.managementIp, publicIp: node.publicIp, listenPort })
+      await assertOnboardingLease(node)
+    }
     // Resolve the stable endpoint independently of the controller/Agent, so a
     // restored co-located controller can reconnect after the DNS A record moves.
     const endpoint = /^(.+):([0-9]+)$/.exec(gateway.endpoint)!

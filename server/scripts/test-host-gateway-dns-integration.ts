@@ -22,9 +22,10 @@ const node = await prisma.hostOnboardingNode.create({ data: { batchId: batch.id,
   managementIp: '10.253.240.2', sshPort: 22, sshFingerprint: 'SHA256:' + 'a'.repeat(43), nodePublicKey: 'A'.repeat(43) + '=', status: 'succeeded', credentialsExpireAt: new Date() } })
 const hold = join(process.env.PLATFORM_BACKUP_STATE_DIR, 'recovery-hold.json')
 let deployments = 0
-const deploy = async (id: string, input: { hostname: string; nodePublicKey: string; revision?: number }) => {
+const deploy = async (id: string, input: { hostname: string; nodePublicKey: string; revision?: number; persistListenPort?: true }) => {
   deployments++; assert.equal(id, node.id); assert.equal(input.nodePublicKey, node.nodePublicKey)
-  return { nodeId: id, dnsRefreshInstalled: true as const, endpoint: input.hostname + ':51820', keysAndRoutesPreserved: true as const, revision: input.revision }
+  assert.equal(input.persistListenPort, true)
+  return { nodeId: id, dnsRefreshInstalled: true as const, endpoint: input.hostname + ':51820', keysAndRoutesPreserved: true as const, revision: input.revision, listenPortPersisted: true as const }
 }
 try {
   await saveStableGatewayEndpoint({ hostname: 'gateway.example.com', port: 51820 })
@@ -92,7 +93,7 @@ try {
     inFlight++; maximum = Math.max(maximum, inFlight)
     await new Promise(resolve => setTimeout(resolve, 5))
     inFlight--; completed++
-    return { nodeId: id, dnsRefreshInstalled: true as const, endpoint: input.hostname + ':51820', keysAndRoutesPreserved: true as const, revision: input.revision }
+    return { nodeId: id, dnsRefreshInstalled: true as const, endpoint: input.hostname + ':51820', keysAndRoutesPreserved: true as const, revision: input.revision, listenPortPersisted: true as const }
   }
   await dispatchHostGatewayDns(bulkDeploy)
   const resumed = await prisma.systemConfig.findMany({ where: { key: { in: keys } } })

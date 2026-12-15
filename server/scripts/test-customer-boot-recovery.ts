@@ -197,7 +197,7 @@ try {
   await prisma.host.update({where:{id:host.id},data:{securityHardening:{revision:SECURITY_HARDENING_REVISION,status:'needs-maintenance',
     identityHash:hardeningIdentityHash(managedHost),environment:environment()}}})
   await prisma.hostAgent.create({data:{hostId:host.id,agentId:randomUUID(),secretHash:'fixture',secretEncrypted:'fixture',enabled:true,lastSeenAt:new Date()}})
-  const coordinator={...hostMaintenanceDependencies,held:()=>held,accepted:()=>true,invalidate:async()=>{},connect:async(_host:any,tx:any)=>client.withMaintenanceDatabase(tx),
+  const coordinator={...hostMaintenanceDependencies,managementNetwork:async()=>{},held:()=>held,accepted:()=>true,invalidate:async()=>{},connect:async(_host:any,tx:any)=>client.withMaintenanceDatabase(tx),
     capture:(c:any,i:any,h:string,_deps?:any,a?:()=>Promise<void>)=>captureCustomerBootBaseline(c,i,h,deps,a),
     recover:(tx:any,c:any,b:any,a:()=>Promise<void>,h:string,_deps?:any,restored?:boolean)=>recoverCustomerAfterBoot(tx,c,b,a,h,deps,restored),
     command:async(_host:any,operation:any)=>{

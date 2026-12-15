@@ -36,7 +36,10 @@ async function unitChannelChecks() {
     const raw = await readFile(fileURLToPath(new URL('../templates/' + name, import.meta.url)))
     assert.equal(expected[name], createHash('sha256').update(raw).digest('hex'), 'the advertised comparison includes every source byte')
   }
-  const current = validateGatewayResponse({ ...base, maintenanceProtocolVersion: 2, maintenanceModuleHashes: expected }, endpoint, sshHost)
+  const current = validateGatewayResponse({ ...base, maintenanceProtocolVersion: 2, maintenanceModuleHashes: expected,
+    endpointSeedVersion: 1, listenPortProtocolVersion: 1, managementNetworkProbeVersion: 1 }, endpoint, sshHost)
+  const oldNetwork = ['endpointSeedVersion', 'listenPortProtocolVersion', 'managementNetworkProbeVersion'].map(name =>
+    validateGatewayResponse({ ...current, [name]: undefined }, endpoint, sshHost))
   const capable = (gateway: typeof current) => gatewayMaintenanceChannelCurrent(gateway, expected)
   assert.equal(await capable(legacy), false)
   assert.equal(await capable(current), true)
@@ -62,6 +65,10 @@ async function unitChannelChecks() {
   assert.equal((await gatewayDnsChannelStatus(statusDeps)).needsChannelUpgrade, true)
   assert.equal((await gatewayDnsChannelStatus({ ...statusDeps, command: async () => current })).needsChannelUpgrade, false)
   assert.equal((await gatewayDnsChannelStatus({ ...statusDeps, command: async () => stale })).needsChannelUpgrade, true)
+  for (const unsupported of oldNetwork) {
+    assert.equal((await gatewayDnsChannelStatus({ ...statusDeps, command: async () => unsupported })).needsChannelUpgrade, true,
+      'current maintenance hashes do not substitute for endpoint, persistent port and UDP probe capabilities')
+  }
   const invalidStatus = await gatewayDnsChannelStatus({ ...statusDeps, command: async () => validateGatewayResponse({ ...base, ...malformed[0] }, endpoint, sshHost) })
   assert.equal(invalidStatus.needsChannelUpgrade, true)
   assert.equal(invalidStatus.channelError, 'GATEWAY_MAINTENANCE_CAPABILITY_INVALID')
@@ -80,6 +87,9 @@ async function unitChannelChecks() {
   try {
     process.env.ONBOARDING_GATEWAY_HOST = sshHost
     await assert.rejects(ensureGatewayDnsChannel(legacy, undefined, actor, writeDeps), /HELPER_UPGRADE_REQUIRED/)
+    for (const unsupported of oldNetwork) {
+      await assert.rejects(ensureGatewayDnsChannel(unsupported, undefined, actor, writeDeps), /HELPER_UPGRADE_REQUIRED/)
+    }
     assert.equal(authorizations, 0); assert.equal(writes, 0)
     rejectActor = true
     await assert.rejects(ensureGatewayDnsChannel(legacy, 'fixture-only', actor, writeDeps), /WEB_SESSION_REQUIRED/)
@@ -92,6 +102,10 @@ async function unitChannelChecks() {
     assert.equal(authorizations, before); assert.equal(writes, 1, 'the complete current pair needs no publication')
     afterRefresh = stale
     await assert.rejects(ensureGatewayDnsChannel(legacy, 'fixture-only', actor, writeDeps), /UPGRADE_FAILED/)
+    for (const unsupported of oldNetwork) {
+      afterRefresh = unsupported
+      await assert.rejects(ensureGatewayDnsChannel(legacy, 'fixture-only', actor, writeDeps), /UPGRADE_FAILED/)
+    }
     afterRefresh = { ...current, publicKey: Buffer.alloc(32, 9).toString('base64') }
     await assert.rejects(ensureGatewayDnsChannel(legacy, 'fixture-only', actor, writeDeps), /HOST_IDENTITY_CHANGED/)
     process.env.ONBOARDING_GATEWAY_HOST = '127.0.0.1'

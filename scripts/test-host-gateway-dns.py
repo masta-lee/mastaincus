@@ -7,6 +7,10 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import sys
+import types
+if os.name == 'nt':
+    sys.modules.setdefault('fcntl', types.SimpleNamespace(LOCK_SH=1, LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=lambda *_: None))
 import fcntl
 import io
 from contextlib import redirect_stdout
@@ -185,6 +189,123 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.migrate('new.example.com', 2, [{'hostname': 'other.example.com', 'revision': 1}])
         self.assertEqual(self.writes, [])
+
+
+class PortStateTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix='incudal-port-state-')
+        self.addCleanup(self.directory.cleanup)
+        self.state = Path(self.directory.name) / 'listen-port.json'
+        self.current = {'schemaVersion': 1, 'nodeId': IDENTITY, 'localPublicKey': LOCAL, 'peerPublicKey': PEER,
+                        'localAddress': '10.253.240.2/32', 'allowedIp': '10.253.240.1/32', 'hostname': 'gateway.example.com', 'port': 51820}
+        self.config = dns.configuration(CONFIG)
+        self.boot = '33333333-3333-4333-8333-333333333333'
+        self.next_boot = '44444444-4444-4444-8444-444444444444'
+        self.port = 40774
+        self.handshake = 9999
+        self.sets = []
+        self.fail_set = False
+        self.verified = 0
+        self.original_config = CONFIG
+        self.reader = patch.object(dns, 'protected', side_effect=lambda path, _limit: path.read_text())
+        self.writer = patch.object(dns, 'atomic_file', side_effect=lambda path, value: path.write_text(value))
+        self.reader.start(); self.writer.start()
+        self.addCleanup(self.reader.stop); self.addCleanup(self.writer.stop)
+
+    def execute(self, program, args, data=None):
+        self.assertEqual(program, '/usr/bin/wg')
+        if args[:2] == ['set', 'incudal-mgmt']:
+            self.assertEqual(args[2], 'listen-port')
+            durable = json.loads(self.state.read_text())
+            self.assertEqual(durable['restoreBootId'], self.next_boot, 'the boot attempt must be durable before changing the runtime listener')
+            self.sets.append(args)
+            if self.fail_set: raise dns.RuntimeUnavailable('controlled runtime failure')
+            self.port = int(args[3]); return ''
+        return str(self.port) if args[-1] == 'listen-port' else PEER + '\t' + str(self.handshake)
+
+    def verify(self):
+        self.verified += 1
+        self.assertEqual(self.original_config, CONFIG, 'legacy identity configuration must never be rewritten')
+
+    def preserve(self, enroll=False, boot=None):
+        return dns.preserve_listen_port(self.config, self.current, self.execute, self.verify,
+                                       self.state, enroll, 10000, boot or self.boot)
+
+    def test_first_proven_listener_is_saved_without_switching_port(self):
+        self.assertTrue(self.preserve(True)['listenPortPersisted'])
+        self.assertEqual(json.loads(self.state.read_text())['listenPort'], 40774)
+        self.assertEqual(self.sets, [])
+        self.assertTrue(self.preserve()['listenPortPersisted'])
+        self.assertEqual(self.sets, [])
+
+    def test_new_boot_restores_original_listener_once_without_config_change(self):
+        self.preserve(True); self.port = 57841; self.handshake = 0
+        self.assertTrue(self.preserve(boot=self.next_boot)['listenPortPersisted'])
+        self.assertEqual(self.port, 40774)
+        self.assertTrue(self.preserve(boot=self.next_boot)['listenPortPersisted'])
+        self.assertEqual(len(self.sets), 1)
+        self.assertEqual(self.original_config, CONFIG)
+
+    def test_current_healthy_listener_is_adopted_without_flapping(self):
+        self.preserve(True); self.port = 57841
+        self.assertTrue(self.preserve(boot=self.next_boot)['listenPortPersisted'])
+        self.assertEqual(json.loads(self.state.read_text())['listenPort'], 57841)
+        self.assertEqual(self.sets, [])
+
+    def test_same_boot_unproved_change_is_not_reversed(self):
+        self.preserve(True); before = self.state.read_text(); self.port = 57841; self.handshake = 0
+        self.assertFalse(self.preserve()['listenPortPersisted'])
+        self.assertEqual(self.state.read_text(), before)
+        self.assertEqual(self.sets, [])
+
+    def test_failed_or_lost_runtime_attempt_is_not_repeated(self):
+        self.preserve(True); self.port = 57841; self.handshake = 0; self.fail_set = True
+        with self.assertRaises(dns.RuntimeUnavailable): self.preserve(boot=self.next_boot)
+        self.assertEqual(json.loads(self.state.read_text())['restoreBootId'], self.next_boot)
+        self.fail_set = False
+        self.assertFalse(self.preserve(boot=self.next_boot)['listenPortPersisted'])
+        self.assertEqual(len(self.sets), 1)
+        self.assertEqual(self.port, 57841)
+
+    def test_unproved_or_future_legacy_handshake_does_not_replace_saved_port(self):
+        for stamp in [0, 9819, 10001]:
+            self.handshake = stamp
+            self.assertFalse(self.preserve(True)['listenPortPersisted'])
+            self.assertFalse(self.state.exists())
+        self.handshake = 10000
+        self.assertTrue(self.preserve(True)['listenPortPersisted'])
+        before = self.state.read_text(); self.port = 57841; self.handshake = 0
+        self.assertFalse(self.preserve(True, self.next_boot)['listenPortPersisted'])
+        self.assertEqual(self.state.read_text(), before)
+
+    def test_new_explicit_config_pins_its_actual_listener_before_first_handshake(self):
+        self.config = dns.configuration(CONFIG.replace('MTU = 1420', 'MTU = 1420\nListenPort = 40774'))
+        self.handshake = 0
+        self.assertTrue(self.preserve(True)['listenPortPersisted'])
+        self.assertEqual(self.sets, [])
+        self.port = 57841
+        with self.assertRaises(ValueError): self.preserve(boot=self.next_boot)
+        self.assertEqual(self.sets, [])
+
+    def test_wrong_bound_identity_and_invalid_state_are_rejected_before_mutation(self):
+        self.preserve(True); original = self.state.read_text(); self.port = 57841; self.handshake = 0
+        for field, value in [('nodeId', self.next_boot), ('localPublicKey', PEER), ('peerPublicKey', LOCAL),
+                             ('localAddress', '10.253.240.3/32'), ('allowedIp', '10.253.240.4/32'), ('port', 51821)]:
+            saved = json.loads(original); saved['binding'][field] = value; self.state.write_text(json.dumps(saved))
+            with self.assertRaises(ValueError): self.preserve(boot=self.next_boot)
+        for field, value in [('version', True), ('listenPort', True), ('listenPort', 0), ('listenPort', 65536), ('bootId', 'bad'), ('restoreBootId', 0)]:
+            saved = json.loads(original); saved[field] = value; self.state.write_text(json.dumps(saved))
+            with self.assertRaises(ValueError): self.preserve(boot=self.next_boot)
+        self.state.write_text(original[:-1] + ',"version":1}')
+        with self.assertRaises(ValueError): self.preserve(boot=self.next_boot)
+        self.assertEqual(self.sets, [])
+
+    def test_identity_recheck_failure_preserves_runtime_and_original_state(self):
+        self.preserve(True); before = self.state.read_text(); self.port = 57841; self.handshake = 0
+        with patch.object(self, 'verify', side_effect=ValueError('identity changed')):
+            with self.assertRaises(ValueError): self.preserve(boot=self.next_boot)
+        self.assertEqual(self.state.read_text(), before)
+        self.assertEqual(self.sets, [])
 
 
 @unittest.skipUnless(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root-owned file checks require Linux root')

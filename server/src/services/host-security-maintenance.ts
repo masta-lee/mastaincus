@@ -21,6 +21,7 @@ import { readRestoreIdentity,restoreConfigurationHash } from '../lib/incus/resto
 import { readCustomerIsolation } from '../lib/incus/customer-isolation.js'
 import { customerBootIdentity } from '../lib/host-maintenance-plan.js'
 import { onboardingOwnsHardening, ownsOnboardingHardeningLease } from '../lib/onboarding-hardening-owner.js'
+import { verifyHostManagementNetwork } from './host-management-network.js'
 
 const include={onboardingNode:{include:{batch:true}},agent:true} as const
 type Host=Prisma.HostGetPayload<{include:typeof include}>
@@ -30,7 +31,7 @@ const record=(value:unknown):Record<string,unknown>=>value&&typeof value==='obje
 const json=(value:unknown)=>value as Prisma.InputJsonValue
 export const hostMaintenanceDependencies={held:recoveryHeld,command:hostMaintenanceCommand,inspect:inspectHostSecurity,
   connect:getIncusClient,invalidate:removeIncusClient,accepted:automaticMaintenanceRecipeAllowed,
-  capture: captureCustomerBootBaseline, recover: recoverCustomerAfterBoot}
+  capture: captureCustomerBootBaseline, recover: recoverCustomerAfterBoot, managementNetwork: verifyHostManagementNetwork}
 
 export {authorized as authorizeHostMaintenance,lockMaintenanceCustomers as lockHostMaintenanceCustomers,
   noCustomerConflicts as readHostMaintenanceCustomers,assertRemoteBaseline as assertHostMaintenanceRemoteBaseline}
@@ -224,6 +225,7 @@ export async function prepareAutomaticHostMaintenance(hostId:number,deps=hostMai
       await assertRemoteBaseline(host,tx,deps,previous)
       const proof=await deps.command(host,{...previous,action:'status'})
       if(!['rolled-back','absent'].includes(proof.phase)||proof.bootId!==previous.bootId)throw Error('HARDENING_JOURNAL_CONFLICT')
+      if(recipe==='alpine-apparmor-grub-v1'||recipe==='alpine-apparmor-extlinux-v1')await deps.managementNetwork(host)
       const now=Date.now()
       const intent:HostMaintenanceIntent={...previous,phase:'prepared',prepareHash:'0'.repeat(64),
         preparationRetries:(previous.preparationRetries||0)+1,startedAt:new Date(now).toISOString(),deadline:new Date(now+20*60000).toISOString()}
@@ -234,6 +236,9 @@ export async function prepareAutomaticHostMaintenance(hostId:number,deps=hostMai
     const client=customers.length?await deps.connect(host,tx,8000):null
     const baselines=[]
     for(const customer of customers)baselines.push(await deps.capture(client!,customer,host.natPublicIp||'',undefined,()=>authorized(tx,host,deps.held,enrollment)))
+    // Existing intents resume under their original proof. Only a new reboot
+    // claim needs this fixed-port and fresh UDP round-trip admission.
+    if(recipe==='alpine-apparmor-grub-v1'||recipe==='alpine-apparmor-extlinux-v1')await deps.managementNetwork(host)
     const plannedAt=Date.now()
     const intent:HostMaintenanceIntent={revision:'host-maintenance-v1',requestId:randomUUID(),identityHash:hardeningIdentityHash(host),
       bootId:String(environment.bootId),prepareHash:'0'.repeat(64),recipe,architecture:environment.architecture as 'x86_64'|'aarch64',

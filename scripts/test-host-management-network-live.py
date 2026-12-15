@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Opted-in private WireGuard/SSH namespaces; never changes live interfaces."""
+import hashlib, importlib.util, json, os, pathlib, shutil, subprocess, sys, tempfile, time, uuid
+
+assert os.geteuid() == 0 and os.environ.get('INCUDAL_HOST_NETWORK_LAB') == '1'
+ROOT = pathlib.Path(__file__).resolve().parent
+token = uuid.uuid4().hex[:10]
+names = ['incudal-probe-g-' + token, 'incudal-probe-h-' + token]
+created = []
+directory = pathlib.Path(tempfile.mkdtemp(prefix='incudal-host-network-lab-', dir='/root'))
+daemon = None
+
+
+def run(args, data=None, check=True, timeout=20):
+    result = subprocess.run(args, input=data, text=True, capture_output=True, timeout=timeout)
+    if check and result.returncode: raise RuntimeError(args[0] + ' failed: ' + result.stderr[-1200:])
+    return result
+
+
+def ns(index, args, **kwargs):
+    return run(['ip', 'netns', 'exec', names[index], *args], **kwargs)
+
+
+def write(path, content, mode=0o600):
+    path.write_text(content); path.chmod(mode)
+
+
+def host_interface(port, private, gateway):
+    ns(1, ['ip', 'link', 'add', 'incudal-mgmt', 'type', 'wireguard'])
+    ns(1, ['wg', 'set', 'incudal-mgmt', 'private-key', str(private), 'listen-port', str(port), 'peer', gateway,
+           'allowed-ips', '10.253.252.1/32', 'endpoint', '1.1.1.1:51820', 'persistent-keepalive', '25'])
+    ns(1, ['ip', 'addr', 'add', '10.253.252.2/32', 'dev', 'incudal-mgmt'])
+    ns(1, ['ip', 'link', 'set', 'incudal-mgmt', 'up'])
+    ns(1, ['ip', 'route', 'add', '10.253.252.1/32', 'dev', 'incudal-mgmt'])
+
+
+try:
+    for name in names:
+        assert name.startswith('incudal-probe-') and token in name
+        run(['ip', 'netns', 'add', name]); created.append(name)
+    links = ['pg' + token, 'ph' + token]
+    run(['ip', 'link', 'add', links[0], 'type', 'veth', 'peer', 'name', links[1]])
+    for index, link in enumerate(links):
+        run(['ip', 'link', 'set', link, 'netns', names[index]])
+        ns(index, ['ip', 'link', 'set', 'lo', 'up'])
+        ns(index, ['ip', 'addr', 'add', ('1.1.1.1' if index == 0 else '8.8.4.4') + '/32', 'dev', link])
+        ns(index, ['ip', 'link', 'set', link, 'up'])
+        ns(index, ['ip', 'route', 'add', ('8.8.4.4' if index == 0 else '1.1.1.1') + '/32', 'dev', link])
+    keys = []
+    for label in ['gateway', 'host']:
+        path = directory / (label + '.wg.key'); write(path, run(['wg', 'genkey']).stdout)
+        keys.append((path, run(['wg', 'pubkey'], data=path.read_text()).stdout.strip()))
+    node = str(uuid.uuid4())
+    config = ('[Interface]\nPrivateKey = ' + keys[1][0].read_text().strip() + '\nAddress = 10.253.252.2/32\nListenPort = 40774\nMTU = 1420\n'
+              '[Peer]\nPublicKey = ' + keys[0][1] + '\nEndpoint = gateway.example.com:51820\nAllowedIPs = 10.253.252.1/32\nPersistentKeepalive = 25\n')
+    config_path = directory / 'host.conf'; identity = directory / 'identity'; enrollment = directory / 'enrollment'; state = directory / 'listen-port.json'
+    write(config_path, config); write(identity, node)
+    tools = directory / 'tools'; tools.mkdir(mode=0o700)
+    # Only fixed path constants are mapped into this private fixture. All packet,
+    # identity, permission, port, retry and receipt logic is the product source.
+    source = (ROOT / 'refresh-host-gateway-endpoint.py').read_text().replace("Path('/etc/wireguard/incudal-mgmt.conf')", "Path(" + repr(str(config_path)) + ")")
+    source = source.replace("Path('/etc/incudal-onboarding-id')", "Path(" + repr(str(identity)) + ")").replace("Path('/etc/incudal-gateway-dns.json')", "Path(" + repr(str(enrollment)) + ")").replace("Path('/var/lib/incudal-gateway-dns/listen-port.json')", "Path(" + repr(str(state)) + ")")
+    write(tools / 'refresh-host-gateway-endpoint.py', source, 0o644)
+    host_interface(40774, keys[1][0], keys[0][1])
+    ns(0, ['ip', 'link', 'add', 'incudal-mgmt', 'type', 'wireguard'])
+    ns(0, ['wg', 'set', 'incudal-mgmt', 'private-key', str(keys[0][0]), 'listen-port', '51820', 'peer', keys[1][1],
+           'allowed-ips', '10.253.252.2/32', 'endpoint', '8.8.4.4:40774'])
+    ns(0, ['ip', 'addr', 'add', '10.253.252.1/20', 'dev', 'incudal-mgmt'])
+    ns(0, ['ip', 'link', 'set', 'incudal-mgmt', 'up'])
+    ns(0, ['ping', '-c', '1', '-W', '3', '10.253.252.2'])
+    for label in ['management', 'ssh-host']:
+        run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(directory / label)])
+    write(directory / 'sshd.conf', '\n'.join(['Port 22222', 'ListenAddress 10.253.252.2', 'HostKey ' + str(directory / 'ssh-host'),
+          'AuthorizedKeysFile ' + str(directory / 'management.pub'), 'PidFile ' + str(directory / 'sshd.pid'), 'PermitRootLogin yes',
+          'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'UsePAM no', 'StrictModes yes', 'LogLevel ERROR']) + '\n')
+    daemon_log = (directory / 'sshd.log').open('w')
+    daemon = subprocess.Popen(['ip', 'netns', 'exec', names[1], '/usr/sbin/sshd', '-D', '-e', '-f', str(directory / 'sshd.conf')], stdout=daemon_log, stderr=daemon_log)
+    for _ in range(5):
+        scanned = ns(0, ['ssh-keyscan', '-T', '2', '-p', '22222', '-t', 'ed25519', '10.253.252.2'], check=False)
+        if scanned.stdout.strip(): break
+        if daemon.poll() is not None: raise RuntimeError('private SSH daemon failed: ' + (directory / 'sshd.log').read_text()[-1000:])
+    fields = next(line.split() for line in scanned.stdout.splitlines() if not line.startswith('#'))
+    import base64
+    fingerprint = 'SHA256:' + base64.b64encode(hashlib.sha256(base64.b64decode(fields[2])).digest()).decode().rstrip('=')
+    reservation = directory / 'reservation'; reservation.mkdir(mode=0o700)
+    write(reservation / (node + '.json'), json.dumps({'nodePublicKey': keys[1][1], 'managementIp': '10.253.252.2'}))
+    probe_script = directory / 'probe.py'
+    write(probe_script, "import importlib.util,io,json,pathlib,sys,ipaddress\nspec=importlib.util.spec_from_file_location('gateway'," + repr(str(ROOT / 'onboarding-gateway.py')) + ");g=importlib.util.module_from_spec(spec);spec.loader.exec_module(g)\ng.STATE=pathlib.Path(" + repr(str(reservation)) + ");g.DNS_TOOLS=pathlib.Path(" + repr(str(tools)) + ");g.MANAGEMENT_PUBLIC_KEY=pathlib.Path(" + repr(str(directory / 'management.pub')) + ")\ng.sys.stdin=type('Input',(),{'buffer':io.BytesIO(json.dumps(" + repr({'sshPort':22222,'sshFingerprint':fingerprint,'nodePublicKey':keys[1][1],'networkContinuity':True}) + ").encode())})()\ntry:\n print(json.dumps({'ok':True,'result':g.probe_host(" + repr(node) + ",ipaddress.ip_interface('10.253.252.1/20'))}))\nexcept g.GatewayOperationError as e:\n print(json.dumps({'ok':False,'error':e.code}));sys.exit(1)\n")
+    positive = ns(0, ['python3', '-I', '-B', str(probe_script)], timeout=30)
+    assert json.loads(positive.stdout)['result']['newUdpPathVerified'] is True
+    checks = ['real WireGuard/pinned SSH/new UDP round trip']
+    for direction, rule in [('input', 'udp dport 51820 udp sport != 40774 counter drop'), ('output', 'udp sport 51820 udp dport != 40774 counter drop')]:
+        policy = 'table inet incudal_probe_test {\n chain ' + direction + ' {\n type filter hook ' + direction + ' priority 0; policy accept;\n ' + rule + ';\n }\n}\n'
+        ns(0, ['nft', '-f', '-'], data=policy)
+        failed = ns(0, ['python3', '-I', '-B', str(probe_script)], check=False, timeout=30)
+        assert failed.returncode == 1 and json.loads(failed.stdout)['error'] == 'HARDENING_KERNEL_UDP_PATH_UNVERIFIED', failed.stderr
+        ns(0, ['ping', '-c', '1', '-W', '3', '10.253.252.2'])
+        ns(0, ['nft', 'delete', 'table', 'inet', 'incudal_probe_test'])
+        checks.append(direction + ' firewall rejects only the new flow; original tunnel retained')
+    assert config_path.read_text() == config
+    legacy = config.replace('ListenPort = 40774\n', ''); write(config_path, legacy)
+    port_script = directory / 'port.py'
+    write(port_script, "import importlib.util,json,pathlib,sys,uuid\nspec=importlib.util.spec_from_file_location('dns'," + repr(str(tools / 'refresh-host-gateway-endpoint.py')) + ");d=importlib.util.module_from_spec(spec);spec.loader.exec_module(d)\nc=d.configuration(d.protected(d.CONFIG,16384));b=d.binding(c,d.protected(d.IDENTITY,64).strip(),d.command)\nif sys.argv[1]=='enroll':\n d.atomic_file(d.ENROLLMENT,json.dumps(b));d.preserve_listen_port(c,b,d.command,lambda:None,enroll=True);v=json.loads(d.PORT_STATE.read_text());v['bootId']=str(uuid.uuid4());d.atomic_file(d.PORT_STATE,json.dumps(v))\nelse:\n r=d.refresh(lookup=lambda _:'1.1.1.1');print(json.dumps(r))\n")
+    ns(1, ['python3', '-I', '-B', str(port_script), 'enroll'])
+    ns(0, ['nft', '-f', '-'], data='table inet incudal_probe_test {\n chain input {\n type filter hook input priority 0; policy accept;\n udp dport 51820 udp sport != 40774 drop;\n }\n}\n')
+    ns(1, ['ip', 'link', 'del', 'incudal-mgmt']); host_interface(57228, keys[1][0], keys[0][1])
+    recovered = ns(1, ['python3', '-I', '-B', str(port_script), 'restore'])
+    assert json.loads(recovered.stdout)['listenPortPersisted'] is True
+    assert ns(1, ['wg', 'show', 'incudal-mgmt', 'listen-port']).stdout.strip() == '40774'
+    assert config_path.read_text() == legacy
+    for _ in range(5):
+        connected = ns(0, ['ping', '-c', '1', '-W', '2', '10.253.252.2'], check=False)
+        if connected.returncode == 0: break
+    assert connected.returncode == 0, 'original tunnel did not recover after its listener was restored'
+    ns(1, ['python3', '-I', '-B', str(port_script), 'restore'])
+    assert config_path.read_text() == legacy
+    checks.append('interface recreation with simulated prior boot restores original listener; legacy identity bytes unchanged')
+    print(json.dumps({'passed':True,'privateNetworkNamespaces':True,'realWireGuard':True,'realPinnedSsh':True,'realUdpRoundTrip':True,
+                      'actualOsReboot':False,'checks':checks},ensure_ascii=False))
+finally:
+    if daemon is not None:
+        daemon.terminate()
+        try: daemon.wait(timeout=5)
+        except subprocess.TimeoutExpired: daemon.kill(); daemon.wait(timeout=5)
+    for name in reversed(created):
+        assert name in names and token in name and name.startswith('incudal-probe-')
+        run(['ip','netns','del',name],check=False)
+    assert directory.parent == pathlib.Path('/root') and directory.name.startswith('incudal-host-network-lab-')
+    shutil.rmtree(directory)

@@ -31,6 +31,12 @@ if [[ -e "$target" ]]; then
 fi
 install -d -o root -g root -m 0755 /usr/local/libexec
 install -o root -g root -m 0755 "$source" "$target"
+state=/var/lib/incudal-gateway-dns
+for directory in /var /var/lib "$state"; do
+    [[ -e "$directory" ]] || continue
+    [[ -d "$directory" && ! -L "$directory" && $(stat -c %u "$directory") == 0 && -z $(find "$directory" -maxdepth 0 -perm /022 -print -quit) ]] || exit 1
+done
+install -d -o root -g root -m 0700 "$state"
 was_active=false
 if command -v systemctl >/dev/null 2>&1; then
     if systemctl is-active --quiet incudal-gateway-dns.service; then
@@ -49,7 +55,11 @@ restore_service() {
     fi
 }
 trap restore_service EXIT
-/usr/bin/python3 -I -B "$target" "$operation"
+if ! receipt=$(/usr/bin/python3 -I -B "$target" "$operation"); then
+    printf '%s\n' "$receipt"
+    exit 1
+fi
+printf '%s\n' "$receipt"
 if command -v systemctl >/dev/null 2>&1; then
     cat > "$unit" <<'EOF'
 # payincus-host-gateway-dns-v1
@@ -65,7 +75,7 @@ RestartSec=10
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/run
+ReadWritePaths=/run /var/lib/incudal-gateway-dns
 PrivateTmp=true
 CapabilityBoundingSet=CAP_NET_ADMIN
 MemoryMax=64M
@@ -100,3 +110,4 @@ EOF
 fi
 trap - EXIT
 echo 'Existing gateway DNS refresh enabled; keys, routes and customer forwarding retained.'
+if [[ "$receipt" == *'"listenPortPersisted":true'* ]]; then echo 'INCUDAL_LISTEN_PORT_PERSISTED'; fi

@@ -1,6 +1,6 @@
 {
   "name": "payincus",
-  "version": "1.8.21",
+  "version": "1.8.22",
   "description": "PayIncus commercial Incus platform",
   "type": "module",
   "private": true,
@@ -123,6 +123,7 @@
     "pnpm --filter server test:admin-alert-bots-guards",
     "pnpm --filter server test:host-alert-digest-guards",
     "pnpm --filter server test:host-alert-state",
+    "pnpm --filter server test:host-management-network",
     "pnpm --filter server test:admin-billing-route-id-guards",
     "pnpm --filter server test:admin-entertainment-route-guards",
     "pnpm --filter server test:admin-route-guards",

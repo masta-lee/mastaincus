@@ -50,6 +50,7 @@ environment:
  * 新增守卫若不属于这一类，请加进根 package.json 的 `testGuards`，不要加到这里。
  */
 const EXCLUDED_FROM_SUITE = new Map([
+  ['test:host-management-network-live', 'requires opted-in Linux root and private WireGuard/SSH namespaces; real UDP round trip, both firewall directions and listener recovery after interface recreation without changing live networking'],
   ['test:verification-hardening-browser', 'requires Chrome/Edge and local Vite; real register/reset duplicate/cooldown/429/stale-email/tab-resume/unmount/resend behavior, three languages/widths and both themes'],
   ['test:password-login-hardening', 'requires isolated local *_pool_test PostgreSQL; actual HTTP/row-lock login, durable MFA replay, separate-process restart and session-storage rollback'],
   ['test:public-verification-hardening', 'requires isolated local *_pool_test PostgreSQL; real public auth routes with in-memory SMTP boundary, neutral receipts, recipient cooldown/quota and bounded delivery'],

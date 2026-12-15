@@ -39,12 +39,15 @@ export async function gatewayKernelReconciliationCurrent(gateway: OnboardingGate
     capability.kernelReconciliationModuleHash === await expectedKernelReconciliationModuleHash()
 }
 export const gatewayDnsChannelDependencies = { configured: gatewayConfigured, command: gatewayCommand, capable: gatewayMaintenanceChannelCurrent }
+const managementNetworkChannelCurrent = (gateway: OnboardingGateway) => gateway.endpointSeedVersion === 1 &&
+  gateway.listenPortProtocolVersion === 1 && gateway.managementNetworkProbeVersion === 1
 export async function gatewayDnsChannelStatus(deps = gatewayDnsChannelDependencies) {
   const channelTarget = local() ? 'local' as const : 'remote' as const
   if (!deps.configured()) return { needsChannelUpgrade: false, channelTarget, channelError: null }
   try {
     const status = await deps.command()
-    return { needsChannelUpgrade: status.dnsProtocolVersion !== 2 || !await deps.capable(status), channelTarget, channelError: null }
+    return { needsChannelUpgrade: status.dnsProtocolVersion !== 2 || !managementNetworkChannelCurrent(status) ||
+      !await deps.capable(status), channelTarget, channelError: null }
   } catch (error) {
     return { needsChannelUpgrade: error instanceof OnboardingError && error.code === 'GATEWAY_MAINTENANCE_CAPABILITY_INVALID',
       channelTarget, channelError: error instanceof OnboardingError ? error.code : 'GATEWAY_DNS_CHANNEL_CHECK_FAILED' }
@@ -88,7 +91,7 @@ export const gatewayDnsWriteDependencies = { authorize: withGatewayDnsWriteAutho
   command: gatewayCommand, capable: gatewayMaintenanceChannelCurrent }
 export async function ensureGatewayDnsChannel(gateway: OnboardingGateway, password: string | undefined, actor: WriteActor,
   deps = gatewayDnsWriteDependencies) {
-  if (gateway.dnsProtocolVersion === 2 && await deps.capable(gateway)) return
+  if (gateway.dnsProtocolVersion === 2 && managementNetworkChannelCurrent(gateway) && await deps.capable(gateway)) return
   // The normal local installation hook refreshes these same fixed helpers.
   // Never ask for local SSH or credentials if a partial installation left old code.
   if (local()) throw new OnboardingError('GATEWAY_DNS_LOCAL_HELPER_OUTDATED')
@@ -99,7 +102,9 @@ export async function ensureGatewayDnsChannel(gateway: OnboardingGateway, passwo
   if (JSON.stringify(identity(current)) !== JSON.stringify(identity(gateway))) {
     throw new OnboardingError('GATEWAY_DNS_HOST_IDENTITY_CHANGED')
   }
-  if (current.dnsProtocolVersion !== 2 || !await deps.capable(current)) throw new OnboardingError('GATEWAY_DNS_UPGRADE_FAILED')
+  if (current.dnsProtocolVersion !== 2 || !managementNetworkChannelCurrent(current) || !await deps.capable(current)) {
+    throw new OnboardingError('GATEWAY_DNS_UPGRADE_FAILED')
+  }
 }
 
 // Callers supply their own current Web/recovery authorization before entering.

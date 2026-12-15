@@ -45,7 +45,7 @@ const sendCount = () => calls.filter(call => call.method === 'sendMessage').leng
 const agents: Array<{ id: number; hostId: number }> = []
 const healthy = new Set<number>()
 const beat = async (ids: number[], at: Date) => { if (ids.length) await prisma.hostAgent.updateMany({ where: { id: { in: ids } }, data: { status: 'online', lastSeenAt: at } }) }
-const scan = async (at: Date) => { clock = at; await beat([...healthy], at); return scanHostAvailability(at) }
+const scan = async (at: Date, checkedAt = at) => { clock = checkedAt; await beat([...healthy], at); return scanHostAvailability(at, () => false, () => clock) }
 const deliver = async (cursor: number, at = clock) => deliverHostAlertDigests(at, cursor, { fetcher })
 const app = Fastify()
 try {
@@ -150,6 +150,42 @@ try {
   await deliver(allRecovered.initialCursor)
   ok(calls.filter(call => call.method === 'sendMessage').at(-1)!.text.includes('已全部稳定恢复'))
   const completeSends = sendCount(); await deliver(allRecovered.initialCursor, new Date(all2.getTime() + 60000)); equal(sendCount(), completeSends, 'all-clear is not repeated')
+
+  // The transaction reads a heartbeat committed after the scan began. This is
+  // fresh at observation time, not a future heartbeat; the old scan-start upper
+  // bound repeatedly erased the recovery candidate under normal traffic.
+  const lateHost = await prisma.host.create({ data: { userId: admin.id, name: 'fixture-during-scan', url: 'https://fixture.invalid', status: 'online' } })
+  const lateAgent = await prisma.hostAgent.create({ data: { hostId: lateHost.id, agentId: randomUUID(), secretHash: 'fixture-hash', secretEncrypted: encryptSensitiveData('fixture'), status: 'online', lastSeenAt: new Date(base.getTime() - 240000) } })
+  const late0 = new Date(all2.getTime() + 60000)
+  await scan(late0)
+  const lateIncident = await prisma.hostAvailabilityIncident.findUniqueOrThrow({ where: { activeAgentId: lateAgent.id } })
+  const late1 = new Date(late0.getTime() + 60000), sample1 = new Date(late1.getTime() + 500), read1 = new Date(late1.getTime() + 1000)
+  await beat([lateAgent.id], sample1); await scan(late1, read1)
+  let lateState = await prisma.hostAvailabilityIncident.findUniqueOrThrow({ where: { id: lateIncident.id } })
+  equal(lateState.recoveryHeartbeatAt?.getTime(), sample1.getTime(), 'post-start heartbeat becomes an observed recovery candidate')
+  equal(lateState.endedAt, null, 'one post-start sample cannot confirm recovery')
+  await scan(new Date(late1.getTime() + 30000))
+  equal((await prisma.hostAvailabilityIncident.findUniqueOrThrow({ where: { id: lateIncident.id } })).endedAt, null, 'rereading the same post-start sample does not confirm recovery')
+  const futureAt = new Date(late1.getTime() + 45000)
+  await beat([lateAgent.id], new Date(futureAt.getTime() + 1)); await scan(futureAt)
+  equal((await prisma.hostAvailabilityIncident.findUniqueOrThrow({ where: { id: lateIncident.id } })).recoveryHeartbeatAt, null, 'a heartbeat ahead of actual observation time still resets recovery')
+  const restart = new Date(late1.getTime() + 60000)
+  await beat([lateAgent.id], restart); await scan(restart)
+  const gap = new Date(restart.getTime() + 91000)
+  await beat([lateAgent.id], gap); await scan(gap)
+  lateState = await prisma.hostAvailabilityIncident.findUniqueOrThrow({ where: { id: lateIncident.id } })
+  equal(lateState.endedAt, null, 'a long interval still requires a new recovery candidate')
+  equal(lateState.recoveryCandidateAt?.getTime(), gap.getTime())
+  const late2 = new Date(gap.getTime() + 60000), sample2 = new Date(late2.getTime() + 733), read2 = new Date(late2.getTime() + 1000)
+  const lateHostBefore = snapshotJSON(await prisma.host.findUnique({ where: { id: lateHost.id } }))
+  await beat([lateAgent.id], sample2); await scan(late2, read2)
+  lateState = await prisma.hostAvailabilityIncident.findUniqueOrThrow({ where: { id: lateIncident.id } })
+  equal(lateState.endReason, 'recovered', 'two distinct fresh observed samples close the original incident')
+  equal(lateState.endedAt?.getTime(), read2.getTime(), 'recovery is recorded at actual observation time')
+  equal(await prisma.hostAvailabilityEvent.count({ where: { incidentId: lateIncident.id, kind: 'recovered' } }), 1, 'recovery has one durable event')
+  equal(snapshotJSON(await prisma.host.findUnique({ where: { id: lateHost.id } })), lateHostBefore, 'alert recovery never changes host inventory or maintenance gates')
+  equal(snapshotJSON(await prisma.instance.findUnique({ where: { id: instance.id } })), originalInstance, 'post-start recovery leaves the original customer untouched')
+  healthy.add(lateAgent.id)
 
   // Real auth decorators and exact new route schema; no app workers/listener.
   await app.register(jwt, { secret: process.env.JWT_SECRET! })

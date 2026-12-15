@@ -86,7 +86,7 @@ async function create(architecture: 'x86_64' | 'aarch64') {
     enabled: true, capabilities: ['maintenance-coordination-v2'], lastSeenAt: new Date(), lastReport: { metrics: { bootId: boot } } } })
   return host
 }
-const deps: typeof hostKernelMaintenanceDependencies = { ...hostKernelMaintenanceDependencies, coordination: async () => true, held: () => held, accepted: () => true, invalidate: async () => {},
+const deps: typeof hostKernelMaintenanceDependencies = { ...hostKernelMaintenanceDependencies, coordination: async () => true, managementNetwork: async () => {}, held: () => held, accepted: () => true, invalidate: async () => {},
   connect: async () => ({ request: async (method: string, path: string) => {
     assert.equal(method, 'GET', 'kernel maintenance cannot stop, delete or restart any customer')
     if (path.startsWith('/1.0/operations')) {
@@ -309,6 +309,17 @@ try {
   held = true; const beforeHeld = calls.length
   await prepareAutomaticHostKernelMaintenance(arm.id, deps)
   assert.equal(calls.length, beforeHeld); held = false
+  for (const reason of ['HARDENING_KERNEL_UDP_PATH_UNVERIFIED', 'HARDENING_KERNEL_MANAGEMENT_PORT_UNPINNED']) {
+    const original = await state(arm.id), before = calls.length
+    await prepareAutomaticHostKernelMaintenance(arm.id, { ...deps, managementNetwork: async () => { throw Error(reason) } })
+    const after = await state(arm.id)
+    assert.equal(after.maintenance, undefined, 'failed network admission cannot reserve stock or start maintenance')
+    assert.equal(after.status, 'verified', 'the existing healthy receipt is retained')
+    for (const field of ['identityHash', 'phase', 'host', 'environment', 'nextCheckAt', 'maintenanceHistory']) assert.deepEqual(after[field], original[field])
+    assert.equal(after.kernel.reason, reason)
+    assert.equal(calls.slice(before).some(call => call.action !== 'inspect'), false, 'failed preflight causes no prepare/reboot or rollback')
+    assert.equal(await prisma.checkoutReservation.count({ where: { hostId: arm.id } }), 0)
+  }
   for (const [status, cleanup, billing] of [['running', false, false], ['stopped', false, false], ['suspended', false, false],
     ['deleted', true, false], ['deleted', false, true]] as const) {
     const instance = await customer(arm.id, status, cleanup, billing)

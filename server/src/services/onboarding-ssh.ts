@@ -3,6 +3,7 @@ import { createHash } from 'crypto'
 import { readFile } from 'fs/promises'
 import { isIPv4 } from 'net'
 import { OnboardingError, isOnboardingPublicIPv4 } from '../lib/host-onboarding.js'
+import { HOST_KERNEL_CHANNEL_UPGRADE_REQUIRED } from '../lib/host-kernel-maintenance-plan.js'
 
 export function sshFingerprint(key: Buffer): string {
   return 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '')
@@ -75,6 +76,9 @@ export interface OnboardingGateway {
   peers?: GatewayPeer[]
   recovery?: { version: 1; observedAt: number; stateHash: string; configHash?: string; runtimeHash?: string; peers: Array<{ nodeId: string; nodePublicKey: string; managementIp: string; enabled: boolean }> }
   dnsProtocolVersion?: number
+  endpointSeedVersion?: 1
+  listenPortProtocolVersion?: 1
+  managementNetworkProbeVersion?: 1
   maintenanceProtocolVersion?: number
   maintenanceModuleHashes?: GatewayMaintenanceModuleHashes
   kernelReconciliationVersion?: 1
@@ -133,6 +137,9 @@ export function validateGatewayResponse(raw: unknown, endpoint: string, sshHost:
   if (typeof value.managementSshPublicKey !== 'string' || !/^ssh-ed25519 [A-Za-z0-9+/]+={0,2}$/.test(value.managementSshPublicKey) || value.managementSshPublicKey.length > 200) throw new OnboardingError('GATEWAY_MANAGEMENT_KEY_MISSING')
   if (ssh2.utils.parseKey(value.managementSshPublicKey) instanceof Error) throw new OnboardingError('GATEWAY_MANAGEMENT_KEY_MISSING')
   if (value.dnsProtocolVersion !== undefined && value.dnsProtocolVersion !== 2) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
+  if (value.endpointSeedVersion !== undefined && value.endpointSeedVersion !== 1) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
+  if (value.listenPortProtocolVersion !== undefined && value.listenPortProtocolVersion !== 1) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
+  if (value.managementNetworkProbeVersion !== undefined && value.managementNetworkProbeVersion !== 1) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
   if (value.recoveryProtocolVersion !== undefined && value.recoveryProtocolVersion !== 1) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
   if (value.retirementProtocolVersion !== undefined && value.retirementProtocolVersion !== 1) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
   const maintenance = readGatewayMaintenanceCapability(value)
@@ -164,6 +171,9 @@ export function validateGatewayResponse(raw: unknown, endpoint: string, sshHost:
   return { recovery, publicKey: value.publicKey, controlIp: value.controlIp, network: String(value.network), peers,
     managementIp: value.managementIp as string | undefined, managementSshPublicKey: value.managementSshPublicKey, endpoint, sshHost,
     ...(value.dnsProtocolVersion === 2 ? { dnsProtocolVersion: 2 } : {}),
+    ...(value.endpointSeedVersion === 1 ? { endpointSeedVersion: 1 as const } : {}),
+    ...(value.listenPortProtocolVersion === 1 ? { listenPortProtocolVersion: 1 as const } : {}),
+    ...(value.managementNetworkProbeVersion === 1 ? { managementNetworkProbeVersion: 1 as const } : {}),
     ...maintenance,
     ...readGatewayKernelReconciliationCapability(value),
     ...(value.maintenanceCoordinationVersion === 2 && typeof value.maintenanceCoordinatorHash === 'string' && /^[a-f0-9]{64}$/.test(value.maintenanceCoordinatorHash) ?
@@ -243,26 +253,42 @@ export async function restoreGatewayRuntimeRoute(nodeId:string,input:{nodePublic
 }
 
 export async function installGatewayHostDns(nodeId: string, input: { hostname: string; port: number; sshPort: number; sshFingerprint: string; nodePublicKey: string;
-  revision?: number; previous?: Array<{ hostname: string; revision: number }> }) {
+  revision?: number; previous?: Array<{ hostname: string; revision: number }>; persistListenPort?: true }) {
   if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(nodeId) || !gatewayConfigured()) throw new OnboardingError('GATEWAY_NOT_CONFIGURED')
   const privateKey = await readFile(process.env.ONBOARDING_GATEWAY_KEY_PATH!)
   const client = await connectOnboardingSsh({ host: process.env.ONBOARDING_GATEWAY_HOST!, port: Number(process.env.ONBOARDING_GATEWAY_PORT || 22), privateKey },
     async fingerprint => fingerprint === process.env.ONBOARDING_GATEWAY_FINGERPRINT)
   try {
-    if (input.revision !== undefined) {
-      const status = JSON.parse(await sshExec(client, 'status')) as { dnsProtocolVersion?: number }
-      if (status.dnsProtocolVersion !== 2) throw new OnboardingError('GATEWAY_DNS_HELPER_UPGRADE_REQUIRED')
+    if (input.revision !== undefined || input.persistListenPort) {
+      const status = JSON.parse(await sshExec(client, 'status')) as { dnsProtocolVersion?: number; listenPortProtocolVersion?: number }
+      if (status.dnsProtocolVersion !== 2 || input.persistListenPort && status.listenPortProtocolVersion !== 1) throw new OnboardingError('GATEWAY_DNS_HELPER_UPGRADE_REQUIRED')
     }
     const receipt = JSON.parse(await sshExec(client, `dns ${nodeId}`, JSON.stringify(input), 100000))
     if (receipt.nodeId !== nodeId || receipt.dnsRefreshInstalled !== true || receipt.endpoint !== `${input.hostname}:${input.port}` || receipt.keysAndRoutesPreserved !== true ||
         (input.revision !== undefined && receipt.revision !== input.revision) ||
-        Object.keys(receipt).sort().join(',') !== 'dnsRefreshInstalled,endpoint,keysAndRoutesPreserved,nodeId' + (input.revision === undefined ? '' : ',revision')) throw new OnboardingError('GATEWAY_DNS_INSTALL_FAILED')
-    return receipt as { nodeId: string; dnsRefreshInstalled: true; endpoint: string; keysAndRoutesPreserved: true; revision?: number }
+        input.persistListenPort && receipt.listenPortPersisted !== true ||
+        Object.keys(receipt).sort().join(',') !== 'dnsRefreshInstalled,endpoint,keysAndRoutesPreserved,' + (input.persistListenPort ? 'listenPortPersisted,' : '') + 'nodeId' + (input.revision === undefined ? '' : ',revision')) throw new OnboardingError('GATEWAY_DNS_INSTALL_FAILED')
+    return receipt as { nodeId: string; dnsRefreshInstalled: true; endpoint: string; keysAndRoutesPreserved: true; revision?: number; listenPortPersisted?: true }
   } catch (error) { throw error instanceof OnboardingError ? error : new OnboardingError('GATEWAY_DNS_INSTALL_FAILED') }
   finally { client.end() }
 }
 
-export async function probeGatewayHost(nodeId: string, input: { sshPort: number; sshFingerprint: string; nodePublicKey: string; portProtocol?: 'tcp'|'tcp_udp'; serverCertificate?: true }, signal?: AbortSignal) {
+export async function seedGatewayHostEndpoint(nodeId: string, input: { nodePublicKey: string; managementIp: string; publicIp: string; listenPort: number }) {
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(nodeId) || !gatewayConfigured() ||
+      !/^[A-Za-z0-9+/]{43}=$/.test(input.nodePublicKey) || !isIPv4(input.managementIp) || !isOnboardingPublicIPv4(input.publicIp) ||
+      !Number.isInteger(input.listenPort) || input.listenPort < 1 || input.listenPort > 65535) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
+  const privateKey = await readFile(process.env.ONBOARDING_GATEWAY_KEY_PATH!)
+  const client = await connectOnboardingSsh({ host: process.env.ONBOARDING_GATEWAY_HOST!, port: Number(process.env.ONBOARDING_GATEWAY_PORT || 22), privateKey },
+    async fingerprint => fingerprint === process.env.ONBOARDING_GATEWAY_FINGERPRINT)
+  try {
+    const receipt = JSON.parse(await sshExec(client, `endpoint ${nodeId}`, JSON.stringify({ ...input, expiresAt: Date.now() + 45000 })))
+    if (Object.keys(receipt).sort().join(',') !== 'endpointSeeded,keysAndRoutesPreserved,nodeId' || receipt.nodeId !== nodeId ||
+        typeof receipt.endpointSeeded !== 'boolean' || receipt.keysAndRoutesPreserved !== true) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
+    return receipt as { nodeId: string; endpointSeeded: boolean; keysAndRoutesPreserved: true }
+  } finally { client.end() }
+}
+
+export async function probeGatewayHost(nodeId: string, input: { sshPort: number; sshFingerprint: string; nodePublicKey: string; portProtocol?: 'tcp'|'tcp_udp'; serverCertificate?: true; networkContinuity?: true }, signal?: AbortSignal) {
   if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(nodeId) || !gatewayConfigured()) throw new OnboardingError('GATEWAY_NOT_CONFIGURED')
   if (input.portProtocol && input.serverCertificate) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
   signal?.throwIfAborted()
@@ -273,9 +299,15 @@ export async function probeGatewayHost(nodeId: string, input: { sshPort: number;
   signal?.addEventListener('abort',abort,{once:true})
   try {
     signal?.throwIfAborted()
+    if (input.networkContinuity) {
+      if (input.portProtocol || input.serverCertificate) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
+      const status = JSON.parse(await sshExec(client, 'status')) as { managementNetworkProbeVersion?: number }
+      if (status.managementNetworkProbeVersion !== 1) throw new OnboardingError(HOST_KERNEL_CHANNEL_UPGRADE_REQUIRED)
+    }
     const value = JSON.parse(await sshExec(client, `probe ${nodeId}`, JSON.stringify(input), 40000))
-    if (Object.keys(value).sort().join(',') !== (input.portProtocol ? 'keysAndRoutesPreserved,nodeId,portProtocolVerified,sshIdentityVerified' : input.serverCertificate ? 'keysAndRoutesPreserved,nodeId,serverCertificate,sshIdentityVerified' : 'keysAndRoutesPreserved,nodeId,sshIdentityVerified') || value.nodeId !== nodeId ||
+    if (Object.keys(value).sort().join(',') !== (input.networkContinuity ? 'keysAndRoutesPreserved,listenPortPinned,newUdpPathVerified,nodeId,sshIdentityVerified' : input.portProtocol ? 'keysAndRoutesPreserved,nodeId,portProtocolVerified,sshIdentityVerified' : input.serverCertificate ? 'keysAndRoutesPreserved,nodeId,serverCertificate,sshIdentityVerified' : 'keysAndRoutesPreserved,nodeId,sshIdentityVerified') || value.nodeId !== nodeId ||
       (input.portProtocol && value.portProtocolVerified !== input.portProtocol) ||
+      (input.networkContinuity && (value.listenPortPinned !== true || value.newUdpPathVerified !== true)) ||
       (input.serverCertificate && (typeof value.serverCertificate !== 'string' || value.serverCertificate.length > 16384 || !/^-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+\n-----END CERTIFICATE-----$/.test(value.serverCertificate))) ||
       value.sshIdentityVerified !== true || value.keysAndRoutesPreserved !== true) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
     return input.serverCertificate ? value.serverCertificate as string : undefined

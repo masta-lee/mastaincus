@@ -47,7 +47,8 @@ export async function getHostAlertScanHealth(): Promise<{ scanStatus: 'pending' 
 
 /** One completed scan fences the event cursor before any delivery. Only the
  * original online->offline transition writes agent status; recovery is notice-only. */
-export async function scanHostAvailability(now = new Date(), shouldStop: () => boolean = () => false): Promise<{ initialCursor: number; completed: boolean }> {
+export async function scanHostAvailability(now = new Date(), shouldStop: () => boolean = () => false,
+  observedNow: () => Date = () => new Date()): Promise<{ initialCursor: number; completed: boolean }> {
   if (recoveryHeld() || shouldStop()) return { initialCursor: 0, completed: false }
   const initialCursor = (await prisma.hostAvailabilityEvent.aggregate({ _max: { id: true } }))._max.id || 0
   const active = await prisma.hostAvailabilityIncident.findMany({ where: openWhere, select: { id: true, activeAgentId: true } })
@@ -71,7 +72,6 @@ export async function scanHostAvailability(now = new Date(), shouldStop: () => b
     }
   }
   const staleBefore = new Date(now.getTime() - HOST_OFFLINE_ALERT_AFTER_MS)
-  const freshAfter = new Date(now.getTime() - HOST_RECOVERY_FRESH_MS)
   const relevant = agents.filter(agent => activeByAgent.has(agent.id) || agent.adminOfflineAlertedAt ||
     agent.enabled && ['online', 'offline'].includes(agent.status) && agent.lastSeenAt && agent.lastSeenAt < staleBefore)
   // Bounded DB parallelism, no remote host work. Wait for all committed events
@@ -82,6 +82,11 @@ export async function scanHostAvailability(now = new Date(), shouldStop: () => b
       try {
         await prisma.$transaction(async tx => {
           const agent = await tx.hostAgent.findUnique({ where: { id: snapshot.id }, select: agentSelect })
+          // Heartbeats committed during this scan can be newer than its start.
+          // Judge the sample against the time it was actually read, while still
+          // rejecting heartbeats ahead of the controller's current clock.
+          const checkedAt = observedNow()
+          const freshAfter = new Date(checkedAt.getTime() - HOST_RECOVERY_FRESH_MS)
           if (!agent || agent.hostId !== snapshot.hostId) {
             const id = activeByAgent.get(snapshot.id); if (id) await endIncident(tx, id, snapshot.id, 'removed', now)
             return
@@ -104,18 +109,18 @@ export async function scanHostAvailability(now = new Date(), shouldStop: () => b
           if (!incident) return
           const metadata = { hostName: agent.host.name, ownerLabel: ownerLabel(agent), regionGroup: agent.host.regionGroupEntry?.name || agent.host.regionGroup,
             lastHeartbeatAt: agent.lastSeenAt, instanceCount }
-          const fresh = !!agent.lastSeenAt && agent.lastSeenAt >= freshAfter && agent.lastSeenAt <= now
+          const fresh = !!agent.lastSeenAt && agent.lastSeenAt >= freshAfter && agent.lastSeenAt <= checkedAt
           if (!fresh) {
             await tx.hostAvailabilityIncident.update({ where: { id: incident.id }, data: { ...metadata, recoveryCandidateAt: null, recoveryHeartbeatAt: null } })
             return
           }
-          if (canConfirmHostRecovery(incident.recoveryHeartbeatAt, agent.lastSeenAt, now)) {
+          if (canConfirmHostRecovery(incident.recoveryHeartbeatAt, agent.lastSeenAt, checkedAt)) {
             // Recheck the exact fresh sample; a concurrent heartbeat/status change
             // cannot close a different or stale observation.
             const claimed = await tx.hostAgent.updateMany({ where: { id: agent.id, enabled: true, lastSeenAt: agent.lastSeenAt }, data: { adminOfflineAlertedAt: null } })
             if (claimed.count === 1) {
               await tx.hostAvailabilityIncident.update({ where: { id: incident.id }, data: metadata })
-              await endIncident(tx, incident.id, agent.id, 'recovered', now)
+              await endIncident(tx, incident.id, agent.id, 'recovered', checkedAt)
               return
             }
           }

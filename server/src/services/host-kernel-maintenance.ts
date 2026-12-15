@@ -16,6 +16,7 @@ import { automaticHostKernelPatchAllowed, HOST_KERNEL_MAINTENANCE_RECIPE, HOST_K
 import { onboardingOwnsHardening, ownsOnboardingHardeningLease } from '../lib/onboarding-hardening-owner.js'
 import { hardeningPreflightCheck } from './host-security-inspection.js'
 import { hostKernelMaintenanceCommand, hostKernelReconciliationCommand, type HostKernelOperation, type HostKernelRecoveryOperation } from './host-kernel-maintenance-channel.js'
+import { verifyHostManagementNetwork } from './host-management-network.js'
 import { authorizeHostMaintenance, lockHostMaintenanceCustomers, readHostMaintenanceCustomers,
   assertHostMaintenanceRemoteBaseline, hostMaintenanceDependencies, type HostMaintenanceHost } from './host-security-maintenance.js'
 
@@ -30,6 +31,7 @@ export const hostKernelMaintenanceDependencies = {
   connect: hostMaintenanceDependencies.connect, invalidate: hostMaintenanceDependencies.invalidate, inspect: hostMaintenanceDependencies.inspect,
   recoveryCommand: hostKernelReconciliationCommand,
   coordination: refreshHostMaintenanceCoordination,
+  managementNetwork: verifyHostManagementNetwork,
 }
 type Dependencies = Omit<typeof hostKernelMaintenanceDependencies, 'recoveryCommand'> & { recoveryCommand?: typeof hostKernelReconciliationCommand }
 
@@ -187,6 +189,9 @@ export async function prepareAutomaticHostKernelMaintenance(hostId: number, deps
       // Discover unknown all-project guests/operations before reserving stock.
       // This is a read-only probe; the actual intent/authority is claimed below.
       await emptyHost(prisma, target, deps, probe)
+      // Admission only: failure updates the separate kernel summary, never the
+      // existing healthy receipt or stock. No reboot/authority is claimed yet.
+      await deps.managementNetwork(target)
       if (!await deps.coordination()) throw Error(HOST_KERNEL_CHANNEL_UPGRADE_REQUIRED)
       await prisma.$transaction(async tx => {
       const host = await lockedHost(tx, hostId, deps, enrollment), state = record(host.securityHardening)

@@ -11,6 +11,7 @@ import hashlib
 import os
 import sys
 import types
+import struct
 import unittest
 from unittest import mock
 
@@ -526,6 +527,81 @@ class GatewayTests(unittest.TestCase):
             receipt = gateway.install_host_dns(self.job, self.control, peer)
             self.assertTrue(receipt['dnsRefreshInstalled'])
             self.assertEqual(commands[-1][0], 'ssh')
+
+
+class ManagementPacketTests(unittest.TestCase):
+    def packet(self, source='8.8.4.4', sport=41000, dport=51820, token=b'challenge', fragment=0):
+        udp = struct.pack('!HHHH', sport, dport, len(token) + 8, 0) + token
+        header = struct.pack('!BBHHHBBH4s4s', 0x45, 0, 20 + len(udp), 1, fragment, 64, 17, 0,
+                             gateway.socket.inet_aton(source), gateway.socket.inet_aton('1.1.1.1'))
+        return header + udp
+
+    def test_only_exact_post_input_ipv4_udp_challenge_is_accepted(self):
+        self.assertEqual(gateway.management_probe_packet(self.packet(), '8.8.4.4', 51820, b'challenge'), 41000)
+        for packet in [self.packet(source='8.8.8.8'), self.packet(sport=0), self.packet(dport=22), self.packet(token=b'other'),
+                       self.packet(fragment=0x2000), self.packet(fragment=1), self.packet()[:-1], self.packet()+b'padding',
+                       bytes([0x65])+self.packet()[1:], self.packet()[:9]+bytes([6])+self.packet()[10:]]:
+            self.assertIsNone(gateway.management_probe_packet(packet, '8.8.4.4', 51820, b'challenge'))
+        for length in range(28): self.assertIsNone(gateway.management_probe_packet(self.packet()[:length], '8.8.4.4', 51820, b'challenge'))
+
+
+class EndpointSeedTests(unittest.TestCase):
+    def setUp(self):
+        self.job = '11111111-1111-4111-8111-111111111111'
+        self.peer = base64.b64encode(bytes([11]) * 32).decode()
+        self.control = ipaddress.ip_interface('10.253.240.1/20')
+        self.address = '10.253.240.6'
+        self.request = {'nodePublicKey': self.peer, 'managementIp': self.address, 'publicIp': '8.8.4.4', 'listenPort': 40774, 'expiresAt': 1045000}
+        self.saved = {'nodePublicKey': self.peer, 'managementIp': self.address}
+        self.allowed = self.peer + '\t' + self.address + '/32'
+        self.handshake = 0
+        self.endpoint = '(none)'
+        self.commands = []
+        for fixture in [mock.patch.object(gateway.time, 'time', return_value=1000),
+                        mock.patch.object(gateway, 'read_protected_state', side_effect=lambda *_args, **_kwargs: json.dumps(self.saved).encode()),
+                        mock.patch.object(gateway, 'run', side_effect=self.wg_command), mock.patch.object(gateway.socket, 'socket')]:
+            fixture.start(); self.addCleanup(fixture.stop)
+
+    def wg_command(self, *args):
+        self.commands.append(args)
+        if args[:2] == ('wg', 'set'):
+            self.assertEqual(args, ('wg', 'set', gateway.INTERFACE, 'peer', self.peer, 'endpoint', '8.8.4.4:40774'))
+            self.endpoint = args[-1]; return ''
+        return {'allowed-ips': self.allowed, 'latest-handshakes': self.peer + '\t' + str(self.handshake),
+                'endpoints': self.peer + '\t' + self.endpoint}[args[-1]]
+
+    def seed(self, changes=None, raw=None):
+        payload = json.dumps({**self.request, **(changes or {})}).encode() if raw is None else raw
+        with mock.patch.object(gateway.sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(payload))):
+            return gateway.seed_host_endpoint(self.job, self.control)
+
+    def test_seed_only_original_peer_runtime_endpoint_and_trigger_management_handshake(self):
+        self.assertEqual(self.seed(), {'nodeId': self.job, 'endpointSeeded': True, 'keysAndRoutesPreserved': True})
+        self.assertEqual(self.endpoint, '8.8.4.4:40774')
+        self.assertEqual(sum(args[:2] == ('wg', 'set') for args in self.commands), 1)
+        gateway.socket.socket.return_value.__enter__.return_value.sendto.assert_called_once_with(b'\x00', (self.address, 9))
+        self.assertFalse(any('remove' in args or 'private-key' in args for args in self.commands))
+
+    def test_fresh_original_connection_is_not_changed(self):
+        self.handshake = 999
+        self.assertFalse(self.seed()['endpointSeeded'])
+        self.assertFalse(any(args[:2] == ('wg', 'set') for args in self.commands))
+        gateway.socket.socket.assert_not_called()
+
+    def test_expired_or_invalid_requests_do_not_touch_runtime(self):
+        for change in [{'expiresAt': 1000000}, {'expiresAt': 1060001}, {'expiresAt': True}, {'listenPort': 0}, {'listenPort': 65536},
+                       {'listenPort': True}, {'publicIp': '127.0.0.1'}, {'publicIp': '10.0.0.1'}, {'publicIp': '169.254.169.254'},
+                       {'publicIp': '224.0.0.1'}, {'publicIp': '8.8.4.4;id'}, {'extra': True}]:
+            with self.assertRaises((ValueError, gateway.GatewayOperationError)): self.seed(change)
+        with self.assertRaises(ValueError): self.seed(raw=json.dumps(self.request).encode()[:-1] + b',"listenPort":40774}')
+        self.assertFalse(any(args[:2] == ('wg', 'set') for args in self.commands))
+
+    def test_wrong_peer_management_binding_or_live_route_is_rejected(self):
+        for change in [{'nodePublicKey': base64.b64encode(bytes([12]) * 32).decode()}, {'managementIp': '10.253.240.7'}]:
+            with self.assertRaises(gateway.GatewayOperationError): self.seed(change)
+        self.allowed = self.peer + '\t10.253.240.7/32'
+        with self.assertRaises(gateway.GatewayOperationError): self.seed()
+        self.assertFalse(any(args[:2] == ('wg', 'set') for args in self.commands))
 
 
 class RetirementTests(unittest.TestCase):

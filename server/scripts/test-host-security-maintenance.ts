@@ -59,7 +59,7 @@ const expiredWindow=(minutesAgo:number)=>{
   return {startedAt:new Date(deadline-20*60000).toISOString(),deadline:new Date(deadline).toISOString()}
 }
 const state=async(id:number)=>(await prisma.host.findUniqueOrThrow({where:{id}})).securityHardening as any
-const deps={...hostMaintenanceDependencies,held:()=>held,accepted:(name:string,arch:string)=>name===recipe&&['x86_64','aarch64'].includes(arch),invalidate:async()=>{},
+const deps={...hostMaintenanceDependencies,managementNetwork:async()=>{},held:()=>held,accepted:(name:string,arch:string)=>name===recipe&&['x86_64','aarch64'].includes(arch),invalidate:async()=>{},
   command:async(target:any,operation:any)=>{
     const wire=maintenanceWireOperation(operation,target.onboardingNode.id,Date.now()+59000)
     assert.deepEqual(Object.keys(wire).sort(),['action','architecture','bootId','customers','expiresAt','identityHash','nodeId','prepareHash','recipe','requestId'])
@@ -112,6 +112,21 @@ try {
   assert.equal((await state(arm.id)).maintenance,undefined,'active API work blocks maintenance registration')
   assert.equal((await state(arm.id)).diagnostic.reason,'HARDENING_BUSY','pre-intent failure is durable and visible')
   release();release()
+  for(const reason of ['HARDENING_KERNEL_MANAGEMENT_PORT_UNPINNED','HARDENING_KERNEL_UDP_PATH_UNVERIFIED']) {
+    await reset(arm.id,'aarch64');const before=await state(arm.id),count=commands.length
+    await assert.rejects(prepareAutomaticHostMaintenance(arm.id,{...deps,managementNetwork:async()=>{throw Error(reason)}}),new RegExp(reason))
+    const after=await state(arm.id)
+    assert.equal(after.maintenance,undefined,'failed network admission cannot claim an AppArmor reboot')
+    assert.equal(after.identityHash,before.identityHash);assert.deepEqual(after.environment,before.environment)
+    assert.equal(commands.length,count,'failed admission does not dispatch a remote maintenance action')
+    assert.equal(reboots,0)
+  }
+  await reset(arm.id,'aarch64')
+  const healthy={...await state(arm.id),status:'verified'}
+  await prisma.host.update({where:{id:arm.id},data:{securityHardening:healthy}})
+  await prepareAutomaticHostMaintenance(arm.id,{...deps,managementNetwork:async()=>{assert.fail('healthy receipt must not start a reboot or query new admission')}})
+  assert.deepEqual(await state(arm.id),healthy,'existing healthy stock is unchanged')
+  await reset(arm.id,'aarch64')
   foreignOperation=true
   await prepareAutomaticHostMaintenance(arm.id,deps)
   assert.equal((await state(arm.id)).maintenance.error,'HARDENING_BUSY','an operation in another project prohibits remote preparation and persists its wait reason')

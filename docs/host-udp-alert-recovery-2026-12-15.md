@@ -1,0 +1,46 @@
+# 宿主管理端口与恢复告警修复
+
+记录日期：2026-12-15，北京时间。分支 `codex/host-udp-alert-recovery`，起点 `09aeebcb670234f785e93c5bba9c14dc89a0da00`，源码候选 v1.8.22，Agent 保持 v1.0.24。以下为提交前证据；Git/CI、发行和生产代码生效分别记录。
+
+## 现场结果
+
+| 宿主 | 根因与最小处理 | 验证 |
+|---|---|---|
+| saopaulo-amd-7 / #109 | 内核维护重启后 WG 40774 → 57841；新源端口包在主控网卡前消失。仅恢复运行时原端口 40774 | 原握手、维护自然恢复，精确生产库存 available，原身份匹配 |
+| sanjose-amd-3 / #50 | 已运行 6.18.68-0-virt，WG 53316 → 57228，原维护 waiting-boot。仅恢复原端口 53316，22:44:35 握手成功 | 原维护 verified，精确生产库存 available，原身份匹配 |
+| marseille-amd-6 / #263 | 初接入沿原 reservation/peer 由网关发起握手，正常重试第284次；AppArmor重启使50877 → 51076，23:40:26恢复原端口 | 23:53接入succeeded/done、加固verified、精确库存available，接入凭据自动清除 |
+
+三台客户实例、预占与在途均为0。没有改原维护journal/hash/deadline/reboot barrier、旧WG配置、密钥/身份、账目或客户实例；没有直接改库存或清门禁。UDP路径丢包已实证，但具体云规则、连接跟踪或中间网络原因尚未确定。Owner确认云面板入/出站均0.0.0.0/0全协议，不断言缺端口规则。
+
+“未恢复7”是未结束告警计数，原七台当前在线，不能等同于七台不可售。旧扫描用整轮开始时刻拒绝扫描期间新到的正常心跳、清空恢复候选。23:53旧部署已自然降到3条；告警修复尚未部署。没有清告警表、伪造恢复时刻、发送测试TG或操作这些正常宿主。
+
+## 实现规则
+
+- 新宿主首次建立WG后，把实际listener保存到仅新建的配置，再进入安装/维护；已有配置逐字保持。
+- 存量宿主以root-only独立状态 `/var/lib/incudal-gateway-dns/listen-port.json` 保存已证明的现用端口，绑定原node/公钥/管理地址/网关端口，不动旧配置的维护哈希。新boot失联最多恢复一次原端口，尝试先持久化；当前新端口健康就采用它，同次boot不反复切换。
+- 旧DNS成功记录缺端口持久化证明时重新排队，最多4并发。维护/客户任务忙时暂缓；仅真实 `listenPortPersisted: true` 回执记成功，不改库存/身份。
+- 初接入严格验证原reservation/peer/管理地址、公网endpoint和短期限，由网关辅助发起握手；健康连接不切换，不新增接口/peer/客户路由。
+- 新内核和grub/extlinux AppArmor重启维护，在创建intent、认领库存及重启前核固定端口，并从不同UDP源端口做真实双向nonce往返。网关raw UDP接收经过INPUT、回包经过OUTPUT，宿主普通UDP socket必须收到正确响应。失败只暂停新维护，原非终态维护沿原证明恢复。
+- 三个新增capability完整进入旧网关升级判断，已有maintenance hashes不等于具备新功能；保留旧请求精确旧回执，原签名、SSH/WG身份与字段检查不放宽。
+- 告警以每条事务读取Agent后的真实检查时刻判新鲜/恢复。保持3分钟离线、90秒新鲜、两个不同且间隔不超过90秒的心跳、真正未来/同样本/长间隔拒绝及原事件/TG规则。
+- UI只补三语必要错误，不加辅助标签、计算/流程介绍。
+
+## 本地与原生验证
+
+- 最终server类型、双端/后端build和dist边界通过；capability追加后server再次build通过。
+- 最终相关5组守卫全部通过：onboarding bootstrap、告警61控制、管理网络47控制、frontend-route、i18n；清单263条全部可解析和归类。
+- 独立PG/Fastify告警64检查/1000 Agents：扫描期间心跳、真正未来/同样本/长间隔、一次recovered、库存/客户保持、提醒与失败回执通过，Telegram截获。
+- 内核/AppArmor独立PG新预检失败不认领库存，原HMAC心跳/boot保护、双架构接入continuation、客户boot回归及真实库存分配器通过。
+- DNS独立PG1001宿主：四并发、重启、域名CAS、失回执、原身份/hold/任务互斥通过。Gateway-channel独立PG账号角色、sid/iat及两种锁序、零未授权操作和本地/外部密码边界通过。
+- 18组真实Chrome：三语×1440/768/390×亮暗，焦点/键盘、失败保留与重试通过。使用隔离API，不操作生产客户。
+- Linux私有namespace真实WG/pinned SSH/新UDP往返、INPUT和OUTPUT分别阻断新连接负控通过，原WG保持。接口重建及模拟旧boot记录能恢复原端口、旧配置保持；`actualOsReboot: false`，不能宣称真实整机重启通过。生产网关原公钥前后匹配。
+- Linux root DNS文件/端口/锁24项、gateway45项和upgrade13项全部通过。Windows完整gateway45项曾13项失败，因无`os.O_DIRECTORY`/目录fsync；原失败保留，转Linux私有目录原测试通过，不放宽产品权限。
+- 本地全量263仍在Windows原installer大矩阵执行，不能记全量已通过。初次全量开始后源码又变更，成绩不能归最终冻结SHA；最终同SHA Linux CI另核。
+
+## 升级与未完成边界
+
+当前生产v1.8.21/Agent24。补当前v21双架构clean/migrated-atomic/rollback原worker及正常CLI回归；原正式SHA sidecar、asset metadata、publisher signature已重核，固定AMD64 `7936e1f2bc7c486a922b9d24d174663220f7fd14e7d99787eea3a5b6d94388b0`、ARM64 `9c6ec2a4fd6a5f62752af05e123a643cd5bd4a48458f1084ffb9112f8be5ded1`，不重打或移动旧tag。
+
+固定源码授权继续commit/push/同SHA必需CI/main。非tag分支semver预览核完整签名候选和真实旧worker，不发布Release。正式tag/Release未执行；生产代码须走原签名资产、DB/支付就绪、唯一后端路径，不现场复制源码或伪造封存。
+
+长期可售观察、实际OS重启、真实OSS/公网DNS/A整机完全失联、B1/ARM旧灾备、hold/72h/OCIWorker与整机可信边界保持，不由本批私有namespace或三台恢复代替。原始日志/密码/连接仅仓库外私有保存，禁止Git/CI/Release上传。

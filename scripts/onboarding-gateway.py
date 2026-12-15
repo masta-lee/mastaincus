@@ -24,6 +24,8 @@ import http.client
 import http.server
 import socketserver
 import threading
+import socket
+import struct
 
 INTERFACE = "incudal-mgmt"
 CONFIG = pathlib.Path("/etc/wireguard") / (INTERFACE + ".conf")
@@ -573,7 +575,8 @@ def install_host_dns(job, control, gateway_public):
     if len(raw) > 24576: raise ValueError('input too large')
     request = json.loads(raw, object_pairs_hook=strict_json)
     fields = {'hostname', 'port', 'sshPort', 'sshFingerprint', 'nodePublicKey'}
-    if not isinstance(request, dict) or set(request) not in [fields, fields | {'revision', 'previous'}]: raise ValueError('invalid DNS request')
+    if not isinstance(request, dict) or set(request) not in [fields, fields | {'revision', 'previous'}, fields | {'persistListenPort'}, fields | {'revision', 'previous', 'persistListenPort'}]: raise ValueError('invalid DNS request')
+    if 'persistListenPort' in request and request['persistListenPort'] is not True: raise ValueError('invalid listener request')
     migrating = 'revision' in request
     if migrating and (type(request['revision']) is not int or not 0 <= request['revision'] < 2 ** 53 or
                       not isinstance(request['previous'], list) or len(request['previous']) > 64): raise ValueError('invalid DNS migration')
@@ -641,7 +644,10 @@ def install_host_dns(job, control, gateway_public):
                 raise GatewayOperationError('GATEWAY_DNS_RUNTIME_UNAVAILABLE')
             raise GatewayOperationError('GATEWAY_DNS_INSTALL_FAILED')
         if b'Existing gateway DNS refresh enabled' not in result.stdout: raise ValueError('missing DNS install receipt')
+        if request.get('persistListenPort') and b'INCUDAL_LISTEN_PORT_PERSISTED' not in result.stdout:
+            raise GatewayOperationError('GATEWAY_DNS_LISTEN_PORT_PENDING')
     return {'nodeId': job, 'dnsRefreshInstalled': True, 'endpoint': domain + ':' + str(request['port']), 'keysAndRoutesPreserved': True,
+            **({'listenPortPersisted': True} if request.get('persistListenPort') else {}),
             **({'revision': request['revision']} if migrating else {})}
 
 
@@ -654,11 +660,110 @@ def run(*args):
         raise GatewayOperationError('GATEWAY_RECOVERY_RUNTIME_UNAVAILABLE') from None
 
 
-def probe_host(job, control):
+def seed_host_endpoint(job, control):
     raw = sys.stdin.buffer.read(2049)
     if len(raw) > 2048: raise ValueError('input too large')
     request = json.loads(raw, object_pairs_hook=strict_json)
-    if not isinstance(request, dict) or set(request) not in ({'sshPort', 'sshFingerprint', 'nodePublicKey'}, {'sshPort', 'sshFingerprint', 'nodePublicKey', 'portProtocol'}, {'sshPort', 'sshFingerprint', 'nodePublicKey', 'serverCertificate'}): raise ValueError('invalid probe request')
+    if not isinstance(request, dict) or set(request) != {'nodePublicKey', 'managementIp', 'publicIp', 'listenPort', 'expiresAt'}:
+        raise ValueError('invalid endpoint request')
+    now = int(time.time() * 1000)
+    if type(request['expiresAt']) is not int or not now < request['expiresAt'] <= now + 60000:
+        raise GatewayOperationError('GATEWAY_ENDPOINT_REQUEST_EXPIRED')
+    if type(request['listenPort']) is not int or not 1 <= request['listenPort'] <= 65535 or not isinstance(request['publicIp'], str):
+        raise ValueError('invalid endpoint port')
+    public = ipaddress.IPv4Address(request['publicIp'])
+    if not public.is_global or public.is_multicast or str(public) != request['publicIp']:
+        raise ValueError('invalid public endpoint')
+    saved = json.loads(read_protected_state(STATE / (job + '.json'), 4096, complete=True), object_pairs_hook=strict_json)
+    peer = saved['nodePublicKey']
+    address = ipaddress.IPv4Address(saved['managementIp'])
+    if not re.fullmatch(r'[A-Za-z0-9+/]{43}=', peer) or request['nodePublicKey'] != peer or request['managementIp'] != str(address):
+        raise GatewayOperationError('GATEWAY_DNS_HOST_IDENTITY_CHANGED')
+    if address not in control.network or address in (control.ip, control.network.network_address, control.network.broadcast_address):
+        raise ValueError('invalid management target')
+    allowed = dict(line.split(maxsplit=1) for line in run('wg', 'show', INTERFACE, 'allowed-ips').splitlines())
+    if allowed.get(peer) != str(address) + '/32': raise GatewayOperationError('GATEWAY_RECOVERY_ROUTE_MISMATCH')
+    handshakes = dict(line.split(maxsplit=1) for line in run('wg', 'show', INTERFACE, 'latest-handshakes').splitlines())
+    stamp = int(handshakes.get(peer, '0'))
+    seeded = not (stamp > 0 and 0 <= time.time() - stamp <= 180)
+    if seeded:
+        run('wg', 'set', INTERFACE, 'peer', peer, 'endpoint', str(public) + ':' + str(request['listenPort']))
+        # Reading the exact peer back never rewrites any other endpoint or its
+        # allowed routes. The normal pinned management SSH probe proves success.
+        endpoints = dict(line.split(maxsplit=1) for line in run('wg', 'show', INTERFACE, 'endpoints').splitlines())
+        if endpoints.get(peer) != str(public) + ':' + str(request['listenPort']):
+            raise GatewayOperationError('GATEWAY_ENDPOINT_RESULT_UNKNOWN')
+        # Start an authenticated WireGuard handshake from the gateway as well;
+        # no second interface/identity or customer route is created.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.sendto(b'\x00', (str(address), 9))
+    return {'nodeId': job, 'endpointSeeded': seeded, 'keysAndRoutesPreserved': True}
+
+
+def management_probe_packet(packet, source, port, token):
+    if len(packet) < 28: return None
+    header = (packet[0] & 15) * 4
+    if packet[0] >> 4 != 4 or header < 20 or packet[9] != 17 or int.from_bytes(packet[6:8], 'big') & 0x3fff or len(packet) < header + 8: return None
+    if socket.inet_ntoa(packet[12:16]) != source: return None
+    udp = packet[header:]; source_port, destination_port, length, _ = struct.unpack('!HHHH', udp[:8])
+    if (not 1 <= source_port <= 65535 or destination_port != port or length != len(token) + 8 or len(udp) != length or
+            int.from_bytes(packet[2:4], 'big') != len(packet) or udp[8:length] != token): return None
+    return source_port
+
+
+def probe_host_network(job, address, peer, trust, ssh_port):
+    endpoints = dict(line.split(maxsplit=1) for line in run('wg', 'show', INTERFACE, 'endpoints').splitlines())
+    match = re.fullmatch(r'([0-9.]+):([1-9][0-9]{0,4})', endpoints.get(peer, ''))
+    if not match or not ipaddress.IPv4Address(match[1]).is_global: raise GatewayOperationError('HARDENING_KERNEL_UDP_PATH_UNVERIFIED')
+    original_port = int(match[2]); gateway_port = int(run('wg', 'show', INTERFACE, 'listen-port'))
+    if not 1 <= original_port <= 65535 or not 1 <= gateway_port <= 65535: raise ValueError('invalid runtime port')
+    source = read_protected_state(DNS_TOOLS / 'refresh-host-gateway-endpoint.py', 65536, complete=True)
+    nonce = os.urandom(16).hex(); response_nonce = os.urandom(16).hex()
+    value = {'nodeId': job, 'localPublicKey': peer, 'peerPublicKey': run('wg', 'show', INTERFACE, 'public-key'),
+             'gatewayPort': gateway_port, 'nonce': nonce, 'responseNonce': response_nonce, 'scriptHash': hashlib.sha256(source).hexdigest()}
+    program = "import base64,json,sys\nscope={'__name__':'incudal_udp_probe'}\nexec(compile(base64.b64decode('" + base64.b64encode(source).decode() + "'),'incudal-gateway-dns','exec'),scope)\ntry:\n result=scope['probe_management_udp'](json.loads(base64.b64decode('" + base64.b64encode(json.dumps(value).encode()).decode() + "')))\nexcept scope['UdpProbeUnavailable']:\n print('INCUDAL_ERROR:HARDENING_KERNEL_UDP_PATH_UNVERIFIED');sys.exit(1)\nexcept (ValueError,OSError):\n print('INCUDAL_ERROR:HARDENING_KERNEL_MANAGEMENT_PORT_UNPINNED');sys.exit(1)\nprint(result['nodeId']);print(json.dumps(result,separators=(',',':')))"
+    seen = []; stopped = threading.Event()
+    try:
+        # IPv4 raw UDP sockets receive after the local INPUT firewall, unlike
+        # link-layer capture. A kernel-dropped challenge cannot pass this gate.
+        capture = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_UDP); capture.settimeout(0.2)
+    except OSError: raise GatewayOperationError('HARDENING_KERNEL_UDP_PATH_UNVERIFIED') from None
+    def receive():
+        until = time.monotonic() + 8
+        replies = 0
+        while not stopped.is_set() and time.monotonic() < until:
+            try: packet, _ = capture.recvfrom(65536)
+            except socket.timeout: continue
+            except OSError: return
+            port = management_probe_packet(packet, match[1], gateway_port, ('incudal-management-probe-v1:' + nonce).encode())
+            if port is not None and 1 <= port <= 65535 and port != original_port and replies < 3:
+                token = ('incudal-management-response-v1:' + response_nonce).encode()
+                reply = struct.pack('!HHHH', gateway_port, port, len(token) + 8, 0) + token
+                try: capture.sendto(reply, (match[1], port))
+                except OSError: return
+                seen.append(port); replies += 1
+    thread = threading.Thread(target=receive, daemon=True); thread.start()
+    try:
+        result = recovery_probe_process(['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
+                '-o', 'UserKnownHostsFile=' + str(trust), '-o', 'ConnectTimeout=8', '-o', 'IdentitiesOnly=yes',
+                '-i', str(MANAGEMENT_PUBLIC_KEY.with_suffix('')), '-p', str(ssh_port), 'root@' + str(address), 'python3 -I -B -c ' + shlex.quote(program)])
+        if result.returncode:
+            raise GatewayOperationError('HARDENING_KERNEL_UDP_PATH_UNVERIFIED' if b'INCUDAL_ERROR:HARDENING_KERNEL_UDP_PATH_UNVERIFIED' in result.stdout else 'HARDENING_KERNEL_MANAGEMENT_PORT_UNPINNED')
+        if len(result.stdout) > 2048: raise ValueError('network probe response too large')
+        identity, _, raw = result.stdout.decode().strip().partition('\n'); receipt = json.loads(raw, object_pairs_hook=strict_json)
+        if identity != job or not isinstance(receipt, dict) or set(receipt) != {'nodeId', 'nonce', 'sourcePort', 'listenPortPinned', 'udpRoundTripVerified'} or receipt['nodeId'] != job or receipt['nonce'] != nonce or receipt['listenPortPinned'] is not True or receipt['udpRoundTripVerified'] is not True or type(receipt['sourcePort']) is not int or not 1 <= receipt['sourcePort'] <= 65535:
+            raise ValueError('invalid network probe receipt')
+        if not seen: raise GatewayOperationError('HARDENING_KERNEL_UDP_PATH_UNVERIFIED')
+    finally:
+        stopped.set(); capture.close(); thread.join(timeout=1)
+
+
+def probe_host(job, control, lock=None):
+    raw = sys.stdin.buffer.read(2049)
+    if len(raw) > 2048: raise ValueError('input too large')
+    request = json.loads(raw, object_pairs_hook=strict_json)
+    if not isinstance(request, dict) or set(request) not in ({'sshPort', 'sshFingerprint', 'nodePublicKey'}, {'sshPort', 'sshFingerprint', 'nodePublicKey', 'portProtocol'}, {'sshPort', 'sshFingerprint', 'nodePublicKey', 'serverCertificate'}, {'sshPort', 'sshFingerprint', 'nodePublicKey', 'networkContinuity'}): raise ValueError('invalid probe request')
+    if 'networkContinuity' in request and request['networkContinuity'] is not True: raise ValueError('invalid network probe')
     if 'serverCertificate' in request and request['serverCertificate'] is not True:raise ValueError('invalid certificate probe')
     if 'portProtocol' in request and request['portProtocol'] not in ('tcp', 'tcp_udp'): raise ValueError('invalid protocol')
     if type(request['sshPort']) is not int or not 1 <= request['sshPort'] <= 65535: raise ValueError('invalid port')
@@ -680,6 +785,14 @@ def probe_host(job, control):
     known = verified_host_scan(scan, request['sshFingerprint'])
     with tempfile.TemporaryDirectory(prefix='incudal-host-probe-', dir='/root') as directory:
         trust = pathlib.Path(directory) / 'known_hosts'; trust.write_text(known[0] + '\n'); trust.chmod(0o600)
+        if request.get('networkContinuity'):
+            original = read_protected_state(reservation, 4096, complete=True)
+            if lock is not None: fcntl.flock(lock, fcntl.LOCK_UN)
+            probe_host_network(job, address, peer, trust, request['sshPort'])
+            current_routes = dict(line.split(maxsplit=1) for line in run('wg', 'show', INTERFACE, 'allowed-ips').splitlines())
+            if read_protected_state(reservation, 4096, complete=True) != original or current_routes.get(peer) != str(address) + '/32':
+                raise GatewayOperationError('GATEWAY_DNS_HOST_IDENTITY_CHANGED')
+            return {'nodeId': job, 'sshIdentityVerified': True, 'keysAndRoutesPreserved': True, 'listenPortPinned': True, 'newUdpPathVerified': True}
         command = 'head -c64 /etc/incudal-onboarding-id'
         if 'portProtocol' in request:
             command += '; printf "\\n"; nft -j list table inet incudal_ingress_protocol'
@@ -1376,11 +1489,12 @@ def main():
     args = shlex.split(os.environ.get("SSH_ORIGINAL_COMMAND", ""))
     dns_request = len(args) == 2 and args[0] == 'dns' and re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}', args[1])
     probe_request = len(args) == 2 and args[0] == 'probe' and re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}', args[1])
+    endpoint_request = len(args) == 2 and args[0] == 'endpoint' and re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}', args[1])
     agent_request = len(args) == 2 and args[0] == 'repair-agent' and re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}', args[1])
     security_request = len(args) == 2 and args[0] in ['security-hardening','security-maintenance'] and re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}', args[1])
     route_request = len(args) == 2 and args[0] == 'restore-route' and re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}', args[1])
     registration_request = len(args) == 2 and args[0] in ['registration', 'retire'] and re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}', args[1])
-    if args not in (["status"], ["peers"], ["recovery-state"]) and not dns_request and not probe_request and not agent_request and not security_request and not route_request and not registration_request and not (len(args) == 3 and args[0] == "add" and re.fullmatch(r"[a-f0-9-]{36}", args[1]) and re.fullmatch(r"[A-Za-z0-9+/]{43}=", args[2])):
+    if args not in (["status"], ["peers"], ["recovery-state"]) and not dns_request and not probe_request and not endpoint_request and not agent_request and not security_request and not route_request and not registration_request and not (len(args) == 3 and args[0] == "add" and re.fullmatch(r"[a-f0-9-]{36}", args[1]) and re.fullmatch(r"[A-Za-z0-9+/]{43}=", args[2])):
         raise ValueError("unsupported operation")
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     for parent in [STATE, *STATE.parents]:
@@ -1405,7 +1519,7 @@ def main():
         if len(public_key_parts) < 2 or public_key_parts[0] != "ssh-ed25519" or not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", public_key_parts[1]):
             raise ValueError("management public key missing")
         result = {"publicKey": run("wg", "show", INTERFACE, "public-key"), "controlIp": str(control.ip),
-                  "network": str(control.network), "managementSshPublicKey": " ".join(public_key_parts[:2]), "dnsProtocolVersion": 2, "recoveryProtocolVersion": 1, "retirementProtocolVersion": 1}
+                  "network": str(control.network), "managementSshPublicKey": " ".join(public_key_parts[:2]), "dnsProtocolVersion": 2, "recoveryProtocolVersion": 1, "retirementProtocolVersion": 1, "endpointSeedVersion": 1, "listenPortProtocolVersion": 1, "managementNetworkProbeVersion": 1}
         if registration_request:
             if args[0] == 'retire': print(json.dumps(retire_peer(args[1], control)))
             else: print(json.dumps({'nodeId': args[1], 'registration': registration(args[1])}))
@@ -1417,7 +1531,9 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_UN)
             print(json.dumps(install_host_dns(args[1], control, result['publicKey']))); return
         if probe_request:
-            print(json.dumps(probe_host(args[1], control))); return
+            print(json.dumps(probe_host(args[1], control, lock))); return
+        if endpoint_request:
+            print(json.dumps(seed_host_endpoint(args[1], control))); return
         if agent_request:
             fcntl.flock(lock, fcntl.LOCK_UN)
             print(json.dumps(repair_host_agent(args[1], control))); return

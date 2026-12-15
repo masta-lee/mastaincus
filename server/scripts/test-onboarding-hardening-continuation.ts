@@ -44,7 +44,7 @@ const inspect = async (host: any, guests: unknown[], _update: boolean, allowed: 
   return { apparmor: remote.active, alpine: true, fixed: true, branch: '3.22', hostSshUpdated: false, guests: [], preflight: preflight(remote) }
 }
 const security = { held: () => false, connect, host: inspect, customer: async () => { throw Error('unexpected customer mutation') } }
-const maintenance = { ...hostMaintenanceDependencies, held: () => false, connect, inspect, invalidate: async () => {},
+const maintenance = { ...hostMaintenanceDependencies, managementNetwork: async () => {}, held: () => false, connect, inspect, invalidate: async () => {},
   // Explicit fixture acceptance exercises ARM scheduling, never production native acceptance.
   accepted: (recipe: string, arch: string) => recipe === 'alpine-apparmor-grub-v1' && ['x86_64', 'aarch64'].includes(arch),
   command: async (host: any, operation: any) => {

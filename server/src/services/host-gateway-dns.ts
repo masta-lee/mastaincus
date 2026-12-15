@@ -4,6 +4,7 @@ import { recoveryHeld } from './platform-backup-core.js'
 import { loadGatewayEndpointPlan, type GatewayEndpointPlan } from './onboarding-gateway-endpoint.js'
 import { installGatewayHostDns, gatewayConfigured } from './onboarding-ssh.js'
 import { GATEWAY_DNS_MAX_ATTEMPTS, gatewayDnsRetry, resumeGatewayDnsState, type GatewayDnsQueueState } from '../lib/gateway-dns-queue.js'
+import { hostMaintenanceBlocked } from '../lib/host-maintenance-gate.js'
 
 const active = new Set<string>()
 let dispatching = false
@@ -19,7 +20,7 @@ export async function listHostGatewayDns(nodeId?: string) {
   const indexed = new Map(records.map(record => [record.key, record]))
   return nodes.map(node => {
     const stored = indexed.get(statusKey(node.id))
-    let state: GatewayDnsQueueState & { endpoint?: string; revision?: number; desiredRevision?: number; nodePublicKey?: string; sshFingerprint?: string; managementIp?: string } = {}
+    let state: GatewayDnsQueueState & { endpoint?: string; revision?: number; desiredRevision?: number; nodePublicKey?: string; sshFingerprint?: string; managementIp?: string; listenPortPersisted?: boolean } = {}
     try { state = stored ? JSON.parse(stored.value) : {} } catch {}
     return { id: node.id, name: node.name, managementIp: node.managementIp,
       eligible: node.status === 'succeeded' && !!node.managementIp && !!node.sshFingerprint && !!node.nodePublicKey &&
@@ -30,7 +31,7 @@ export async function listHostGatewayDns(nodeId?: string) {
       needsReview: state.state === 'failed', retryable: state.state === 'queued',
       desiredRevision: endpoint?.revision ?? null, appliedRevision: state.revision ?? null,
       queuedRevision: state.desiredRevision ?? null,
-      installed: state.installed === true && !!endpoint && state.endpoint === `${endpoint.hostname}:${endpoint.port}` && (state.revision ?? 0) === endpoint.revision &&
+      installed: state.installed === true && state.listenPortPersisted === true && !!endpoint && state.endpoint === `${endpoint.hostname}:${endpoint.port}` && (state.revision ?? 0) === endpoint.revision &&
         state.nodePublicKey === node.nodePublicKey && state.sshFingerprint === node.sshFingerprint && state.managementIp === node.managementIp, endpoint: state.endpoint || null,
       error: state.code || null, updatedAt: stored?.updatedAt.toISOString() || null }
   })
@@ -62,6 +63,7 @@ export async function installHostGatewayDns(nodeId: string, actor: number, deplo
     const node = await prisma.hostOnboardingNode.findUnique({ where: { id: nodeId }, include: { host: true } })
     if (!node || node.deletedAt || node.status !== 'succeeded' || !node.host || !node.managementIp || !node.sshFingerprint || !node.nodePublicKey ||
         node.host.managementSshHost !== node.managementIp || node.host.managementSshPort !== node.sshPort) throw new OnboardingError('GATEWAY_DNS_MANAGEMENT_REQUIRED')
+    if (hostMaintenanceBlocked(node.host.securityHardening)) throw new OnboardingError('GATEWAY_DNS_HOST_BUSY')
     const busy = await prisma.instanceTask.count({ where: { hostId: node.host.id, status: { in: ['PENDING', 'PROCESSING'] } } }) ||
       await prisma.restoreTask.count({ where: { hostId: node.host.id, status: { in: ['PENDING', 'PROCESSING'] } } })
     if (busy) throw new OnboardingError('GATEWAY_DNS_HOST_BUSY')
@@ -69,11 +71,12 @@ export async function installHostGatewayDns(nodeId: string, actor: number, deplo
     try {
       if (recoveryHeld()) throw new OnboardingError('GATEWAY_RECOVERY_HELD')
       const { actor: _actor, ...configuration } = endpoint
-      const result = await deploy(nodeId, { ...configuration, sshPort: node.sshPort, sshFingerprint: node.sshFingerprint, nodePublicKey: node.nodePublicKey })
-      if (result.endpoint !== `${endpoint.hostname}:${endpoint.port}` || result.revision !== endpoint.revision) throw new OnboardingError('GATEWAY_DNS_INSTALL_FAILED')
+      const result = await deploy(nodeId, { ...configuration, sshPort: node.sshPort, sshFingerprint: node.sshFingerprint, nodePublicKey: node.nodePublicKey, persistListenPort: true })
+      if (result.endpoint !== `${endpoint.hostname}:${endpoint.port}` || result.revision !== endpoint.revision || result.listenPortPersisted !== true) throw new OnboardingError('GATEWAY_DNS_INSTALL_FAILED')
       const latest = await loadGatewayEndpointPlan()
       const stale = latest?.revision !== endpoint.revision
       await record({ installed: true, state: stale ? 'queued' : 'succeeded', step: stale ? 'connect' : 'complete', endpoint: result.endpoint,
+        listenPortPersisted: true,
         revision: endpoint.revision, desiredRevision: latest?.revision ?? endpoint.revision, attempt: stale ? 0 : attempts + 1,
         actor: latest?.actor ?? actor, code: null, nodePublicKey: node.nodePublicKey, sshFingerprint: node.sshFingerprint, managementIp: node.managementIp })
       return result
@@ -120,7 +123,8 @@ export async function dispatchHostGatewayDns(deploy = installGatewayHostDns) {
     const desired = await loadGatewayEndpointPlan()
     if (desired?.actor) {
       const nodes = await listHostGatewayDns()
-      for (const node of nodes) if (node.eligible && !node.installed && !node.running && node.queuedRevision !== desired.revision) {
+      for (const node of nodes) if (node.eligible && !node.installed && !node.running &&
+          (node.queuedRevision !== desired.revision || node.state === 'succeeded')) {
         await recordStatus(node.id, { installed: false, state: 'queued', step: 'connect', code: null, actor: desired.actor, attempt: 0, desiredRevision: desired.revision })
       }
     }

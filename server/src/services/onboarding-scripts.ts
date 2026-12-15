@@ -94,8 +94,10 @@ chmod 600 /root/.ssh/authorized_keys
 grep -Fxq ${q(authorizedKey)} /root/.ssh/authorized_keys || printf '\\n%s\\n' ${q(authorizedKey)} >> /root/.ssh/authorized_keys
 mkdir -p /etc/wireguard
 key=$(cat ${q('/root/.incudal-onboarding/' + id + '/wg.key')})
+created=false
 if [ ! -f /etc/wireguard/incudal-mgmt.conf ]; then
   printf '%s\n' '[Interface]' "PrivateKey = $key" ${q('Address = ' + gateway.managementIp + '/32')} 'MTU = 1420' '[Peer]' ${q('PublicKey = ' + gateway.publicKey)} ${q('Endpoint = ' + gateway.endpoint)} ${q('AllowedIPs = ' + gateway.controlIp + '/32')} 'PersistentKeepalive = 25' > /etc/wireguard/incudal-mgmt.conf
+  created=true
 else
   grep -Fxq ${q('Address = ' + gateway.managementIp + '/32')} /etc/wireguard/incudal-mgmt.conf &&
   grep -Fxq ${q('PublicKey = ' + gateway.publicKey)} /etc/wireguard/incudal-mgmt.conf || { echo INCUDAL_ERROR:MANAGEMENT_NETWORK_CONFLICT; exit 1; }
@@ -107,6 +109,18 @@ else
   rc-update add wg-quick.incudal-mgmt default >/dev/null
   rc-service wg-quick.incudal-mgmt status >/dev/null 2>&1 || rc-service wg-quick.incudal-mgmt start
 fi
+listen_port=$(wg show incudal-mgmt listen-port)
+case "$listen_port" in ''|*[!0-9]*) echo INCUDAL_ERROR:MANAGEMENT_NETWORK_CONFLICT; exit 1 ;; esac
+[ "$listen_port" -ge 1 ] && [ "$listen_port" -le 65535 ] || { echo INCUDAL_ERROR:MANAGEMENT_NETWORK_CONFLICT; exit 1; }
+if [ "$created" = true ]; then
+  # Capture the actual first listener before any installation/maintenance
+  # baseline exists. Legacy configurations are never rewritten here.
+  temporary=$(mktemp /etc/wireguard/.incudal-mgmt.XXXXXX)
+  awk -v port="$listen_port" '$0 == "[Interface]" { print; print "ListenPort = " port; next } { print }' /etc/wireguard/incudal-mgmt.conf > "$temporary"
+  chmod 600 "$temporary"
+  mv "$temporary" /etc/wireguard/incudal-mgmt.conf
+fi
+printf 'INCUDAL_LISTEN_PORT:%s\\n' "$listen_port"
 echo INCUDAL_TUNNEL_STARTED
 `
 }
