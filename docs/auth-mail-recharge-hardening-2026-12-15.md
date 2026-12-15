@@ -1,6 +1,6 @@
 # 本站登录、发码与充值输入修复
 
-本批依据 owner「修复项目代码」实施。产品版本仍为 v1.8.21；当前是源码修复，正式发行、Release 资产、生产 OTA 与生产数据库迁移分别核证。本地实现与核心流程已通过，Git/同 SHA CI/main 终态在下方追加，不将本地成绩当成生产生效。
+本批依据 owner「修复项目代码」实施。修复产品 `de68f0a5a7d8b6edd32d1f190546c7fd12338c07` 已安全快进 main；同 SHA 分支与主线 CI 各 30/30 成功，失败步骤 0。产品版本仍为 v1.8.21；当前是源码修复，正式发行、Release 资产、生产 OTA 与生产数据库迁移分别核证，不将源码/CI 成绩当成生产生效。
 
 ## 范围与不变量
 
@@ -43,10 +43,15 @@
 | 浏览器 | 36 组真实 Vue 注册/找回三语、三宽、双主题布局和交互；24 组最终正式用户包、实际 API wrapper/HTTP、CSP、倒计时、三语与黑白控件通过。双端原登录提交/演示/重复操作、失败重试和正确控制台导航通过。 |
 | 对应守卫 | 最终前端路由/三语、注册限流与 auth session status 通过；新 PG 与浏览器脚本均登记为需要环境的集成检查并进入 CI。 |
 
-全量 262 项在 Windows 分四片全部执行：1 片 66/66；2 片 65/66、原 Agent installer rollback 组超出 Git Bash 300 秒；3/4 片各 64/65。3 片 OpenSSL 路径失败已按原守卫复验通过，4 片旧 builder 写法断言已改为真实返回检查并通过；最新逐项覆盖为 261/262，本地只剩 Windows installer 超时未通过。独立 system-update 重跑已通过，原 193 份 Bash/环境与真实下载/断连/完整性/回滚控制保持。**不记录本地全量绿色；Linux 同 SHA CI 必须完整通过。**
+全量 262 项在 Windows 分四片全部执行：1 片 66/66；2 片 65/66、原 Agent installer rollback 组超出 Git Bash 300 秒；3/4 片各 64/65。3 片 OpenSSL 路径失败已按原守卫复验通过，4 片旧 builder 写法断言已改为真实返回检查并通过；Windows 最新逐项通过 261/262，仍保留 installer 超时，不称一次本地全量绿色。同 SHA Linux CI 的 Repository and installer guards 实际执行相同 `node scripts/test-agent-installer.mjs`，原 all 组 66 个用例于 08:07:29Z 全部通过，补足该平台复验；这不是声称 CI 执行一次完整 `pnpm test`。独立 system-update 重跑也通过，原 193 份 Bash/环境与真实下载/断连/完整性/回滚控制保持。
 
 原失败保留：首轮依赖安装环境、tsx 从错误工作目录启动、旧倒计时残留、测试模式打包、Windows PATH/工具缺失、旧静态断言、共享 Vite cache、DOM 同帧点击及旧注册 201 断言。正式模式构建通过，不放宽双端边界；浏览器使用独立 cache、真实 DOM 更新后点击，最终全部通过。未跳过或删除失败日志，不用这些夹具修正降低产品保护。
 
 ## Git / CI / main
 
-独立分支 `codex/auth-mail-recharge-hardening`，起点 `570607e4a6b2022ea09f9865924f4fcf9f4f4eea`。本节随后补全固定产品 SHA、远端核验与 CI/main 终态；尚未记正式发行或生产部署。
+独立分支 `codex/auth-mail-recharge-hardening`，起点 `570607e4a6b2022ea09f9865924f4fcf9f4f4eea`。产品冻结 SHA 为 `de68f0a5a7d8b6edd32d1f190546c7fd12338c07`，工作分支与 main 远端完整 SHA 均已核对；非 force、安全快进，没有覆盖他人提交或改动旧 tag。
+
+- [分支 CI 49493553369](https://github.com/masta-lee/mastaincus/actions/runs/49493553369)：completed/success，30/30 job 成功、失败步骤 0；包含新增 PG/HTTP/浏览器回归与原 Linux installer 66 控制。
+- [main CI 49499000991](https://github.com/masta-lee/mastaincus/actions/runs/49499000991)：同一完整产品 SHA，completed/success，30/30 job 成功、失败步骤 0。
+- 专用 PostgreSQL 在核对本工作区数据目录、postmaster PID、唯一 55479/127.0.0.1 listener 后正常停止；浏览器均关闭，原始证据与测试缓存保留在忽略目录。
+- 收尾只更新脱敏文档；上述产品测试与 CI 成绩仍归 de68，不移记文档提交。正式 v1.8.21/Agent v1.0.24 原发行、生产部署和长期未验范围保持，本批没有 tag/Release/OTA/生产 SSH/DNS/数据库/宿主客户操作。
