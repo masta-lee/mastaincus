@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { buildBootstrapPreparePayload } from './prepare-legacy-agent-supervised-upgrade.mjs'
 import { hasCompletedRepositoryStartup, hasRecordedRepositoryStartup } from './repository-startup-execution-evidence.mjs'
+import { formalAgentBuildInputs, verifyFormalAgentPublisherSource } from './prepare-formal-agent-preview.mjs'
 import { readFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, readdirSync, realpathSync, lstatSync, rmSync } from 'node:fs'
 import { resolve, basename, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -89,7 +90,9 @@ assert.match(read('.github/workflows/ci.yml'), /^  workflow_dispatch:$/m,
 assert.match(read('.github/workflows/alpine-ssh-security.yml'), /^  workflow_dispatch:$/m,
   'the original Alpine SSH matrix must be executable for a fixed candidate before main publication')
 assert.ok(workflow.includes('  legacy-agent-upgrade:') && workflow.includes('      - legacy-agent-upgrade') &&
-  workflow.includes("--source-commit '${{ github.sha }}'") &&
+  workflow.includes("native_agent_source='${{ github.sha }}'") &&
+  workflow.includes('require(\'./preview-agent/manifest.json\').sourceCommit') &&
+  workflow.includes('--source-commit "$native_agent_source"') &&
   workflow.includes('baseline_version: [v1.0.17, v1.0.18, v1.0.19, v1.0.20, v1.0.21, v1.0.22, v1.0.23]') &&
   workflow.includes('arch: [amd64, arm64]') &&
   workflow.includes('scenario: [normal, empty-lock, bad-response-mac]') &&
@@ -101,7 +104,57 @@ assert.ok(workflow.includes('  legacy-agent-upgrade:') && workflow.includes('   
   workflow.includes('- baseline_version: v1.0.23\n            scenario: empty-lock') &&
   workflow.includes('case "$baseline_version" in v1.0.17|v1.0.18|v1.0.19|v1.0.20|v1.0.21|v1.0.22|v1.0.23)') &&
   workflow.includes('gh release download "agent-${baseline_version}"'),
-  'formal publication requires same-source real published Agent17/18/19/20/21/22/23 native upgrade and authenticated rollback; empty-lock migration remains Agent17-only')
+  'native Agent proof preserves the verified published target source, current candidate source, seven original releases and Agent17-only empty-lock migration')
+const retainedAgentSource = '272580cb85ee18bad8dec424eb56adf5322d6023'
+const panelValidationSource = 'a'.repeat(40)
+function formalAgentGit(options = {}) {
+  const calls = []
+  const execute = args => {
+    calls.push(args)
+    if (args[0] === 'config') return options.origin || 'https://github.com/masta-lee/mastaincus.git'
+    if (args[0] === 'ls-remote') {
+      const tag = args[2], source = options.tagSource || retainedAgentSource
+      return options.annotated ? 'd'.repeat(40) + '\t' + tag + '\n' + source + '\t' + tag + '^{}' : source + '\t' + tag
+    }
+    if (args[0] === 'cat-file') { if (options.missingObject) throw Error('missing object'); return '' }
+    if (args[0] === 'fetch') { assert.deepEqual(args, ['fetch', '--no-tags', '--depth=1', 'origin', retainedAgentSource]); if (options.failedFetch) throw Error('read failed'); return '' }
+    assert.equal(args[0], 'rev-parse')
+    const [source, path] = args[1].split(':')
+    assert.ok(formalAgentBuildInputs.includes(path))
+    return options.invalidHash ? 'not-a-blob' : path === options.changedInput && source === panelValidationSource ? 'b'.repeat(40) : 'c'.repeat(40)
+  }
+  return { calls, execute }
+}
+for (const options of [{}, { annotated: true }, { missingObject: true }]) {
+  const fake = formalAgentGit(options)
+  const result = verifyFormalAgentPublisherSource('v1.0.24', retainedAgentSource, panelValidationSource, fake.execute)
+  assert.equal(result.sourceCommit, retainedAgentSource, 'immutable publisher provenance must not be relabelled as the panel source')
+  assert.equal(result.validationSourceCommit, panelValidationSource)
+  assert.equal(result.reusedPublishedAgent, true)
+  assert.equal(result.unchangedBuildInputs, formalAgentBuildInputs.length)
+  assert.equal(fake.calls.filter(args => args[0] === 'fetch').length, options.missingObject ? 1 : 0)
+}
+for (const path of formalAgentBuildInputs) {
+  assert.throws(() => verifyFormalAgentPublisherSource('v1.0.24', retainedAgentSource, panelValidationSource,
+    formalAgentGit({ changedInput: path }).execute), /published Agent build input changed/)
+}
+for (const origin of ['https://untrusted.example/repo', 'https://github.com/masta-lee/mastaincus.git\nhttps://untrusted.example/repo']) {
+  assert.throws(() => verifyFormalAgentPublisherSource('v1.0.24', retainedAgentSource, panelValidationSource,
+    formalAgentGit({ origin }).execute), /exact maintained repository/)
+}
+assert.throws(() => verifyFormalAgentPublisherSource('v1.0.24', retainedAgentSource, panelValidationSource,
+  formalAgentGit({ tagSource: 'b'.repeat(40) }).execute), /immutable Agent tag/)
+assert.throws(() => verifyFormalAgentPublisherSource('v1.0.24', panelValidationSource, panelValidationSource,
+  formalAgentGit({ tagSource: panelValidationSource }).execute), /retained Agent tag must not move/)
+assert.throws(() => verifyFormalAgentPublisherSource('v1.0.25', retainedAgentSource, panelValidationSource,
+  formalAgentGit().execute), /explicitly retained/)
+assert.throws(() => verifyFormalAgentPublisherSource('v1.0.24', retainedAgentSource, panelValidationSource,
+  formalAgentGit({ invalidHash: true }).execute))
+assert.throws(() => verifyFormalAgentPublisherSource('v1.0.24', retainedAgentSource, panelValidationSource,
+  formalAgentGit({ missingObject: true, failedFetch: true }).execute), /read failed/)
+assert.equal(verifyFormalAgentPublisherSource('v1.0.25', panelValidationSource, panelValidationSource,
+  formalAgentGit({ tagSource: panelValidationSource }).execute).reusedPublishedAgent, false)
+console.log('Formal Agent provenance passed: immutable tag, unchanged Go/compatibility inputs, truthful source and rejection controls')
 const nativeAgentMatrix = workflow.slice(workflow.indexOf('  legacy-agent-upgrade:'), workflow.indexOf('  fresh-install:'))
 const excludedEmptyLockVersions = [...nativeAgentMatrix.matchAll(/- baseline_version: (v1\.0\.\d+)\r?\n            scenario: empty-lock/g)].map(match => match[1])
 assert.deepEqual(excludedEmptyLockVersions, ['v1.0.18', 'v1.0.19', 'v1.0.20', 'v1.0.21', 'v1.0.22', 'v1.0.23'])

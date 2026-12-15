@@ -422,7 +422,11 @@ jobs:
         run: |
           node_bin=$(command -v node)
           release_arch=x86_64; if [[ '${{ matrix.arch }}' == arm64 ]]; then release_arch=aarch64; fi
-          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted python3 -I scripts/smoke-legacy-agent-supervised-upgrade.py --old-elf "$PWD/old-agent/incudal-agent-${release_arch}-${{ matrix.baseline_version }}" --old-publisher "$PWD/old-agent/publisher-manifest.json" --preview "$PWD/preview-agent" --source-commit '${{ github.sha }}' --architecture '${{ matrix.arch }}' --case '${{ matrix.scenario }}' --node "$node_bin" --proof "$PWD/native-agent-proof.json"
+          native_agent_source='${{ github.sha }}'
+          if [[ '${{ github.ref_type }}' == tag ]]; then
+            native_agent_source=$(node -e "process.stdout.write(require('./preview-agent/manifest.json').sourceCommit)")
+          fi
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted python3 -I scripts/smoke-legacy-agent-supervised-upgrade.py --old-elf "$PWD/old-agent/incudal-agent-${release_arch}-${{ matrix.baseline_version }}" --old-publisher "$PWD/old-agent/publisher-manifest.json" --preview "$PWD/preview-agent" --source-commit "$native_agent_source" --architecture '${{ matrix.arch }}' --case '${{ matrix.scenario }}' --node "$node_bin" --proof "$PWD/native-agent-proof.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -434,7 +438,9 @@ jobs:
     needs: [build, preview-agent]
     if: always() && needs.build.result == 'success' && (needs.preview-agent.result == 'success' || github.ref_type == 'tag')
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # Includes two real ten-minute timer rounds, installation, backup/restore
+    # and native drain. Individual product/worker deadlines remain unchanged.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
