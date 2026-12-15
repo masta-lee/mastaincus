@@ -69,17 +69,25 @@ try:
     ns(0, ['ip', 'link', 'set', 'incudal-mgmt', 'up'])
     ns(0, ['ping', '-c', '1', '-W', '3', '10.253.252.2'])
     for label in ['management', 'ssh-host']:
-        run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(directory / label)])
+        run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(directory / label)])
     write(directory / 'sshd.conf', '\n'.join(['Port 22222', 'ListenAddress 10.253.252.2', 'HostKey ' + str(directory / 'ssh-host'),
           'AuthorizedKeysFile ' + str(directory / 'management.pub'), 'PidFile ' + str(directory / 'sshd.pid'), 'PermitRootLogin yes',
           'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'UsePAM no', 'StrictModes yes', 'LogLevel ERROR']) + '\n')
     daemon_log = (directory / 'sshd.log').open('w')
     daemon = subprocess.Popen(['ip', 'netns', 'exec', names[1], '/usr/sbin/sshd', '-D', '-e', '-f', str(directory / 'sshd.conf')], stdout=daemon_log, stderr=daemon_log)
-    for _ in range(5):
-        scanned = ns(0, ['ssh-keyscan', '-T', '2', '-p', '22222', '-t', 'ed25519', '10.253.252.2'], check=False)
-        if scanned.stdout.strip(): break
+    startup_deadline = time.monotonic() + 15
+    while time.monotonic() < startup_deadline:
+        scanned = ns(0, ['/usr/bin/ssh-keyscan', '-T', '2', '-p', '22222', '-t', 'ed25519', '10.253.252.2'], check=False)
+        scanned_keys = [line.split() for line in scanned.stdout.splitlines() if not line.startswith('#')]
+        if scanned_keys: break
         if daemon.poll() is not None: raise RuntimeError('private SSH daemon failed: ' + (directory / 'sshd.log').read_text()[-1000:])
-    fields = next(line.split() for line in scanned.stdout.splitlines() if not line.startswith('#'))
+        time.sleep(0.1)
+    else:
+        raise RuntimeError('private SSH startup scan failed: ' + scanned.stderr[-900:] + ' daemon: ' + (directory / 'sshd.log').read_text()[-900:])
+    assert len(scanned_keys) == 1 and len(scanned_keys[0]) == 3
+    fields = scanned_keys[0]
+    expected_key = (directory / 'ssh-host.pub').read_text().split()
+    assert fields[1:3] == expected_key[:2], 'the private SSH scan must match its original generated host key'
     import base64
     fingerprint = 'SHA256:' + base64.b64encode(hashlib.sha256(base64.b64decode(fields[2])).digest()).decode().rstrip('=')
     reservation = directory / 'reservation'; reservation.mkdir(mode=0o700)
