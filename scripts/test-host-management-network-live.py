@@ -154,10 +154,15 @@ try:
     # endpoint helper with the newly verified allocation.
     old_allowed = ns(0, ['wg', 'show', 'incudal-mgmt', 'allowed-ips']).stdout
     old_keys = [ns(index, ['wg', 'show', 'incudal-mgmt', 'public-key']).stdout for index in (0, 1)]
+    old_underlay = ns(1, ['ip', '-j', '-4', 'route', 'show', '1.1.1.1/32']).stdout
     ns(1, ['wg', 'set', 'incudal-mgmt', 'peer', keys[0][1], 'persistent-keepalive', '0'])
     ns(0, ['ip', 'route', 'add', '8.8.8.8/32', 'dev', links[0]])
     ns(1, ['ip', 'addr', 'del', '8.8.4.4/32', 'dev', links[1]])
     ns(1, ['ip', 'addr', 'add', '8.8.8.8/32', 'dev', links[1]])
+    # Linux deletes the old address's device routes in this underlay fixture.
+    # The cloud public-allocation operation keeps the physical route; restore
+    # that isolated route before exercising the product's endpoint repair.
+    ns(1, ['ip', 'route', 'replace', '1.1.1.1/32', 'dev', links[1]])
     stale = ns(0, ['ping', '-c', '1', '-W', '1', '10.253.252.2'], check=False)
     assert stale.returncode != 0, 'old public endpoint must reproduce the lost management path'
     endpoint_script = directory / 'seed.py'
@@ -175,6 +180,7 @@ try:
     assert connected.returncode == 0, 'new allocation did not reconnect the original peer'
     assert json.loads(ns(0, ['python3', '-I', '-B', str(probe_script)], timeout=30).stdout)['result']['newUdpPathVerified'] is True
     assert ns(0, ['wg', 'show', 'incudal-mgmt', 'allowed-ips']).stdout == old_allowed
+    assert ns(1, ['ip', '-j', '-4', 'route', 'show', '1.1.1.1/32']).stdout == old_underlay
     assert [ns(index, ['wg', 'show', 'incudal-mgmt', 'public-key']).stdout for index in (0, 1)] == old_keys
     assert config_path.read_text() == config and daemon.poll() is None
     checks.append('public IPv4 replacement reconnects original peer with same keys/routes/listener and running pinned SSH process')
