@@ -138,6 +138,7 @@ export default {
 
       HOST_NOT_FOUND: 'The host no longer exists.', IP_SYNC_UNSUPPORTED: 'Automatic sync requires a host enrolled through the management gateway.',
       IP_SYNC_BUSY: 'A check is already running. Try again shortly.', IP_SETTINGS_INVALID: 'Check the public IPv4, binding address and SSH port.',
+      IP_GATEWAY_BUSY: 'The gateway is busy. Checks will retry.', IP_ADDRESS_REFRESH_REQUIRED: 'Waiting for a fresh address report.', IP_ADDRESS_UNCONFIRMED: 'Current IPv4 is unconfirmed; detection will retry.',
       IP_GATEWAY_UPGRADE_REQUIRED: 'Update the IP detection component on the management gateway.', IP_GATEWAY_UNAVAILABLE: 'The management gateway is unavailable. Checks retry after reconnection.',
       IP_MANAGEMENT_OFFLINE: 'The WireGuard management connection has not recovered. Check host connectivity and the tunnel service. Checks retry automatically.',
       IP_PUBLIC_UNDETECTED: 'No public IPv4 is available yet. Detection resumes after the new cloud IP is attached and the host reconnects.',

@@ -15,6 +15,8 @@ import { fileURLToPath } from 'url'
 import { dirname } from 'path'
 import { Agent, request as undiciRequest } from 'undici'
 import * as db from '../db/index.js'
+import { hostAddressObservation } from '../lib/host-address-observation.js'
+import { recordDiscoveredHostPublicIpv6 } from '../services/host-public-ipv6-sync.js'
 import { discoverHostPublicIpv6, publicIpv6State } from '../lib/host-public-ipv6.js'
 import { publicIpState } from '../lib/host-public-ip.js'
 import { prisma } from '../db/prisma.js'
@@ -1810,17 +1812,6 @@ export default async function hostRoutes(fastify: FastifyInstance) {
         keyPath: keyPath,
         architecture: hostArchitecture
       }
-      // 仅在检测到 IPv6 且当前未手动配置时自动填入
-      if (detectedIpv6) {
-        const currentHost = await prisma.host.findUnique({
-          where: { id: hostId },
-          select: { natPublicIpv6: true }
-        })
-        if (!currentHost?.natPublicIpv6) {
-          updateData.natPublicIpv6 = detectedIpv6
-          request.log.info(`Auto-detected host IPv6: ${detectedIpv6} for host ${host.name}`)
-        }
-      }
       verificationSignal.throwIfAborted()
       await prisma.$transaction(async tx => {
         await tx.$queryRaw`SELECT id FROM hosts WHERE id = ${hostId} FOR UPDATE`
@@ -1833,6 +1824,7 @@ export default async function hostRoutes(fastify: FastifyInstance) {
           current.installTokenExpire?.getTime() !== fullHost.installTokenExpire?.getTime() ||
           current.installTokenExpire && current.installTokenExpire.getTime() <= Date.now()) throw new Error('HOST_VERIFY_CONTEXT_CHANGED')
         verificationSignal.throwIfAborted()
+        if (detectedIpv6 && !current.natPublicIpv6 && !hostAddressObservation(current.publicIpSync, hostId, current.serverFingerprint)?.ipv6Known) updateData.natPublicIpv6 = detectedIpv6
         await tx.host.update({ where: { id: hostId }, data: updateData })
       }, { maxWait: 2000, timeout: 5000 })
 
@@ -2889,11 +2881,7 @@ export default async function hostRoutes(fastify: FastifyInstance) {
 
       // 自动检测宿主机公网 IPv6（仅在未手动配置时自动填入）
       const detectedIpv6 = (await discoverHostPublicIpv6(client).catch(() => []))[0] ?? null
-      if (detectedIpv6 && !host.nat_public_ipv6) {
-        await prisma.host.update({
-          where: { id: hostId },
-          data: { natPublicIpv6: detectedIpv6 }
-        })
+      if (detectedIpv6 && await recordDiscoveredHostPublicIpv6(host, detectedIpv6)) {
         request.log.info(`[sync] Auto-detected host IPv6: ${detectedIpv6} for host ${host.name}`)
       }
 
@@ -6992,12 +6980,7 @@ export default async function hostRoutes(fastify: FastifyInstance) {
       await db.updateHostStatus(hostId, 'online')
 
       const detectedIpv6 = (await discoverHostPublicIpv6(client).catch(() => []))[0] ?? null
-      if (detectedIpv6 && !host.nat_public_ipv6) {
-        await prisma.host.update({
-          where: { id: hostId },
-          data: { natPublicIpv6: detectedIpv6 }
-        })
-      }
+      if (detectedIpv6) await recordDiscoveredHostPublicIpv6(host, detectedIpv6)
 
       const usedResources = await db.calculateHostResourcesFromInstances(hostId)
       await db.updateHostResources(hostId, {

@@ -51,7 +51,7 @@ export function publicIpFailureCode(error: unknown): string {
 /** Persistent bounded polling, without a tight retry loop or automatic identity changes. */
 export function publicIpRetryPolicy(code: string, attempts: number): { status: 'pending' | 'failed'; delayMs: number } {
   const waiting = ['IP_INSTANCE_BUSY', 'IP_INSTANCE_STOPPED', 'IP_PROTOCOL_PENDING', 'IP_HOST_QUARANTINED', 'IP_INSTANCE_NOT_READY', 'IP_SYNC_BUSY'].includes(code)
-  const transient = ['IP_GATEWAY_UNAVAILABLE', 'IP_PUBLIC_UNDETECTED', 'IP_MANAGEMENT_OFFLINE', 'IP_SSH_UNREACHABLE', 'IP_SYNC_DEADLINE'].includes(code)
+  const transient = ['IP_ADDRESS_UNCONFIRMED', 'IP_ADDRESS_REFRESH_REQUIRED', 'IP_GATEWAY_BUSY', 'IP_GATEWAY_UNAVAILABLE', 'IP_PUBLIC_UNDETECTED', 'IP_MANAGEMENT_OFFLINE', 'IP_SSH_UNREACHABLE', 'IP_SYNC_DEADLINE'].includes(code)
   const exponent = Math.max(0, Math.min(Number.isSafeInteger(attempts) ? attempts - 1 : 0, 5))
   return { status: waiting || transient ? 'pending' : 'failed',
     delayMs: waiting ? 60000 : Math.min(transient ? 300000 : 1800000, 60000 * 2 ** exponent) }

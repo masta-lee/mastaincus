@@ -420,6 +420,7 @@ const EXCLUDED_FROM_SUITE = new Map([
   ['test:host-ip-backup-roundtrip', 'requires dedicated loopback PG 55453 and pg_dump/pg_restore; encrypted database migration roundtrip'],
   ['test:host-public-ip-integration', 'integration test needing live infrastructure'],
   ['test:host-public-ipv6-integration', 'integration test needing live infrastructure'],
+  ['test:host-address-watch-integration', 'integration test needing isolated local PostgreSQL and HTTP transport'],
   ['test:host-replacement-integration', 'integration test needing live infrastructure'],
   ['test:upaypro-payment-integration', 'integration test needing live infrastructure']
 ])

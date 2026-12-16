@@ -8,10 +8,11 @@ import { ensureDedicatedForward, removeObsoleteDedicatedForwards } from '../lib/
 import { HOST_OCCUPIED_INSTANCE_WHERE } from '../lib/host-resource-usage.js'
 import { isOnboardingPublicIPv4 } from '../lib/host-onboarding.js'
 import { chooseBindAddress, publicIpSettings, publicIpState, publicIpFailureCode, publicIpRetryPolicy, PublicIpSyncError, verifyPublicSshIdentity, type PublicIpSettings } from '../lib/host-public-ip.js'
-import { gatewayCommand, gatewayConfigured, type GatewayPeer } from './onboarding-ssh.js'
+import { gatewayCommand, gatewayConfigured, seedGatewayHostEndpoint, type GatewayPeer } from './onboarding-ssh.js'
 import { portProtocolView } from './host-port-protocol.js'
 import { currentHostAddressWhere, lockOnboardingAddresses } from './onboarding-conflicts.js'
 import { hostMaintenanceBlocked } from '../lib/host-maintenance-gate.js'
+import { hostAddressObservation, retainedHostAddressObservation } from '../lib/host-address-observation.js'
 import { guestSshFingerprintsCommand } from '../lib/ssh-host-identity.js'
 
 type Client = Awaited<ReturnType<typeof getIncusClient>>
@@ -20,6 +21,7 @@ type NetworkState = { state: string; addresses?: Array<{ family: string; scope: 
 type RemoteInstance = { name: string; status: string; project?: string }
 export type PublicIpSyncDependencies = {
   peers: () => Promise<GatewayPeer[]>
+  seed?: typeof seedGatewayHostEndpoint
   connect: typeof getIncusClient
   fingerprints: (client: Client, name: string) => Promise<string[]>
   verify: typeof verifyPublicSshIdentity
@@ -30,6 +32,7 @@ const dependencies: PublicIpSyncDependencies = {
     if (!gateway.peers) throw new PublicIpSyncError('IP_GATEWAY_UPGRADE_REQUIRED')
     return gateway.peers
   },
+  seed: seedGatewayHostEndpoint,
   connect: host => getIncusClient(host, prisma, 8000),
   fingerprints: async (client, name) => {
     const result = await execWithOutput(client, name, ['sh', '-c',
@@ -57,13 +60,13 @@ async function boundedRead<T>(promise: Promise<T>, signal?: AbortSignal): Promis
   } finally { clearTimeout(timeout); if (signal && abort) signal.removeEventListener('abort', abort) }
 }
 
-const include = { onboardingNode: { select: { id: true, managementIp: true, status: true, sshFingerprint: true, sshPort: true } } } as const
+const include = { onboardingNode: { select: { id: true, managementIp: true, status: true, sshFingerprint: true, sshPort: true, nodePublicKey: true } } } as const
 type SyncHost = Prisma.HostGetPayload<{ include: typeof include }>
 export function publicIpView(host: Pick<SyncHost, 'id' | 'natPublicIp' | 'natBindIp' | 'publicIpSync' | 'publicIpSyncBlocked' | 'singleTenant'> & {
   onboardingNode?: { status?: string; managementIp?: string | null } | null
 }) {
   return { hostId: host.id, supported: host.singleTenant && host.onboardingNode?.status === 'succeeded' && Boolean(host.onboardingNode.managementIp),
-    currentIp: publicIpState(host.publicIpSync).observedIp || host.natPublicIp, confirmedIp: host.natPublicIp,
+    currentIp: publicIpState(host.publicIpSync).error === 'IP_ADDRESS_UNCONFIRMED' ? null : publicIpState(host.publicIpSync).observedIp || host.natPublicIp, confirmedIp: host.natPublicIp,
     currentBindIp: host.natBindIp, blocked: host.publicIpSyncBlocked,
     ...publicIpState(host.publicIpSync) }
 }
@@ -82,13 +85,18 @@ async function reconcile(hostId: number, settings: PublicIpSettings | undefined,
   let peerError: string | null = null
   if (!peers) {
     try { peers = await boundedRead(deps.peers()) }
-    catch (error) { peerError = error instanceof PublicIpSyncError ? error.code : 'IP_GATEWAY_UNAVAILABLE' }
+    catch (error) {
+      const code = String((error as { code?: unknown } | null)?.code || '')
+      peerError = error instanceof PublicIpSyncError ? error.code : code === 'GATEWAY_RECOVERY_BUSY' ? 'IP_GATEWAY_BUSY' :
+        /IDENTITY|FINGERPRINT|PIN/.test(code) ? 'IP_IDENTITY_MISMATCH' : 'IP_GATEWAY_UNAVAILABLE'
+    }
   }
   const before = await prisma.host.findUnique({ where: { id: hostId }, include })
   if (!before) throw new PublicIpSyncError('HOST_NOT_FOUND')
   const selectedSettings = settings || publicIpState(before.publicIpSync).settings
   const selectedPeer = peers?.find(peer => peer.nodeId === before.onboardingNode?.id && peer.managementIp === before.onboardingNode?.managementIp)
-  const selectedIp = selectedSettings.mode === 'manual' ? selectedSettings.publicIp : selectedPeer?.publicIp
+  const selectedObservation = hostAddressObservation(before.publicIpSync, before.id, before.serverFingerprint)
+  const selectedIp = selectedSettings.mode === 'manual' ? selectedSettings.publicIp : selectedObservation?.ipv4 ? selectedObservation.ipv4 : selectedPeer?.publicIp
   const result = await prisma.$transaction(async tx => {
     const signal = AbortSignal.timeout(45000)
     await tx.$executeRaw`SET LOCAL lock_timeout = '8s'`
@@ -116,11 +124,34 @@ async function reconcile(hostId: number, settings: PublicIpSettings | undefined,
     let blocked = host.publicIpSyncBlocked
     let changed = false
     let appliedIp = host.natPublicIp, appliedBind = host.natBindIp
+    const observation = hostAddressObservation(host.publicIpSync, host.id, host.serverFingerprint)
+    const automaticObservation = state.settings.mode === 'auto' ? observation : null
+    if (automaticObservation?.nodeId !== undefined && automaticObservation.nodeId !== node.id) throw new PublicIpSyncError('IP_IDENTITY_MISMATCH')
+    if (automaticObservation?.ipv4State === 'unconfirmed') {
+      state.status = 'pending'; state.observedIp = null; state.candidateIp = null; state.error = 'IP_ADDRESS_UNCONFIRMED'
+      state.nextCheckAt = new Date(Date.now() + 60000).toISOString()
+      const saved = await tx.host.update({ where: { id: hostId }, data: {
+        publicIpSync: { ...state, ...retainedHostAddressObservation(host.publicIpSync) } as unknown as Prisma.InputJsonValue }, include })
+      return { view: publicIpView(saved), changed: false, stateChanged: previousState.error !== state.error, previousIp: host.natPublicIp, actorId: actorId ?? host.userId }
+    }
     try {
       if (peerError) { blocked = true; throw new PublicIpSyncError(peerError) }
-      const peer = peers?.find(peer => peer.nodeId === node.id && peer.managementIp === node.managementIp)
+      let peer = peers?.find(peer => peer.nodeId === node.id && peer.managementIp === node.managementIp)
+      if (automaticObservation?.ipv4 && peer && (peer.publicIp !== automaticObservation.ipv4 || peer.lastHandshakeAt < Date.now() / 1000 - 180)) {
+        if (Date.parse(automaticObservation.ipv4CheckedAt || '') < Date.now() - 120000) throw new PublicIpSyncError('IP_ADDRESS_REFRESH_REQUIRED')
+        if (!deps.seed || !node.nodePublicKey || !Number.isInteger(peer.listenPort) || !peer.listenPort || peer.listenPort < 1 || peer.listenPort > 65535) throw new PublicIpSyncError('IP_GATEWAY_UPGRADE_REQUIRED')
+        await boundedRead(deps.seed(node.id, { nodePublicKey: node.nodePublicKey, managementIp: node.managementIp!, publicIp: automaticObservation.ipv4, listenPort: peer.listenPort }, signal), signal)
+        const until = Date.now() + 8000
+        do {
+          peers = await boundedRead(deps.peers(), signal)
+          peer = peers.find(row => row.nodeId === node.id && row.managementIp === node.managementIp)
+          if (peer && peer.publicIp === automaticObservation.ipv4 && peer.lastHandshakeAt >= Date.now() / 1000 - 180) break
+          await new Promise(resolve => setTimeout(resolve, 500))
+          signal.throwIfAborted()
+        } while (Date.now() < until)
+      }
       if (!peer || peer.lastHandshakeAt < Date.now() / 1000 - 180 || peer.lastHandshakeAt > Date.now() / 1000 + 30) { blocked = true; throw new PublicIpSyncError('IP_MANAGEMENT_OFFLINE') }
-      const candidate = state.settings.mode === 'manual' ? state.settings.publicIp : peer.publicIp
+      const candidate = state.settings.mode === 'manual' ? state.settings.publicIp : automaticObservation?.ipv4 ? automaticObservation.ipv4 : peer.publicIp
       if (!isOnboardingPublicIPv4(candidate)) { blocked = true; throw new PublicIpSyncError('IP_PUBLIC_UNDETECTED') }
       if (candidate !== selectedIp) throw new PublicIpSyncError('IP_SYNC_BUSY')
       state.candidateIp = candidate
@@ -219,11 +250,19 @@ async function reconcile(hostId: number, settings: PublicIpSettings | undefined,
       state.retryAttempts = !settings && previousState.error === state.error && previousState.candidateIp === state.candidateIp
         ? Math.min(previousState.retryAttempts + 1, 1000000) : 1
       state.status = publicIpRetryPolicy(state.error, state.retryAttempts).status
+      // A known short-lived helper lock is not a new ingress failure. Keep a
+      // recent verified address; host heartbeat/allocation gates remain active.
+      if (peerError === 'IP_GATEWAY_BUSY' && !host.publicIpSyncBlocked && previousState.status === 'synced' && !previousState.error &&
+          previousState.observedIp === host.natPublicIp && (!automaticObservation || automaticObservation.ipv4 === host.natPublicIp) &&
+          JSON.stringify(state.settings) === JSON.stringify(previousState.settings) &&
+          Date.parse(previousState.managementCheckedAt || '') >= Date.now() - 180000) {
+        blocked = false; state.status = 'synced'; state.error = null; state.retryAttempts = 0
+      }
       changed = false
     }
     state.nextCheckAt = new Date(Date.now() + (state.error ? publicIpRetryPolicy(state.error, state.retryAttempts).delayMs : 60000)).toISOString()
     const saved = await tx.host.update({ where: { id: hostId }, data: {
-      publicIpSync: state as unknown as Prisma.InputJsonValue, publicIpSyncBlocked: blocked,
+      publicIpSync: { ...state, ...retainedHostAddressObservation(host.publicIpSync) } as unknown as Prisma.InputJsonValue, publicIpSyncBlocked: blocked,
       ...(state.status === 'synced' ? { natPublicIp: appliedIp, natBindIp: appliedBind, ipAddress: appliedIp } : {})
     }, include })
     return { view: publicIpView(saved), changed, stateChanged: publicIpState(host.publicIpSync).error !== state.error || publicIpState(host.publicIpSync).observedIp !== state.observedIp,

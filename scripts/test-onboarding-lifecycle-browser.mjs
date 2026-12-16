@@ -80,5 +80,14 @@ try {
     await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});await sleep(100)
     assert.equal(await page.eval(()=>document.querySelector('dialog')===null),true)
   }
+  for(const locale of ['zh-CN','zh-TW','en'])for(const width of [390,1440]) {
+    await run(({locale})=>{const h=window.onboardingHarness;h.setLocale(locale);h.fixture.batches[0].nodes[0].currentPublicIp=null},{locale})
+    await page.setViewport({width,height:900,mobile:width===390});await click('common.refresh')
+    assert.equal(await page.eval(()=>document.querySelector('[data-onboarding-current-ip]').textContent),'—','an explicit empty current address cannot fall back to the enrollment address')
+    await run(()=>window.onboardingHarness.fixture.batches[0].nodes[0].currentPublicIp='168.107.24.22');await click('common.refresh')
+    assert.equal(await page.eval(()=>document.querySelector('[data-onboarding-current-ip]').textContent),'168.107.24.22')
+    assert.equal(await page.eval(()=>document.documentElement.scrollWidth<=innerWidth),true)
+    await page.screenshot({path:resolve(output,`current-address-${locale}-${width}.png`)})
+  }
   console.log('PASS actual Vue onboarding: duplicate IP immediate message, existing Host search, task navigation, stale address/closed modal isolation; 3 locales and 3 widths, light/dark (controlled API)')
 } finally { if (browser) await browser.close(); await server.close() }

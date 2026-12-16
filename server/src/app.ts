@@ -25,6 +25,7 @@ import { stopTicketAutoCloseScheduler } from './services/ticket-auto-close-sched
 import { startHostOnboardingWorker, stopHostOnboardingWorker } from './workers/hostOnboardingWorker.js'
 import { startHostRepairWorker, stopHostRepairWorker } from './workers/hostRepairWorker.js'
 import { startSecurityHardeningWorker, stopSecurityHardeningWorker } from './workers/securityHardeningWorker.js'
+import { startHostAddressWatch, stopHostAddressWatch } from './services/host-address-watch.js'
 import { startHostPublicIpSync, stopHostPublicIpSync } from './services/host-public-ip-sync.js'
 import { startHostPublicIpv6Sync, stopHostPublicIpv6Sync } from './services/host-public-ipv6-sync.js'
 import { startHostOfflineAlertWorker, stopHostOfflineAlertWorker } from './workers/hostOfflineAlertWorker.js'
@@ -584,7 +585,7 @@ function beginBackgroundShutdown(): Promise<void> {
     stopTicketAutoCloseScheduler(), stopPlatformBackupScheduler(), stopHostNotificationEmailWorker(), stopProxySiteOperationWorker(),
     stopCheckoutWorker(), stopHostOnboardingWorker(), stopHostRepairWorker(), stopSecurityHardeningWorker(),
     stopSystemImageCacheWorker(), stopPoolResourceReconciliation(), stopPoolDiskPreparation(), stopUserCleanupWorker(),
-    stopHostPublicIpSync(), stopHostPublicIpv6Sync(), stopRecoveryReviewWorker(), stopHostOfflineAlertWorker(), stopHostMaintenanceInstructionWorker()]).then(results => {
+    stopHostPublicIpSync(), stopHostPublicIpv6Sync(), stopHostAddressWatch(), stopRecoveryReviewWorker(), stopHostOfflineAlertWorker(), stopHostMaintenanceInstructionWorker()]).then(results => {
       const failed = results.find(result => result.status === 'rejected')
       if (failed?.status === 'rejected') throw failed.reason
     })
@@ -627,6 +628,7 @@ fastify.addHook('onClose', stopPoolDiskPreparation)
 fastify.addHook('onClose', stopUserCleanupWorker)
 fastify.addHook('onClose', async () => { await stopHostPublicIpSync() })
 fastify.addHook('onClose', async () => { await stopHostPublicIpv6Sync() })
+fastify.addHook('onClose', stopHostAddressWatch)
 fastify.addHook('onClose', async () => { await closeCaddyClients() })
 await fastify.register(packageRoutes, { prefix: '/api/packages' })
 await fastify.register(snapshotRoutes, { prefix: '/api/instances' })
@@ -961,6 +963,7 @@ const start = async (): Promise<void> => {
     startUserCleanupWorker()
     startHostPublicIpSync()
     startHostPublicIpv6Sync()
+    startHostAddressWatch()
     console.log('⚙️ 实例操作任务调度器已启动')
 
     // 启动备份恢复和远程上传队列 Worker

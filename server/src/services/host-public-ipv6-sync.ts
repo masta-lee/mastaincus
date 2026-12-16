@@ -4,16 +4,35 @@ import { advisoryTransactionLock, advisoryTransactionLockString, INSTANCE_OPERAT
 import { getIncusClient } from '../lib/incus/incus-pool.js'
 import { dedicatedIpv6Dependencies, reconcileDedicatedIpv6 } from '../lib/incus/dedicated-ipv6.js'
 import { dedicatedIpv6State, discoverHostPublicIpv6, publicIpv6State, PublicIpv6SyncError,
-  MAX_PUBLIC_IPV6_ADDRESSES, type DedicatedIpv6State } from '../lib/host-public-ipv6.js'
+  MAX_PUBLIC_IPV6_ADDRESSES, orderedPublicIpv6, publicIpv6, type DedicatedIpv6State } from '../lib/host-public-ipv6.js'
 import { ipv6BoundedClient, waitForIpv6Connection } from '../lib/incus/ipv6-deadline.js'
 import { HOST_OCCUPIED_INSTANCE_WHERE } from '../lib/host-resource-usage.js'
 import { publicIpState } from '../lib/host-public-ip.js'
 import { portProtocolView } from './host-port-protocol.js'
 import type { IncusClient } from '../lib/incus/incus-client.js'
 import { hostMaintenanceBlocked } from '../lib/host-maintenance-gate.js'
+import { hostAddressObservation } from '../lib/host-address-observation.js'
 import { recoveryHeld } from './platform-backup-core.js'
 
-const include = { onboardingNode: { select: { status: true, managementIp: true } },
+/** Legacy discovery may fill an unknown IPv6, but cannot undo a confirmed metadata
+ * deletion or commit data read from a changed/maintained host connection. */
+export async function recordDiscoveredHostPublicIpv6(original: { id: number; url: string; cert_path?: string | null; key_path?: string | null; server_certificate?: string | null; server_fingerprint?: string | null }, address: string) {
+  const ipv6 = publicIpv6(address)
+  if (!ipv6 || recoveryHeld()) return false
+  return prisma.$transaction(async tx => {
+    await tx.$executeRaw`SET LOCAL lock_timeout = '2s'`
+    await tx.$queryRaw`SELECT id FROM hosts WHERE id = ${original.id} FOR NO KEY UPDATE`
+    const current = await tx.host.findUnique({ where: { id: original.id } })
+    if (!current || recoveryHeld() || hostMaintenanceBlocked(current.securityHardening) || current.natPublicIpv6 ||
+      current.url !== original.url || current.certPath !== (original.cert_path ?? null) || current.keyPath !== (original.key_path ?? null) ||
+      current.serverCertificate !== (original.server_certificate ?? null) || current.serverFingerprint !== (original.server_fingerprint ?? null) ||
+      hostAddressObservation(current.publicIpSync, current.id, current.serverFingerprint)?.ipv6Known) return false
+    await tx.host.update({ where: { id: current.id }, data: { natPublicIpv6: ipv6 } })
+    return true
+  }, { maxWait: 2000, timeout: 5000 })
+}
+
+const include = { onboardingNode: { select: { id: true, status: true, managementIp: true } },
   agent: { select: { enabled: true, capabilities: true } } } as const
 type SyncHost = Prisma.HostGetPayload<{ include: typeof include }>
 export function supportsAutomaticIpv6(host: Pick<SyncHost, 'singleTenant' | 'ipv6Mode' | 'ipv6Subnet' | 'onboardingNode'>): boolean {
@@ -90,14 +109,19 @@ async function reconcileHost(hostId: number, force: boolean, deps: typeof public
     }
     const state = publicIpv6State(host.publicIpv6Sync)
     state.checkedAt = new Date().toISOString()
-    let discovered = false
+    const receipt = hostAddressObservation(host.publicIpSync, host.id, host.serverFingerprint)
+    const observation = receipt?.ipv6Known ? receipt : null
+    if (observation && observation.nodeId !== host.onboardingNode?.id) throw new PublicIpv6SyncError('IPV6_MANAGEMENT_IDENTITY_CHANGED')
+    let discovered = false, localReady = false
     const instances = await tx.instance.findMany({ where: { hostId, ...HOST_OCCUPIED_INSTANCE_WHERE }, orderBy: { id: 'asc' } })
     const instance = instances.length === 1 ? instances[0] : undefined
     try {
       signal.throwIfAborted()
       if (connectionError || !transport) throw new PublicIpv6SyncError('IPV6_MANAGEMENT_UNAVAILABLE')
       const client = ipv6BoundedClient(transport.withMaintenanceDatabase(tx), signal)
-      const addresses = await deps.discover(client, state.primary)
+      const local = observation?.ipv6.length === 0 ? [] : await deps.discover(client, state.primary)
+      const addresses = observation ? orderedPublicIpv6(observation.ipv6, state.primary) : local
+      localReady = addresses.every(address => local.includes(address))
       if (addresses.length > MAX_PUBLIC_IPV6_ADDRESSES) throw new PublicIpv6SyncError('IPV6_TOO_MANY_ADDRESSES')
       // Only hosts competing for the same addresses serialize. Canonical ordering
       // also protects address retirement without a fleet-wide lock across I/O.
@@ -110,6 +134,7 @@ async function reconcileHost(hostId: number, force: boolean, deps: typeof public
       })) } })) throw new PublicIpv6SyncError('IPV6_ALREADY_ASSIGNED')
       if (JSON.stringify(addresses) !== JSON.stringify(state.addresses)) state.changedAt = state.checkedAt
       state.addresses = addresses; state.primary = addresses[0] ?? null; discovered = true
+      if (!localReady) throw new PublicIpv6SyncError('IPV6_ALLOCATION_PENDING')
       if (instances.length !== occupants.length || instances.some((row, i) => row.id !== occupants[i]?.id) || instances.length > 1) {
         throw new PublicIpv6SyncError('IPV6_INSTANCE_BUSY')
       }
@@ -143,7 +168,7 @@ async function reconcileHost(hostId: number, force: boolean, deps: typeof public
       }
     } catch (error) {
       state.error = signal.aborted ? 'IPV6_SYNC_DEADLINE' : error instanceof PublicIpv6SyncError ? error.code : 'IPV6_MANAGEMENT_UNAVAILABLE'
-      state.status = ['IPV6_HOST_QUARANTINED', 'IPV6_INSTANCE_BUSY', 'IPV6_INSTANCE_STOPPED', 'IPV6_INSTANCE_NOT_READY', 'IPV6_PROTOCOL_PENDING', 'IPV6_SYNC_DEADLINE'].includes(state.error) ? 'pending' : 'failed'
+      state.status = ['IPV6_ALLOCATION_PENDING', 'IPV6_HOST_QUARANTINED', 'IPV6_INSTANCE_BUSY', 'IPV6_INSTANCE_STOPPED', 'IPV6_INSTANCE_NOT_READY', 'IPV6_PROTOCOL_PENDING', 'IPV6_SYNC_DEADLINE'].includes(state.error) ? 'pending' : 'failed'
       // Only a successful inventory read may retire an address. Offline != removed.
       if (discovered && instance?.dedicatedIpv4) {
         await tx.instance.update({ where: { id: instance.id }, data: { dedicatedIpv6: json(pendingInstanceState(
@@ -151,7 +176,7 @@ async function reconcileHost(hostId: number, force: boolean, deps: typeof public
       }
     }
     const saved = await tx.host.update({ where: { id: hostId }, data: {
-      publicIpv6Sync: json(state), ...(discovered ? { natPublicIpv6: state.primary, natBindIpv6: state.primary } : {})
+      publicIpv6Sync: json(state), ...(discovered ? { natPublicIpv6: state.primary, ...(localReady ? { natBindIpv6: state.primary } : {}) } : {})
     }, include })
     return publicIpv6View(saved)
   }, { timeout: 120000, maxWait: 10000 })
@@ -178,7 +203,12 @@ export async function prepareDedicatedIpv6Delivery(client: IncusClient, instance
   try {
     const signal = AbortSignal.timeout(90000)
     const remote = ipv6BoundedClient(client, signal)
-    state.addresses = await discoverHostPublicIpv6(remote, state.primary)
+    const receipt = hostAddressObservation(host.publicIpSync, host.id, host.serverFingerprint)
+    const observation = receipt?.ipv6Known ? receipt : null
+    if (observation && observation.nodeId !== host.onboardingNode?.id) throw new PublicIpv6SyncError('IPV6_MANAGEMENT_IDENTITY_CHANGED')
+    const local = observation?.ipv6.length === 0 ? [] : await discoverHostPublicIpv6(remote, state.primary)
+    state.addresses = observation ? orderedPublicIpv6(observation.ipv6, state.primary) : local
+    if (!state.addresses.every(address => local.includes(address))) throw new PublicIpv6SyncError('IPV6_ALLOCATION_PENDING')
     state.primary = state.addresses[0] ?? null
     if (state.addresses.length) requireIpv6Agent(host)
     delivery = await reconcileDedicatedIpv6(remote, { hostId, instanceId, name, addresses: state.addresses,

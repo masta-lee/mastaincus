@@ -1,6 +1,6 @@
 {
   "name": "server",
-  "version": "1.8.23",
+  "version": "1.8.24",
   "description": "PayIncus backend service",
   "type": "module",
   "main": "dist/app.js",
@@ -656,7 +656,9 @@
     "test:storage-security-transport": "node --import tsx scripts/test-storage-security-transport.ts",
     "test:webdav-security-transport": "node --import tsx scripts/test-webdav-security-transport.ts",
     "test:storage-security-dns": "node --import tsx scripts/test-storage-security-dns.ts",
-    "test:request-budget-transport": "node --import tsx scripts/test-request-budget-transport.ts"
+    "test:request-budget-transport": "node --import tsx scripts/test-request-budget-transport.ts",
+    "test:host-address-watch": "node --import tsx scripts/test-host-address-watch.ts",
+    "test:host-address-watch-integration": "node --import tsx scripts/test-host-address-watch-integration.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1175.0",

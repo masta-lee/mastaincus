@@ -117,7 +117,7 @@ export default async function hostInventoryRoutes(fastify: FastifyInstance) {
         cpuAllowanceMax: true, memoryMax: true, storageSize: true, resourceSnapshot: true, singleTenant: true, poolFaulted: true, ...portProtocolSelect,
         agent: { select: { enabled: true, lastSeenAt: true, lastReport: true } },
         instances: { where: occupied, select: { id: true, name: true, status: true, cpu: true, memory: true, disk: true, user: { select: { id: true, username: true } } }, orderBy: { id: 'asc' } },
-        onboardingNode: { select: { publicIp: true, status: true, managementIp: true, batch: { select: { accountLabel: true } } } }
+        onboardingNode: { select: { id: true, publicIp: true, status: true, managementIp: true, batch: { select: { accountLabel: true } } } }
       } }),
       prisma.host.count({ where })
     ])
@@ -127,7 +127,7 @@ export default async function hostInventoryRoutes(fastify: FastifyInstance) {
       try { managementAddress = new URL(host.url).hostname } catch { /* Legacy URLs may be invalid. */ }
       return {
         id: host.id, name: host.name, accountLabel: host.onboardingNode?.batch.accountLabel || host.location,
-        publicIp: publicIpView(host).currentIp || host.onboardingNode?.publicIp || (isOnboardingPublicIPv4(host.ipAddress) ? host.ipAddress : null),
+        publicIp: publicIpView(host).error === 'IP_ADDRESS_UNCONFIRMED' ? null : publicIpView(host).currentIp || host.onboardingNode?.publicIp || (isOnboardingPublicIPv4(host.ipAddress) ? host.ipAddress : null),
         managementAddress, countryCode: host.countryCode, poolFaulted: host.poolFaulted, portProtocol: portProtocolView(host),
         publicIpSync: publicIpView(host),
         publicIpv6Sync: publicIpv6View(host),

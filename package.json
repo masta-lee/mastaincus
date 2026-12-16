@@ -1,6 +1,6 @@
 {
   "name": "payincus",
-  "version": "1.8.23",
+  "version": "1.8.24",
   "description": "PayIncus commercial Incus platform",
   "type": "module",
   "private": true,
@@ -292,6 +292,7 @@
     "pnpm --filter server test:alpine-ssh-security-guards",
     "pnpm --filter server test:host-public-ip",
     "pnpm --filter server test:host-public-ipv6",
+    "pnpm --filter server test:host-address-watch",
     "pnpm --filter server test:platform-backup-guards",
     "pnpm --filter server test:platform-backup-interruption-guards",
     "pnpm --filter server test:platform-recovery-review",

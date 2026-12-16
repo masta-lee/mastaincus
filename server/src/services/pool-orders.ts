@@ -1,6 +1,7 @@
 import { generateRandomIPv6 } from '../lib/ip-calculator.js'
 import { DEDICATED_BANDWIDTH } from './dedicated-delivery.js'
 import { customerIpv6View } from '../lib/host-public-ipv6.js'
+import { applyCustomerInstanceView } from '../lib/customer-instance-view.js'
 import { IncusClient } from '../lib/incus/incus-client.js'
 /**
  * 一机一卖的多台订单：购物车结算与「直接付款」共用的唯一下单路径。
@@ -275,7 +276,7 @@ export async function getPoolOrderResult(userId: number, batchId: string, client
   const order = await client.poolOrder.findFirst({ where: { id: batchId, userId } })
   if (!order) return null
   const instances = await client.instance.findMany({ where: { purchaseBatchId: batchId, userId }, orderBy: { id: 'asc' }, include: {
-    host: { select: { natPublicIp: true, publicIpSyncBlocked: true } },
+    host: { select: { natPublicIp: true, publicIpSyncBlocked: true, publicIpSync: true } },
     portMappings: { where: { protocol: 'tcp' }, select: { privatePort: true, publicPort: true } }
   } })
   const refunds = await client.instanceBillingRecord.findMany({ where: { userId, instanceId: { in: instances.map(instance => instance.id) }, type: 'refund' }, select: { instanceId: true, amount: true, remark: true } })
@@ -302,12 +303,17 @@ export async function getPoolOrderResult(userId: number, batchId: string, client
   }
   return { batchId, total: Number(order.totalCents), instances: instances.map(instance => {
     const failedCreation = (instance.snapshottedSpecs as { poolProvision?: { phase?: string } } | null)?.poolProvision?.phase === 'failed'
-    const ready = instance.dedicatedNetworkReady && !instance.host.publicIpSyncBlocked && ['running', 'stopped'].includes(instance.status)
-    const ipv6 = customerIpv6View(instance.dedicatedIpv6, { hostId: instance.hostId, instanceName: instance.incusId, networkReady: instance.dedicatedNetworkReady })
+    const address: Record<string, any> = { nat_public_ip: instance.host.natPublicIp }
+    applyCustomerInstanceView(address, { dedicated_ipv4: instance.dedicatedIpv4, dedicated_network_ready: instance.dedicatedNetworkReady,
+      public_ip_sync_blocked: instance.host.publicIpSyncBlocked, public_ip_sync: instance.host.publicIpSync,
+      dedicated_ipv6: instance.dedicatedIpv6, host_id: instance.hostId, incus_id: instance.incusId }, false)
+    const ready = address.dedicatedNetworkReady && ['running', 'stopped'].includes(instance.status)
+    const ipv6 = instance.dedicatedIpv4 ? { addresses: address.publicIpv6Addresses, status: address.publicIpv6Status }
+      : customerIpv6View(instance.dedicatedIpv6, { hostId: instance.hostId, instanceName: instance.incusId, networkReady: instance.dedicatedNetworkReady })
     return { id: instance.id, name: instance.name, incusId: instance.incusId, status: failedCreation ? 'error' : instance.status, refunded: refunded.has(instance.id),
       refundedToBalance: refunded.has(instance.id) && creditedInstances.has(instance.id),
       refundPending: (failedCreation || instance.status === 'error') && (pendingExternal.has(instance.id) || (paid.has(instance.id) && !refunded.has(instance.id))),
-      host: ready ? instance.host.natPublicIp : null, sshPort: ready ? 22 : null, publicIpUpdating: instance.host.publicIpSyncBlocked,
+      host: ready ? address.ipv4 ?? instance.host.natPublicIp : null, sshPort: ready ? 22 : null, publicIpUpdating: address.publicIpUpdating,
       publicIpv6Addresses: ['running', 'stopped'].includes(instance.status) ? ipv6?.addresses ?? [] : [], publicIpv6Status: ipv6?.status ?? 'none',
       rootPassword: ready && instance.rootPassword ? decryptSensitiveData(instance.rootPassword) : null }
   }) }

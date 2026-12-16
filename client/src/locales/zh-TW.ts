@@ -143,6 +143,7 @@ const zhTW = {
 
       HOST_NOT_FOUND: '機器已不存在。', IP_SYNC_UNSUPPORTED: '此機器未透過管理通道接入，暫不支援自動同步。',
       IP_SYNC_BUSY: '此機器正在偵測，請稍後重試。', IP_SETTINGS_INVALID: '請檢查公網 IPv4、綁定位址和 SSH 連接埠。',
+      IP_GATEWAY_BUSY: '閘道暫時忙碌，稍後自動重試。', IP_ADDRESS_REFRESH_REQUIRED: '等待宿主重新回報目前位址。', IP_ADDRESS_UNCONFIRMED: '目前 IPv4 待確認，稍後自動偵測。',
       IP_GATEWAY_UPGRADE_REQUIRED: '管理閘道需要更新 IP 偵測元件。', IP_GATEWAY_UNAVAILABLE: '管理閘道暫時無法連線，恢復後會自動重試。',
       IP_MANAGEMENT_OFFLINE: 'WireGuard 管理通道尚未恢復。請檢查主機網路與隧道服務，恢復後會自動重試。',
       IP_PUBLIC_UNDETECTED: '暫未發現公網 IPv4；雲端附加新公網 IP、宿主重新握手後自動檢測。',

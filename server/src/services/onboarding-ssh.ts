@@ -90,7 +90,7 @@ export interface OnboardingGateway {
 }
 
 export interface GatewayPeer {
-  nodeId: string; managementIp: string; publicIp: string | null; lastHandshakeAt: number
+  nodeId: string; managementIp: string; publicIp: string | null; lastHandshakeAt: number; listenPort?: number | null
 }
 
 export type GatewayMaintenanceModuleHashes = Record<'host-security-maintenance.py' | 'host-kernel-maintenance.py', string>
@@ -147,12 +147,13 @@ export function validateGatewayResponse(raw: unknown, endpoint: string, sshHost:
   if (value.peers !== undefined) {
     if (!Array.isArray(value.peers) || value.peers.length > 10000) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
     peers = value.peers.map((peer: any) => {
+      if (peer && peer.listenPort !== undefined && peer.listenPort !== null && (!Number.isSafeInteger(peer.listenPort) || peer.listenPort < 1 || peer.listenPort > 65535)) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
       if (!peer || typeof peer.nodeId !== 'string' || !/^[a-f0-9-]{36}$/.test(peer.nodeId) ||
           typeof peer.managementIp !== 'string' || !isIPv4(peer.managementIp) ||
           peer.managementIp === value.controlIp || ((ipv4Number(peer.managementIp) & mask) >>> 0) !== ipv4Number(network[0]) ||
           (peer.publicIp !== null && !isOnboardingPublicIPv4(peer.publicIp)) ||
           !Number.isSafeInteger(peer.lastHandshakeAt) || peer.lastHandshakeAt < 0) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
-      return { nodeId: peer.nodeId, managementIp: peer.managementIp, publicIp: peer.publicIp, lastHandshakeAt: peer.lastHandshakeAt }
+      return { nodeId: peer.nodeId, managementIp: peer.managementIp, publicIp: peer.publicIp, lastHandshakeAt: peer.lastHandshakeAt, ...(peer.listenPort !== undefined ? { listenPort: peer.listenPort } : {}) }
     })
     if (new Set(peers.map(peer => peer.nodeId)).size !== peers.length || new Set(peers.map(peer => peer.managementIp)).size !== peers.length) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
   }
@@ -273,19 +274,22 @@ export async function installGatewayHostDns(nodeId: string, input: { hostname: s
   finally { client.end() }
 }
 
-export async function seedGatewayHostEndpoint(nodeId: string, input: { nodePublicKey: string; managementIp: string; publicIp: string; listenPort: number }) {
+export async function seedGatewayHostEndpoint(nodeId: string, input: { nodePublicKey: string; managementIp: string; publicIp: string; listenPort: number }, signal?: AbortSignal) {
   if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(nodeId) || !gatewayConfigured() ||
       !/^[A-Za-z0-9+/]{43}=$/.test(input.nodePublicKey) || !isIPv4(input.managementIp) || !isOnboardingPublicIPv4(input.publicIp) ||
       !Number.isInteger(input.listenPort) || input.listenPort < 1 || input.listenPort > 65535) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
+  signal?.throwIfAborted()
   const privateKey = await readFile(process.env.ONBOARDING_GATEWAY_KEY_PATH!)
   const client = await connectOnboardingSsh({ host: process.env.ONBOARDING_GATEWAY_HOST!, port: Number(process.env.ONBOARDING_GATEWAY_PORT || 22), privateKey },
-    async fingerprint => fingerprint === process.env.ONBOARDING_GATEWAY_FINGERPRINT)
+    async fingerprint => !signal?.aborted && fingerprint === process.env.ONBOARDING_GATEWAY_FINGERPRINT, signal)
+  const abort = () => client.destroy(); signal?.addEventListener('abort', abort, { once: true })
   try {
+    signal?.throwIfAborted()
     const receipt = JSON.parse(await sshExec(client, `endpoint ${nodeId}`, JSON.stringify({ ...input, expiresAt: Date.now() + 45000 })))
     if (Object.keys(receipt).sort().join(',') !== 'endpointSeeded,keysAndRoutesPreserved,nodeId' || receipt.nodeId !== nodeId ||
         typeof receipt.endpointSeeded !== 'boolean' || receipt.keysAndRoutesPreserved !== true) throw new OnboardingError('GATEWAY_RESPONSE_INVALID')
     return receipt as { nodeId: string; endpointSeeded: boolean; keysAndRoutesPreserved: true }
-  } finally { client.end() }
+  } finally { signal?.removeEventListener('abort', abort); client.destroy() }
 }
 
 export async function probeGatewayHost(nodeId: string, input: { sshPort: number; sshFingerprint: string; nodePublicKey: string; portProtocol?: 'tcp'|'tcp_udp'; serverCertificate?: true; networkContinuity?: true }, signal?: AbortSignal) {

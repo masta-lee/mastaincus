@@ -5,6 +5,7 @@ export const zhCN = {
   adminHint: '自动同步宿主网卡上实际配置的所有公网 IPv6。新增、更换或移除地址后，无需重新接入；确认云厂商 IPv6 安全组允许所需协议和端口。',
   status: { idle: '等待首次检测', synced: 'IPv6 已同步', pending: 'IPv6 等待重试', failed: 'IPv6 同步未完成', ready: 'IPv6 可用', none: '未分配 IPv6' },
   errors: {
+    IPV6_ALLOCATION_PENDING: '等待云端地址应用到宿主网卡。',
     IPV6_CONTROLLER_NO_ROUTE: '主控仅使用 IPv4，系统会经宿主核验客户 IPv6；配置已保留，系统会自动重试。',
     IPV6_GUEST_PROBE_UNAVAILABLE: '实例缺少 IPv6 核验工具，请检查镜像初始化结果；配置已保留，系统会自动重试。',
     IPV6_GUEST_SSH_FAILED: '实例 IPv6 上的 SSH 握手未通过，请检查实例 SSH 服务；系统会自动重试。',
@@ -30,6 +31,7 @@ export const zhTW = {
   adminHint: '自動同步宿主網卡上實際設定的所有公網 IPv6。新增、更換或移除位址後，無需重新接入；確認雲端 IPv6 安全群組允許所需協定和連接埠。',
   status: { idle: '等待首次偵測', synced: 'IPv6 已同步', pending: 'IPv6 等待重試', failed: 'IPv6 同步未完成', ready: 'IPv6 可用', none: '未分配 IPv6' },
   errors: {
+    IPV6_ALLOCATION_PENDING: '等待雲端位址套用至宿主網卡。',
     IPV6_CONTROLLER_NO_ROUTE: '主控僅使用 IPv4，系統會經宿主核驗客戶 IPv6；設定已保留，系統會自動重試。',
     IPV6_GUEST_PROBE_UNAVAILABLE: '實例缺少 IPv6 核驗工具，請檢查映像初始化結果；設定已保留，系統會自動重試。',
     IPV6_GUEST_SSH_FAILED: '實例 IPv6 上的 SSH 握手未通過，請檢查實例 SSH 服務；系統會自動重試。',
@@ -55,6 +57,7 @@ export const en = {
   adminHint: 'All public IPv6 addresses configured on the host interface are synchronized automatically. Adding, changing or removing addresses does not require onboarding again. Allow the required IPv6 protocols and ports in the cloud security group.',
   status: { idle: 'Awaiting first check', synced: 'IPv6 synchronized', pending: 'IPv6 waiting to retry', failed: 'IPv6 sync incomplete', ready: 'IPv6 ready', none: 'No IPv6 assigned' },
   errors: {
+    IPV6_ALLOCATION_PENDING: 'Waiting for the cloud address to appear on the host interface.',
     IPV6_CONTROLLER_NO_ROUTE: 'The controller uses IPv4. Customer IPv6 is verified through the host. Configuration is retained and checks retry automatically.',
     IPV6_GUEST_PROBE_UNAVAILABLE: 'The instance is missing IPv6 verification tools. Check image initialization; configuration is retained and checks retry automatically.',
     IPV6_GUEST_SSH_FAILED: 'The instance IPv6 SSH handshake failed. Check its SSH service; checks retry automatically.',

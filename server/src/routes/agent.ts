@@ -35,6 +35,7 @@ import {
   type HostAgentRecord
 } from '../lib/host-agent-credentials.js'
 import { acceptPortProtocolReport } from '../services/host-port-protocol.js'
+import { enqueueHostAddressObservation } from '../services/host-address-watch.js'
 import { processAgentInstanceReport } from '../services/agent-instance-report.js'
 import { shouldUpgradeAgent } from '../lib/agent-version.js'
 import { poolResourceGuestInstructions } from '../services/pool-resource-reconciliation.js'
@@ -60,6 +61,7 @@ interface AgentInstallCommandBody {
 }
 
 interface AgentHeartbeatBody {
+  publicAddressObservation?: Record<string, unknown>
   heartbeatDiagnostics?: Record<string, unknown>
   hostProvisioningStatus?: Record<string, unknown>
   portProtocolStatus?: Record<string, unknown>
@@ -1214,13 +1216,16 @@ async function authenticateAgentHeaders(
   return agent
 }
 
+function authenticateAgentRequest(request: FastifyRequest<{ Body: AgentHeartbeatBody }>, reply: FastifyReply, includeReport: false): Promise<AgentHeaderIdentity | null>
+function authenticateAgentRequest(request: FastifyRequest<{ Body: AgentHeartbeatBody }>, reply: FastifyReply, includeReport?: true): Promise<HostAgentRecord | null>
 async function authenticateAgentRequest(
   request: FastifyRequest<{ Body: AgentHeartbeatBody }>,
-  reply: FastifyReply
-): Promise<HostAgentRecord | null> {
+  reply: FastifyReply,
+  includeReport = true
+): Promise<HostAgentRecord | AgentHeaderIdentity | null> {
   // Re-read current authority and time after streaming/parsing, before nonce
   // consumption. Revocation or key rotation during a slow upload still fails.
-  const agent = await authenticateAgentHeaders(request, reply, true)
+  const agent = includeReport ? await authenticateAgentHeaders(request, reply, true) : await authenticateAgentHeaders(request, reply)
   if (!agent) return null
   const headers = readAgentAuthHeaders(request.headers)!
   if (!matchesAgentBodyHash(request, headers.bodyHash)) {
@@ -1750,6 +1755,38 @@ export default async function agentRoutes(fastify: FastifyInstance) {
       warning: 'installCommand 内包含一次性 Agent 安装 token，30 分钟内有效且只能使用一次。'
     })
   })
+
+  fastify.post<{ Body: AgentHeartbeatBody }>('/public-addresses', {
+    bodyLimit: 16384,
+    onRequest: async (request, reply) => {
+      beginHeartbeatTrace(request)
+      reply.header('Connection', 'close')
+      const agent = await authenticateAgentHeaders(request, reply)
+      if (!agent) return
+      reply.removeHeader('Connection'); agentRequestBudget.admit(request, reply, agent.agentId)
+    },
+    preParsing: captureAgentBodyHash,
+    schema: { body: { type: 'object', additionalProperties: false, required: ['publicAddressObservation'], properties: {
+      publicAddressObservation: { type: 'object', additionalProperties: false, required: ['version', 'nodeId', 'reportedAt', 'ipv4ProbeFailed', 'vnics'], properties: {
+        version: { type: 'integer', const: 1 }, nodeId: { type: 'string', maxLength: 36 }, reportedAt: { type: 'string', maxLength: 40 }, ipv4ProbeFailed: { type: 'boolean' },
+        vnics: { type: ['array', 'null'], minItems: 1, maxItems: 8, items: { type: 'object', additionalProperties: false,
+          required: ['vnicId', 'mac', 'privateIp', 'ipv6'], properties: {
+            vnicId: { type: 'string', maxLength: 256 }, mac: { type: 'string', maxLength: 17 }, privateIp: { type: 'string', maxLength: 45 },
+            ipv6: { type: 'array', maxItems: 256, items: { type: 'string', maxLength: 45 } }
+          } } }
+      } }
+    } } }
+  }, (request, reply) => withAgentRequestProcessing(request, async () => {
+    const agent = await authenticateAgentRequest(request, reply, false)
+    if (!agent) return
+    // Fastify resolves only the deployment's configured trusted proxy chain.
+    // Do not accept raw forwarding headers or the legacy heartbeat override.
+    const accepted = enqueueHostAddressObservation(agent, request.body.publicAddressObservation, request.ip, Number(readAgentAuthHeaders(request.headers)!.timestamp))
+    if (!accepted) return reply.code(400).send({ code: 'AGENT_ADDRESS_OBSERVATION_INVALID', error: 'Address observation unavailable' })
+    // This path never refreshes liveness, clears a maintenance fence, or runs
+    // remote/customer work while the signed request is being processed.
+    return { ok: true }
+  }))
 
   fastify.post<{ Body: AgentHeartbeatBody }>('/heartbeat', {
     onRequest: async (request, reply) => {

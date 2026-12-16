@@ -145,6 +145,8 @@ func main() {
 		return
 	}
 
+	go client.WatchPublicAddresses(ctx)
+
 	log.Printf("incudal-agent started: panel=%s interval=%s", cfg.PanelURL, cfg.HeartbeatInterval)
 	upgradeRunner := upgrade.DefaultRunner(cfg)
 	upgradeRunner.ConfigPath = *configPath

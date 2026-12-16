@@ -67,17 +67,28 @@ try:
            'allowed-ips', '10.253.252.2/32', 'endpoint', '8.8.4.4:40774'])
     ns(0, ['ip', 'addr', 'add', '10.253.252.1/20', 'dev', 'incudal-mgmt'])
     ns(0, ['ip', 'link', 'set', 'incudal-mgmt', 'up'])
+    # Establish the brand-new veth underlay before timing the WG handshake.
+    ns(0, ['ping', '-c', '1', '-W', '3', '8.8.4.4'])
+    ns(1, ['ping', '-c', '1', '-W', '3', '1.1.1.1'])
     ns(0, ['ping', '-c', '1', '-W', '3', '10.253.252.2'])
     for label in ['management', 'ssh-host']:
         run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(directory / label)])
     write(directory / 'sshd.conf', '\n'.join(['Port 22222', 'ListenAddress 10.253.252.2', 'HostKey ' + str(directory / 'ssh-host'),
           'AuthorizedKeysFile ' + str(directory / 'management.pub'), 'PidFile ' + str(directory / 'sshd.pid'), 'PermitRootLogin yes',
-          'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'UsePAM yes', 'StrictModes yes', 'LogLevel ERROR']) + '\n')
+          'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'KexAlgorithms curve25519-sha256', 'UsePAM yes', 'StrictModes yes', 'LogLevel ERROR']) + '\n')
     daemon_log = (directory / 'sshd.log').open('w')
     daemon = subprocess.Popen(['ip', 'netns', 'exec', names[1], '/usr/sbin/sshd', '-D', '-e', '-f', str(directory / 'sshd.conf')], stdout=daemon_log, stderr=daemon_log)
     startup_deadline = time.monotonic() + 15
     while time.monotonic() < startup_deadline:
-        scanned = ns(0, ['/usr/bin/ssh-keyscan', '-T', '2', '-p', '22222', '-t', 'ed25519', '10.253.252.2'], check=False)
+        listening = ns(1, ['ss', '-lnt'], check=False)
+        if '10.253.252.2:22222' in listening.stdout: break
+        if daemon.poll() is not None: raise RuntimeError('private SSH daemon failed: ' + (directory / 'sshd.log').read_text()[-1000:])
+        time.sleep(0.1)
+    else:
+        raise RuntimeError('private SSH listener did not start')
+    startup_deadline = time.monotonic() + 15
+    while time.monotonic() < startup_deadline:
+        scanned = ns(0, ['/usr/bin/ssh-keyscan', '-T', '5', '-p', '22222', '-t', 'ed25519', '10.253.252.2'], check=False)
         scanned_keys = [line.split() for line in scanned.stdout.splitlines() if not line.startswith('#')]
         if scanned_keys: break
         if daemon.poll() is not None: raise RuntimeError('private SSH daemon failed: ' + (directory / 'sshd.log').read_text()[-1000:])
@@ -123,6 +134,33 @@ try:
     ns(1, ['python3', '-I', '-B', str(port_script), 'restore'])
     assert config_path.read_text() == legacy
     checks.append('interface recreation with simulated prior boot restores original listener; legacy identity bytes unchanged')
+    # A fresh handshake can still point at the former cloud public address.
+    # Replace only this private host's underlay address, retain both WG keys,
+    # routes, listener and the running pinned SSH process, then call the product
+    # endpoint helper with the newly verified allocation.
+    old_allowed = ns(0, ['wg', 'show', 'incudal-mgmt', 'allowed-ips']).stdout
+    old_keys = [ns(index, ['wg', 'show', 'incudal-mgmt', 'public-key']).stdout for index in (0, 1)]
+    ns(1, ['wg', 'set', 'incudal-mgmt', 'peer', keys[0][1], 'persistent-keepalive', '0'])
+    ns(0, ['ip', 'route', 'add', '8.8.8.8/32', 'dev', links[0]])
+    ns(1, ['ip', 'addr', 'del', '8.8.4.4/32', 'dev', links[1]])
+    ns(1, ['ip', 'addr', 'add', '8.8.8.8/32', 'dev', links[1]])
+    stale = ns(0, ['ping', '-c', '1', '-W', '1', '10.253.252.2'], check=False)
+    assert stale.returncode != 0, 'old public endpoint must reproduce the lost management path'
+    endpoint_script = directory / 'seed.py'
+    payload = {'nodePublicKey': keys[1][1], 'managementIp': '10.253.252.2', 'publicIp': '8.8.8.8', 'listenPort': 40774, 'expiresAt': int(time.time() * 1000) + 45000}
+    write(endpoint_script, "import importlib.util,io,json,pathlib,sys,ipaddress\nspec=importlib.util.spec_from_file_location('gateway'," + repr(str(ROOT / 'onboarding-gateway.py')) + ");g=importlib.util.module_from_spec(spec);spec.loader.exec_module(g)\ng.STATE=pathlib.Path(" + repr(str(reservation)) + ")\ng.sys.stdin=type('Input',(),{'buffer':io.BytesIO(json.dumps(" + repr(payload) + ").encode())})()\nprint(json.dumps(g.seed_host_endpoint(" + repr(node) + ",ipaddress.ip_interface('10.253.252.1/20'))))\n")
+    seeded = json.loads(ns(0, ['python3', '-I', '-B', str(endpoint_script)]).stdout)
+    assert seeded['endpointSeeded'] is True and seeded['keysAndRoutesPreserved'] is True
+    for _ in range(5):
+        connected = ns(0, ['ping', '-c', '1', '-W', '2', '10.253.252.2'], check=False)
+        if connected.returncode == 0: break
+    assert connected.returncode == 0, 'new allocation did not reconnect the original peer'
+    assert json.loads(ns(0, ['python3', '-I', '-B', str(probe_script)], timeout=30).stdout)['result']['newUdpPathVerified'] is True
+    assert ns(0, ['wg', 'show', 'incudal-mgmt', 'allowed-ips']).stdout == old_allowed
+    assert [ns(index, ['wg', 'show', 'incudal-mgmt', 'public-key']).stdout for index in (0, 1)] == old_keys
+    assert config_path.read_text() == legacy and daemon.poll() is None
+    checks.append('public IPv4 replacement reconnects original peer with same keys/routes/listener and running pinned SSH process')
+
     print(json.dumps({'passed':True,'privateNetworkNamespaces':True,'realWireGuard':True,'realPinnedSsh':True,'realUdpRoundTrip':True,
                       'actualOsReboot':False,'checks':checks},ensure_ascii=False))
 finally:

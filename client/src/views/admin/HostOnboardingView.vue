@@ -359,7 +359,7 @@ onUnmounted(() => { disposed = true; ++addressSequence; clearTimeout(addressTime
                 <div class="min-w-0">
                   <RouterLink v-if="node.hostId" :to="hostDetailPath(node.hostId)" class="text-sm font-medium text-blue-600 dark:text-blue-400 break-all">{{ node.name }}</RouterLink>
                   <span v-else class="text-sm font-medium text-themed break-all">{{ node.name }}</span>
-                  <p class="text-xs text-themed-muted font-mono mt-1" data-onboarding-current-ip>{{ node.currentPublicIp || node.publicIp }}</p>
+                  <p class="text-xs text-themed-muted font-mono mt-1" data-onboarding-current-ip>{{ node.currentPublicIp === undefined ? node.publicIp : (node.currentPublicIp || '—') }}</p>
                   <p v-if="node.currentPublicIp && node.currentPublicIp !== node.publicIp" class="mt-1 text-xs text-themed-muted">{{ t('hostIpSync.original') }}: <span class="font-mono">{{ node.publicIp }}</span></p>
                   <p v-if="node.managementIp" class="text-xs text-themed-muted mt-1">{{ t('onboarding.managementIp') }}: {{ node.managementIp }}</p>
                   <p v-if="node.machineGroup || node.regionGroup" class="text-xs text-themed-muted mt-1 break-words">{{ node.machineGroup }} · {{ node.regionGroup }}</p>

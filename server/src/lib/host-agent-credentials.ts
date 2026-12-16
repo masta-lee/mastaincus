@@ -29,7 +29,7 @@ const agentModel = prisma.hostAgent
 const agentInstallTokenPrefix = 'ait_'
 const agentInstallTokenTtlMs = 30 * 60 * 1000
 
-export async function lockCurrentHostAgent(tx: Prisma.TransactionClient, agent: HostAgentRecord, writing: 'report' | 'host' | 'agent' = 'report'): Promise<void> {
+export async function lockCurrentHostAgent(tx: Prisma.TransactionClient, agent: Pick<HostAgentRecord, 'id' | 'hostId' | 'agentId' | 'secretHash' | 'secretEncrypted' | 'enabled' | 'status'>, writing: 'report' | 'host' | 'agent' = 'report'): Promise<void> {
   // Match the credential-rotation lock order. Hold authority through each report write.
   if (writing === 'host') await tx.$queryRaw`SELECT id FROM hosts WHERE id = ${agent.hostId} FOR UPDATE`
   // Reports protect the host's existence/key, while credential authority is

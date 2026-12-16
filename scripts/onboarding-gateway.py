@@ -685,7 +685,8 @@ def seed_host_endpoint(job, control):
     if allowed.get(peer) != str(address) + '/32': raise GatewayOperationError('GATEWAY_RECOVERY_ROUTE_MISMATCH')
     handshakes = dict(line.split(maxsplit=1) for line in run('wg', 'show', INTERFACE, 'latest-handshakes').splitlines())
     stamp = int(handshakes.get(peer, '0'))
-    seeded = not (stamp > 0 and 0 <= time.time() - stamp <= 180)
+    endpoints = dict(line.split(maxsplit=1) for line in run('wg', 'show', INTERFACE, 'endpoints').splitlines())
+    seeded = endpoints.get(peer) != str(public) + ':' + str(request['listenPort']) or not (stamp > 0 and 0 <= time.time() - stamp <= 180)
     if seeded:
         run('wg', 'set', INTERFACE, 'peer', peer, 'endpoint', str(public) + ':' + str(request['listenPort']))
         # Reading the exact peer back never rewrites any other endpoint or its

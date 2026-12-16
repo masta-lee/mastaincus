@@ -87,7 +87,7 @@ export default async function hostOnboardingRoutes(fastify: FastifyInstance) {
     reply.header('Cache-Control', 'no-store')
     return { batches: batches.map(batch => ({ ...batch, nodes: batch.nodes.map(node => {
       const state = publicIpState(node.host?.publicIpSync)
-      return { ...node, currentPublicIp: node.host ? state.observedIp || node.host.natPublicIp : null,
+      return { ...node, currentPublicIp: node.host ? (state.error === 'IP_ADDRESS_UNCONFIRMED' ? null : state.observedIp || node.host.natPublicIp) : node.publicIp,
         host: node.host ? { status: node.host.status, isInstalled: node.host.isInstalled, architecture: node.host.architecture, agent: node.host.agent,
           securityHardening: hardeningPublicView(node.host.securityHardening) } : null }
     }) })), total, page, pageSize: 10, gatewaySshHost: process.env.ONBOARDING_SSH_JUMP_HOST || process.env.ONBOARDING_GATEWAY_HOST || null,

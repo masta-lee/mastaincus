@@ -1,3 +1,4 @@
+import { instanceMetricsFault } from '../lib/instance-metrics-observation.js'
 import { beginManagedProvision, failManagedProvision, ManagedProvisionOwnershipError } from '../lib/managed-provisioning-lifecycle.js'
 import { hasPendingSnapshotOperation, SnapshotOperationPendingError } from '../db/snapshot-operation-guards.js'
 import { prepareNewContainerCloudInit, waitForNewGuestInitialization } from '../lib/new-container-cloud-init.js'
@@ -2916,15 +2917,9 @@ export default async function instanceRoutes(fastify: FastifyInstance) {
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err)
       console.error('获取实例资源状态失败:', errorMessage)
-      return {
-        stats: {
-          memory: { usage: 0, limit: instance.memory, usagePercent: 0 },
-          disk: { usage: 0, limit: instance.disk, usagePercent: 0 },
-          network: { bytesReceived: 0, bytesSent: 0 }
-        },
-        serviceFault: true,
-        status: instance.status
-      }
+      const currentHost = await prisma.host.findUnique({ where: { id: instance.host_id }, select: { status: true,
+        agent: { select: { enabled: true, lastSeenAt: true, lastReport: true } } } })
+      return { stats: null, serviceFault: instanceMetricsFault(currentHost, err), status: instance.status }
     }
   })
 

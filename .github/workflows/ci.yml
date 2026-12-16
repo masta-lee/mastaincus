@@ -444,6 +444,7 @@ jobs:
           pnpm --filter server test:host-pool-integration
           pnpm --filter server test:pool-disk-preparation
           pnpm --filter server test:host-public-ipv6-integration
+          pnpm --filter server test:host-address-watch-integration
           pnpm --filter server test:admin-instance-delete-integration
           pnpm --filter server test:host-pool-cleanup-integration
           pnpm --filter server test:host-pool-recovery-integration

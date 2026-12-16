@@ -30,6 +30,24 @@ try {
   assert.equal((await get()).host, '192.0.2.10'); assert.equal((await get()).sshPort, 22); assert.equal((await get()).rootPassword, 'isolated-result-password')
   await prisma.host.update({ where: { id: host.id }, data: { publicIpSyncBlocked: true } })
   assert.equal((await get()).publicIpUpdating, true); assert.equal((await get()).host, null); assert.equal((await get()).rootPassword, null)
+  // Connectivity uncertainty hides the current address without changing stock flags.
+  await prisma.host.update({ where: { id: host.id }, data: { publicIpSyncBlocked: false, publicIpSync: { status: 'pending', error: 'IP_ADDRESS_UNCONFIRMED' } } })
+  assert.equal((await get()).publicIpUpdating, true); assert.equal((await get()).host, null); assert.equal((await get()).rootPassword, null)
+  assert.equal((await prisma.host.findUniqueOrThrow({ where: { id: host.id } })).publicIpSyncBlocked, false)
+  const { sealHostAddressObservation } = await import('../src/lib/host-address-observation.js')
+  const ipv6 = '2603:c024:c004:dd00::1', nextIpv6 = '2603:c024:c004:dd00::2', at = new Date().toISOString()
+  await prisma.instance.update({ where: { id: instance.id }, data: { dedicatedIpv6: { version: 1, hostId: host.id, instanceName: instance.incusId,
+    status: 'ready', primary: ipv6, configured: true, mappings: [{ publicIp: ipv6, privateIp: 'fd42::2', ready: true }] } } })
+  const observation = { version: 1 as const, hostId: host.id, nodeId: randomUUID(), serverFingerprint: 'fixture-pin', checkedAt: at, signedAt: Date.now(),
+    ipv4: null, ipv4State: 'unconfirmed' as const, ipv4CheckedAt: at, ipv4Failures: 3, firstIpv4FailureAt: at,
+    ipv6: [] as string[], ipv6Known: true, vnicId: null, mac: null, privateIp: null }
+  for (const addresses of [[], [nextIpv6]]) {
+    await prisma.host.update({ where: { id: host.id }, data: { publicIpSync: { addressObservation: sealHostAddressObservation({ ...observation, ipv6: addresses }) } } })
+    assert.deepEqual((await get()).publicIpv6Addresses, addresses)
+    assert.equal((await get()).publicIpv6Status, addresses.length ? 'pending' : 'none')
+    assert.equal(JSON.stringify(await get()).includes(ipv6), false, 'the old guest receipt cannot publish a removed IPv6')
+  }
+  await prisma.host.update({ where: { id: host.id }, data: { publicIpSync: {} } })
   await prisma.instance.update({ where: { id: instance.id }, data: { status: 'error', dedicatedNetworkReady: false } })
   assert.equal((await get()).refundPending, true); assert.equal((await get()).refunded, false)
   await prisma.instanceBillingRecord.create({ data: { instanceId: instance.id, userId: user.id, type: 'refund', amount: 12,

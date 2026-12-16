@@ -138,6 +138,7 @@ export default {
 
       HOST_NOT_FOUND: '机器已不存在。', IP_SYNC_UNSUPPORTED: '该机器未通过管理通道接入，暂不支持自动同步。',
       IP_SYNC_BUSY: '这台机器正在检测，请稍后重试。', IP_SETTINGS_INVALID: '请检查公网 IPv4、绑定地址和 SSH 端口。',
+      IP_GATEWAY_BUSY: '网关暂时忙，稍后自动重试。', IP_ADDRESS_REFRESH_REQUIRED: '等待宿主重新上报当前地址。', IP_ADDRESS_UNCONFIRMED: '当前 IPv4 待确认，稍后自动检测。',
       IP_GATEWAY_UPGRADE_REQUIRED: '管理网关需要更新 IP 检测组件。', IP_GATEWAY_UNAVAILABLE: '管理网关暂时不可达，连接恢复后会自动重试。',
       IP_MANAGEMENT_OFFLINE: 'WireGuard 管理通道尚未恢复。请检查宿主机联网和隧道服务，恢复后自动重试。',
       IP_PUBLIC_UNDETECTED: '暂未发现公网 IPv4；云端附加新公网 IP、宿主重新握手后自动检测。',
