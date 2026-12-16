@@ -144,6 +144,10 @@ try:
     ns(1, ['python3', '-I', '-B', str(port_script), 'restore'])
     assert config_path.read_text() == legacy
     checks.append('interface recreation with simulated prior boot restores original listener; legacy identity bytes unchanged')
+    # Finish the legacy listener experiment before the independent address
+    # replacement scenario; neither its firewall nor its legacy config leaks.
+    ns(0, ['nft', 'delete', 'table', 'inet', 'incudal_probe_test'])
+    write(config_path, config)
     # A fresh handshake can still point at the former cloud public address.
     # Replace only this private host's underlay address, retain both WG keys,
     # routes, listener and the running pinned SSH process, then call the product
@@ -172,7 +176,7 @@ try:
     assert json.loads(ns(0, ['python3', '-I', '-B', str(probe_script)], timeout=30).stdout)['result']['newUdpPathVerified'] is True
     assert ns(0, ['wg', 'show', 'incudal-mgmt', 'allowed-ips']).stdout == old_allowed
     assert [ns(index, ['wg', 'show', 'incudal-mgmt', 'public-key']).stdout for index in (0, 1)] == old_keys
-    assert config_path.read_text() == legacy and daemon.poll() is None
+    assert config_path.read_text() == config and daemon.poll() is None
     checks.append('public IPv4 replacement reconnects original peer with same keys/routes/listener and running pinned SSH process')
 
     print(json.dumps({'passed':True,'privateNetworkNamespaces':True,'realWireGuard':True,'realPinnedSsh':True,'realUdpRoundTrip':True,
