@@ -68,4 +68,9 @@ rc-service incusd zap
 rc-service incusd start
 incus admin waitready --timeout=60
 python3 /out/raft-recovery.py
+# The disposable panel grants no maintenance writes. Prepare the real service
+# before the Agent's read-only readiness check and the customer pressure load.
+rc-service lxcfs start
+rc-service lxcfs status
+test -r /var/lib/lxcfs/proc/meminfo
 python3 /out/pressure.py
