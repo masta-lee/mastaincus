@@ -1,5 +1,7 @@
 # MastaIncus 当前交接
 
+2026-12-17 最新交付安排：owner已要求修复并审视代码后继续CI、合并main和正式发版，覆盖本轮此前main/正式面板与Agent发行暂停。源码cb884458已推工作分支与同源网络诊断分支，最新Linux AMD64/ARM64网络2/2成功；相关本地回归、双端/后端构建通过，最新完整265项和同SHA CI/完整候选继续。#265再次以该来源只读加固通过：仅一次原pin root SSH、未更新宿主SSH、原网关keys/routes/listen保持，AppArmor仍false；不是维护或接入完成。生产仍v23，原两任务failed/queued，春川新IP在线。main/正式发行待完整门槛后执行，本次不代执行生产OTA，不单独热改helper或清保护。下方暂停文字为此前时点事实。
+
 2026-12-17 接入继续收口，尚未生产部署：已补 cba7 的 SSH HUP 监听进程跟进修复，14 项默认 admission 回归与 Alpine 原生 SSH/SFTP 9/9 通过。首轮空宿主 #265 的 HUP 验收失败保留，恢复原 120 秒配置并核原登录后才修源码；随后使用已通过原生验收的同源 helper，限定原身份/空 Incus 清单/无租约与维护冲突，将 #265 默认 LoginGraceTime 改为 30 秒，监听 346→3319 经 root PID 文件/原二进制/命名空间确认，原 shadow、authorized_keys、host keys、WG 配置/peer/listen 与 boot 保持。后续仍捕获间歇 SSH 关闭与多个公网未认证连接占位，不能把这个单项修复称为稳定恢复。
 
 本轮新增根因与源码：完整只读加固的首次原指纹 SSH 返回有效 runtime，随后额外 SSH 登录被关闭；旧代码将其折成加固失败并再退避 30 分钟。加固改为同次 KnownHostsCommand 核原 pin 后认证，仅原非默认算法才有界扫描回退；只读请求沿该次新登录核 UID/身份/不变 baseline，不再额外制造登录，更新授权请求仍保留后续独立新登录。网络中断/超时保留真实分类、先只读续接且不消耗补丁写预算；真实管理密钥拒绝保持 needs-maintenance，完成门禁保留 SSH_AUTH_FAILED，使 worker 明确失败而非永久排队。#265 候选只读加固实际通过，原网关 key/routes/listen 保持，runtime 为 SSH 已修复、AppArmor 未启用/GRUB；不是加固或接入完成。
