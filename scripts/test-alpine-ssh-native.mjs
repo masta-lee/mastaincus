@@ -190,7 +190,7 @@ fi
 printf '%s' '${enrollmentId}' > /etc/incudal-onboarding-id
 mkdir -p '/root/.incudal-onboarding/${enrollmentId}'
 chmod 700 /root/.incudal-onboarding '/root/.incudal-onboarding/${enrollmentId}'
-python3 -I -B /opt/host-ssh-admission.py '${enrollmentId}'
+python3 -I -B -c 'import runpy,sys; scope=runpy.run_path("/opt/host-ssh-admission.py",run_name="incudal-native-admission"); print("INCUDAL_SSH_ADMISSION:"+scope["main"](sys.argv[1]))' '${enrollmentId}'
 `)
   assert.match(admission, /^INCUDAL_SSH_ADMISSION:ready$/m)
   const policyAfter = docker(['exec', name, 'sshd', '-T']).trim().split('\n').sort()
