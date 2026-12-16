@@ -110,6 +110,13 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.reload.call_count, 2)
         self.assertEqual(self.effective(), sorted(self.baseline))
 
+    def test_rollback_follows_only_the_current_verified_listener(self):
+        self.reload.side_effect = [OSError('reload failed'), None]
+        with patch.object(module, 'listener', side_effect=[4242, 4242, 5151]):
+            with self.assertRaises(OSError): module.repair_default()
+        self.assertEqual(self.config.read_bytes(), self.original)
+        self.assertEqual([call.args for call in self.reload.call_args_list], [(4242,), (5151,)])
+
     def test_failed_effective_verification_rolls_back(self):
         with patch.object(module, 'effective', side_effect=lambda file=None: ['passwordauthentication no'] if file is None and self.config.read_bytes().startswith(module.MARKER) else self.effective(file)):
             with self.assertRaisesRegex(ValueError, 'effective policy'): module.repair_default()
@@ -160,6 +167,28 @@ class AdmissionTests(unittest.TestCase):
             identity.write_text(str(uuid.uuid4()))
             with self.assertRaisesRegex(ValueError, 'identity'): module.main(node)
             repair.assert_not_called()
+
+
+class ListenerTests(unittest.TestCase):
+    def setUp(self):
+        if os.name == 'nt':
+            signal = patch.object(module.signal, 'SIGHUP', 1, create=True)
+            signal.start(); self.addCleanup(signal.stop)
+
+    def test_owned_hup_can_follow_a_verified_replacement_daemon(self):
+        with patch.object(module, 'listener', side_effect=[4242, 5151, 5151, 5151]), patch.object(module.os, 'kill') as kill, patch.object(module.time, 'sleep'):
+            self.assertEqual(module.reload_listener(4242), 5151)
+        kill.assert_called_once_with(4242, module.signal.SIGHUP)
+
+    def test_changed_listener_before_owned_hup_is_never_signaled(self):
+        with patch.object(module, 'listener', return_value=5151), patch.object(module.os, 'kill') as kill:
+            with self.assertRaisesRegex(ValueError, 'listener changed'): module.reload_listener(4242)
+        kill.assert_not_called()
+
+    def test_unverified_replacement_cannot_complete_reloading(self):
+        with patch.object(module, 'listener', side_effect=[4242, ValueError('listener namespace differs'), ValueError('listener binary differs')]), patch.object(module.os, 'kill') as kill, patch.object(module.time, 'sleep'), patch.object(module.time, 'monotonic', side_effect=[0, 1, 2, 4]):
+            with self.assertRaisesRegex(ValueError, 'listener unavailable'): module.reload_listener(4242)
+        kill.assert_called_once_with(4242, module.signal.SIGHUP)
 
 
 if __name__ == '__main__':

@@ -164,6 +164,10 @@ try:
     for _ in range(5):
         connected = ns(0, ['ping', '-c', '1', '-W', '2', '10.253.252.2'], check=False)
         if connected.returncode == 0: break
+    if connected.returncode != 0:
+        print(json.dumps({'phase': 'new-public-allocation', 'network': [{name: ns(index, ['wg', 'show', 'incudal-mgmt', name], check=False).stdout for name in ['endpoints', 'latest-handshakes', 'listen-port', 'transfer']} for index in (0, 1)],
+                          'routes': [ns(index, ['ip', '-j', '-4', 'route', 'show'], check=False).stdout for index in (0, 1)],
+                          'filter': ns(0, ['nft', '-j', 'list', 'ruleset'], check=False).stdout}), flush=True)
     assert connected.returncode == 0, 'new allocation did not reconnect the original peer'
     assert json.loads(ns(0, ['python3', '-I', '-B', str(probe_script)], timeout=30).stdout)['result']['newUdpPathVerified'] is True
     assert ns(0, ['wg', 'show', 'incudal-mgmt', 'allowed-ips']).stdout == old_allowed

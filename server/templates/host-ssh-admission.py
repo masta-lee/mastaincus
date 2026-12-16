@@ -104,13 +104,20 @@ def reload_listener(pid):
         raise ValueError('listener changed')
     os.kill(pid, signal.SIGHUP)
     deadline = time.monotonic() + 3
+    previous, stable = None, 0
     while time.monotonic() < deadline:
         time.sleep(0.1)
         try:
-            if listener() == pid:
-                return
+            current = listener()
+            # A daemonized OpenSSH HUP may fork a replacement listener. The
+            # root-owned PID file, installed binary and original namespaces
+            # remain mandatory; only our already validated HUP may follow it.
+            stable = stable + 1 if current == previous else 1
+            previous = current
+            if stable >= 3:
+                return current
         except (OSError, ValueError):
-            pass
+            previous, stable = None, 0
     raise ValueError('listener unavailable')
 
 
@@ -197,7 +204,9 @@ def repair_default():
             try:
                 validate(restore)
                 os.replace(restore, CONFIG)
-                reload_listener(pid)
+                # The first owned HUP may already have replaced its daemon.
+                # Revalidate the live listener before restoring the old policy.
+                reload_listener(listener())
                 if effective() != baseline:
                     raise ValueError('rollback verification failed')
             finally:
