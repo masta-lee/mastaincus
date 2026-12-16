@@ -13,7 +13,7 @@ import { verifyAgentPackage } from './agent-package-signature.mjs'
 export const EMPTY_LOCK_PROOF_PROTOCOL = 'payincus/agent-empty-upgrade-lock/v1'
 export function buildBootstrapPreparePayload(input) {
   const currentVersion = input.currentVersion || 'v1.0.17'
-  if (!['v1.0.17','v1.0.18','v1.0.19','v1.0.20','v1.0.21','v1.0.22','v1.0.23'].includes(currentVersion)) throw new Error('BOOTSTRAP_REQUEST_INVALID')
+  if (!['v1.0.17','v1.0.18','v1.0.19','v1.0.20','v1.0.21','v1.0.22','v1.0.23','v1.0.24'].includes(currentVersion)) throw new Error('BOOTSTRAP_REQUEST_INVALID')
   if (!/^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/.test(input.targetVersion || '') ||
     !/^https:\/\/[^/@\s]+(?:\/[^\s]*)?$/.test(input.url || '') || !/^[a-f0-9]{64}$/.test(input.expectedCurrentSha256 || '') ||
     !/^[a-f0-9]{64}$/.test(input.targetSha256 || '') || !['amd64', 'arm64'].includes(input.architecture) ||
@@ -84,7 +84,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       'v1.0.20':'795c2be2452ee9fe83c1d1ad10c0990ecd428ebd',
       'v1.0.21':'39b7d90e69bfecdae3c0ba04fed3a091e7505345',
       'v1.0.22':'3e1f45f9644e0850b347bb7539e4791575304043',
-      'v1.0.23':'771fbbca85f76ebe1ad390aee1e419ad2f1a2ee4'}
+      'v1.0.23':'771fbbca85f76ebe1ad390aee1e419ad2f1a2ee4',
+      'v1.0.24':'272580cb85ee18bad8dec424eb56adf5322d6023'}
     const original = publisher.files?.[`linux-${arch}`]
     if (!Object.hasOwn(sources,publisher.version) || publisher.sourceCommit !== sources[publisher.version] || !original ||
         original.binarySha256 !== currentProcess.sha256 || !verifyAgentPackage(readFileSync(`/proc/${currentProcess.pid}/exe`),publisher.version,arch,original.signature))

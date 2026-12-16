@@ -39,6 +39,7 @@ echo INCUDAL_PREFLIGHT_OK
 export function prepareKeyScript(id: string): string {
   const now = new Date()
   const bootstrap = readFileSync(new URL('../../templates/onboarding-prepare.sh', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+  const sshAdmission = readFileSync(new URL('../../templates/host-ssh-admission.py', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
   const timezone = readFileSync(new URL('../../templates/host-timezone.py', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
   return `INCUDAL_CONTROL_EPOCH=${Math.floor(now.getTime() / 1000)}
 INCUDAL_CONTROL_UTC=${q(now.toISOString().slice(0, 19).replace('T', ' '))}
@@ -69,6 +70,9 @@ key=${q('/root/.incudal-onboarding/' + id + '/wg.key')}
 [ ! -L "$key" ] && [ ! -L ${q('/root/.incudal-onboarding/' + id + '/key.lock')} ] || fail HOST_BOOTSTRAP_CONFLICT
 exec 9>${q('/root/.incudal-onboarding/' + id + '/key.lock')}
 flock -w 15 9 || fail HOST_DEPENDENCIES_PENDING
+if [ "$ID" = alpine ]; then
+  timeout 45 python3 -I -B -c ${q(sshAdmission)} ${q(id)} || fail HOST_SSH_ADMISSION_PENDING
+fi
 if [ ! -s "$key" ]; then
   temporary=$(mktemp "$(dirname "$key")/.wg-key.XXXXXX")
   if ! wg genkey > "$temporary" || ! wg pubkey < "$temporary" >/dev/null; then

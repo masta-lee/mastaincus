@@ -9,6 +9,8 @@ on:
     branches: [main, dev, codex/alpine-ssh-security, codex/incus-compat-upgrade-recovery]
     paths:
       - 'server/templates/*security*'
+      - 'server/templates/host-ssh-admission.py'
+      - 'scripts/test-host-ssh-admission.py'
       - 'server/src/lib/alpine-ssh-*.ts'
       - 'server/src/lib/alpine-ssh-security.ts'
       - 'server/src/lib/*hardening*.ts'

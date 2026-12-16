@@ -74,6 +74,13 @@ function currentState(value: Prisma.JsonValue | null): Partial<HardeningState> {
 export async function hardenExistingHost(hostId: number, deps = securityHardeningDependencies, enrollment?: OnboardingHardeningLease,
   options: { inspectOnly?: boolean } = {}): Promise<void> {
   if (deps.held()) return
+  const schedule = (checks: HardeningCheck[], attempts = 1) => {
+    const result = hardeningSchedule(checks, attempts)
+    // Enrollment has no customers and must keep following temporary failures.
+    // Existing pool/customer renewals retain their original scheduling policy.
+    if (enrollment && result.status === 'retry') result.nextCheckAt = new Date(Math.min(Date.parse(result.nextCheckAt), Date.now() + 60000)).toISOString()
+    return result
+  }
   const claim = await prisma.$transaction(async tx => {
     await tx.$executeRaw`SET LOCAL lock_timeout = '2s'`
     const rows = await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM hosts WHERE id = ${hostId} FOR UPDATE`
@@ -84,7 +91,7 @@ export async function hardenExistingHost(hostId: number, deps = securityHardenin
     if(previous.incusCompat && (previous.incusCompat as {phase?:string}).phase!=='verified')return null
     const renewal = !enrollment && (hardeningReceiptRenewalDue(previous) || hardeningListenerPolicyInspectionDue(previous)) && previous.identityHash === identity(host) && !hostMaintenanceBlocked(host.securityHardening)
     if (previous.revision === SECURITY_HARDENING_REVISION && previous.nextCheckAt && Date.parse(previous.nextCheckAt) > Date.now() &&
-        !hardeningAcceptanceReadyForRetry(previous) && !hardeningJournalReadyForRetry(previous) && !renewal) return null
+        !hardeningAcceptanceReadyForRetry(previous) && !hardeningJournalReadyForRetry(previous) && !renewal && !(enrollment && options.inspectOnly === true)) return null
     // Paid pool delivery already owns this host. A periodic inspection cannot
     // overwrite its admission receipt and then wait for that same delivery.
     // Keep the due time unchanged: after delivery/cleanup the next scan resumes.
@@ -255,10 +262,10 @@ export async function hardenExistingHost(hostId: number, deps = securityHardenin
   if (failedUpdate && !inspectOnly) state.updateAttempts = Math.min(state.updateAttempts! + 1, 1000000)
   const checks = [state.error ? hardeningFailure(new Error(state.error)) : null,
     state.host?.preflight, state.host?.apparmor, state.host?.ssh, ...(state.instances || []).flatMap(instance => [instance.isolation, instance.ssh])].filter(Boolean) as HardeningCheck[]
-  Object.assign(state, hardeningSchedule(checks, state.attempts))
+  Object.assign(state, schedule(checks, state.attempts))
   if (state.updateAttempts! >= 6 && state.status !== 'verified') {
     state.error = 'HARDENING_RETRY_EXHAUSTED'
-    Object.assign(state, hardeningSchedule([{ status: 'needs-maintenance' }], state.attempts))
+    Object.assign(state, schedule([{ status: 'needs-maintenance' }], state.attempts))
     state.diagnostic = hardeningDiagnostic(state.error, state.phase!)
   }
   if (!state.diagnostic) {
@@ -322,7 +329,7 @@ export async function hardenExistingHost(hostId: number, deps = securityHardenin
       state.phase = 'receipt'
       state.diagnostic = hardeningDiagnostic(state.error!, state.phase)
       state.host = undefined; state.instances = undefined; state.environment = undefined
-      Object.assign(state, hardeningSchedule([hardeningFailure(new Error(state.error))], state.attempts))
+      Object.assign(state, schedule([hardeningFailure(new Error(state.error))], state.attempts))
     }
     if (auditedInstances) {
       const current = await tx.instance.findMany({ where: { hostId, ...HOST_OCCUPIED_INSTANCE_WHERE }, orderBy: { id: 'asc' } })
@@ -337,7 +344,7 @@ export async function hardenExistingHost(hostId: number, deps = securityHardenin
         state.error = 'HARDENING_IDENTITY_CHANGED'
         state.phase = 'receipt'
         state.diagnostic = hardeningDiagnostic(state.error, state.phase)
-        Object.assign(state, hardeningSchedule([hardeningFailure(new Error(state.error))], state.attempts))
+        Object.assign(state, schedule([hardeningFailure(new Error(state.error))], state.attempts))
         state.instances = state.instances?.map(row => ({ instanceId: row.instanceId,
           isolation: hardeningFailure(new Error(state.error)), ssh: hardeningFailure(new Error(state.error)) }))
       } else if (state.status === 'verified' && (pendingWork || current.some(row => row.provisioningCleanupPending || row.deletionBillingPending || row.deletionIntent ||
@@ -345,7 +352,7 @@ export async function hardenExistingHost(hostId: number, deps = securityHardenin
         state.error = 'HARDENING_BUSY'
         state.phase = 'receipt'
         state.diagnostic = hardeningDiagnostic(state.error, state.phase)
-        Object.assign(state, hardeningSchedule([hardeningFailure(new Error(state.error))], state.attempts))
+        Object.assign(state, schedule([hardeningFailure(new Error(state.error))], state.attempts))
       }
     }
     if (state.status === 'verified') state.updateAttempts = 0

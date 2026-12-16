@@ -9,7 +9,7 @@ import { hostMaintenanceBlocked } from '../lib/host-maintenance-gate.js'
 import { withHostMaintenanceLane } from '../lib/host-operation-lane.js'
 import { automaticMaintenanceRecipeAllowed, hostMaintenanceRecipe, readHostMaintenanceIntent, nextMaintenanceAction, recordMaintenanceEvent,
   type HostMaintenanceIntent } from '../lib/host-maintenance-plan.js'
-import { SECURITY_HARDENING_ENABLED_KEY, SECURITY_HARDENING_REVISION, hardeningDiagnostic } from '../lib/security-hardening.js'
+import { SECURITY_HARDENING_ENABLED_KEY, SECURITY_HARDENING_REVISION, hardeningDiagnostic, hardeningContention } from '../lib/security-hardening.js'
 import { getIncusClient, removeIncusClient } from '../lib/incus/incus-pool.js'
 import { incusOperationsIdle } from '../lib/incus/incus-operations.js'
 import { captureCustomerBootBaseline, recoverCustomerAfterBoot } from './customer-boot-recovery.js'
@@ -149,12 +149,17 @@ export async function prepareAutomaticHostMaintenance(hostId:number,deps=hostMai
   const candidateEnvironment=record(record(candidate?.securityHardening).environment)
   const recipe=hostMaintenanceRecipe(candidateEnvironment)
   if(!candidate)return
+  const candidateState=record(candidate.securityHardening)
+  // Scheduling only: a healthy host has no boot preparation to admit.
+  // Check again under the original locks before any actual preparation.
+  if(candidateState.status==='verified'||record(record(candidateState.host).apparmor).status==='verified')return
   let planned: {host:Host;intent:HostMaintenanceIntent}|null
   try { planned=await withHostMaintenanceLane(hostId,()=>prisma.$transaction(async tx=>{
     await tx.$executeRaw`SET LOCAL lock_timeout='2s'`
     // One global change lane, short-held. Persisted nonterminal intents block
     // the next target even after the process exits or its queue lease expires.
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(4128,1)::text`
+    const lane = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(4128,1) AS locked`
+    if (!lane[0]?.locked) throw Error('HARDENING_BATCH_PAUSED')
     await lockMaintenanceCustomers(tx,hostId)
     await tx.$queryRaw`SELECT id FROM hosts WHERE id=${hostId} FOR NO KEY UPDATE`
     const host=await tx.host.findUniqueOrThrow({where:{id:hostId},include})
@@ -253,19 +258,24 @@ export async function prepareAutomaticHostMaintenance(hostId:number,deps=hostMai
     // A prerequisite failure before an intent exists must still be visible
     // and scheduled. No synthetic intent may claim a remote write occurred.
     const raw=error instanceof Error?error.message:''
-    const code=/^(HARDENING|ALPINE_SSH)_[A-Z_]{1,90}$/.test(raw)?raw:'HARDENING_PREPARE_FAILED'
-    await prisma.$transaction(async tx=>{
+    const code=hardeningContention(error)?'HARDENING_BUSY':/^(HARDENING|ALPINE_SSH)_[A-Z_]{1,90}$/.test(raw)?raw:'HARDENING_PREPARE_FAILED'
+    const healthy=await prisma.$transaction(async tx=>{
       await tx.$executeRaw`SET LOCAL lock_timeout='2s'`
       await tx.$queryRaw`SELECT id FROM hosts WHERE id=${hostId} FOR NO KEY UPDATE`
-      const host=await tx.host.findUnique({where:{id:hostId},include});if(!host)return
-      if(enrollment?!ownsOnboardingHardeningLease(host.onboardingNode,enrollment):onboardingOwnsHardening(host.onboardingNode))return
+      const host=await tx.host.findUnique({where:{id:hostId},include});if(!host)return false
+      if(enrollment?!ownsOnboardingHardeningLease(host.onboardingNode,enrollment):onboardingOwnsHardening(host.onboardingNode))return false
       const state=record(host.securityHardening)
-      if(state.identityHash!==hardeningIdentityHash(host))return
-      if(state.maintenance&&readHostMaintenanceIntent(state.maintenance).phase!=='aborted')return
+      if(state.identityHash!==hardeningIdentityHash(host))return false
+      // A newer successful probe may have completed after our scheduling
+      // snapshot. Contention cannot replace that receipt or its expiry.
+      if(state.status==='verified'||record(record(state.host).apparmor).status==='verified')return true
+      if(state.maintenance&&readHostMaintenanceIntent(state.maintenance).phase!=='aborted')return false
       await tx.host.update({where:{id:hostId},data:{securityHardening:json({...state,status:'retry',
         diagnostic:hardeningDiagnostic(code,'host-inspection'),nextCheckAt:new Date(Date.now()+30000).toISOString()})}})
+      return false
     },{maxWait:3000,timeout:8000})
-    throw error
+    if(healthy)return
+    throw Error(code)
   }
   if(planned)await resumeAutomaticHostMaintenance(hostId,deps,enrollment)
 }

@@ -80,6 +80,13 @@ for (const code of ['CUSTOMER_PRIVILEGE_FORBIDDEN', 'CUSTOMER_ISOLATION_UNSAFE']
   assert.equal(hardeningFailure(new Error(code)).status, 'needs-maintenance')
 }
 assert.equal(hardeningFailure(new Error('HARDENING_IDENTITY_CHANGED')).status, 'needs-maintenance')
+for (const [code, status, reason] of [['GATEWAY_DNS_HOST_IDENTITY_CHANGED', 'needs-maintenance', 'HARDENING_IDENTITY_CHANGED'],
+  ['GATEWAY_DNS_HOST_IDENTITY_UNCONFIRMED', 'retry', 'HARDENING_SSH_IDENTITY_PENDING'],
+  ['GATEWAY_DNS_HOST_UNREACHABLE', 'retry', 'HARDENING_OFFLINE'], ['GATEWAY_RECOVERY_HOST_UNREACHABLE', 'retry', 'HARDENING_OFFLINE'],
+  ['GATEWAY_RECOVERY_BUSY', 'retry', 'HARDENING_REMOTE_BUSY']] as const) {
+  assert.deepEqual(hardeningFailure(Object.assign(new Error('private remote details'), { code })), { status, reason })
+  assert.deepEqual(hardeningFailure(new Error(code)), { status, reason })
+}
 assert.deepEqual(hardeningFailure(new Error('secret connection payload')), { status: 'retry', reason: 'HARDENING_CHECK_FAILED' })
 assert.equal(hardeningFailure(Object.assign(new Error('private description'), { code: 'SSH_HOST_KEY_CHANGED' })).status, 'needs-maintenance')
 assert.ok(!hardeningReason('secret connection payload').includes('secret'))
@@ -110,6 +117,7 @@ assert.match(hardeningDiagnostic('HARDENING_NATIVE_ACCEPTANCE_REQUIRED','host-in
 assert.match(hardeningReason('HARDENING_NATIVE_ACCEPTANCE_REQUIRED'),/自动维护尚未启动/)
 assert.equal(hardeningNeedsReadOnlyRecovery({ leaseToken:'expired-original-lease' }),true)
 assert.equal(hardeningNeedsReadOnlyRecovery({ error:'SSH_COMMAND_TIMEOUT' }),true)
+assert.equal(hardeningNeedsReadOnlyRecovery({ error:'HARDENING_SSH_IDENTITY_PENDING' }),true)
 assert.equal(hardeningNeedsReadOnlyRecovery({ instances:[{ instanceId:1,isolation:{status:'verified'},ssh:{status:'retry',reason:'ALPINE_SSH_UPDATE_FAILED'} }] }),true)
 assert.equal(hardeningNeedsReadOnlyRecovery({ error:'HARDENING_BUSY' }),false)
 assert.equal(hardeningNeedsReadOnlyRecovery({ instances:'malformed' } as never),false)
@@ -237,6 +245,13 @@ assert.ok(scheduledClaims.length > 0 && scheduledClaims.every(line => /\{\s*insp
 const maintenancePrepares = queue.split('\n').filter(line => line.includes('await prepareAutomaticHostMaintenance('))
 assert.ok(maintenancePrepares.length > 0 && maintenancePrepares.every(line => line.includes('!inspectOnly&&deps===securityHardeningDependencies')), 'a fenced pass cannot prepare another AppArmor transaction')
 assert.ok(queue.includes("if(!inspectOnly&&state.status==='verified'&&kernelInspectionDue(state)"), 'a fenced pass cannot invoke the kernel checker')
+const recovery=source('src/services/onboarding-auto-recovery.ts')
+assert.ok(recovery.includes("status: 'failed', step: 'hardening'") && recovery.includes('FOR UPDATE SKIP LOCKED'))
+assert.ok(recovery.includes('host.managementSshHost !== node.managementIp') && recovery.includes('hardeningIdentityHash(host)') && recovery.includes('guestProtectionReady(host.agent)'))
+assert.ok(recovery.includes('tx.instance.count') && recovery.includes('tx.checkoutReservation.count') && recovery.includes('hostUnfinishedCreationWhere'))
+assert.doesNotMatch(recovery, /tx\.host\.update|tx\.instance\.update|credentialsEncrypted:\s*null|poolFaulted:\s*false|publicIpSyncBlocked:\s*false/)
+assert.ok(queue.includes("enrollment && result.status === 'retry'") && queue.includes('Date.now() + 60000'), 'only current empty enrollment caps temporary retry scheduling')
+assert.ok(source('src/services/host-security-maintenance.ts').includes('pg_try_advisory_xact_lock(4128,1)'), 'global maintenance admission cannot block or fail unrelated enrollment')
 const onboarding=source('src/workers/hostOnboardingWorker.ts')
 assert.ok(onboarding.includes("checkpoint('hardening')") && onboarding.includes('finishSecureOnboarding'))
 assert.ok(onboarding.includes("if (node.step === 'hardening'") && onboarding.includes('hardeningResume'))

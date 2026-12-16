@@ -59,8 +59,7 @@ def harden_host(job, control):
     allowed = dict(line.split(maxsplit=1) for line in run('wg', 'show', INTERFACE, 'allowed-ips').splitlines())
     if allowed.get(peer) != str(address) + '/32': raise ValueError('route mismatch')
     template = read_protected_state(DNS_TOOLS / 'alpine-ssh-security.sh', 65536)
-    scan = subprocess.run(['ssh-keyscan', '-T', '5', '-p', str(request['sshPort']), '-t', 'ed25519,rsa,ecdsa', str(address)], capture_output=True, timeout=15, check=False)
-    known = verified_host_scan(scan, request['sshFingerprint'])
+    known = scan_registered_host(address, request['sshPort'], request['sshFingerprint'])
     payload = {**request, 'nodeId': job, 'template': base64.b64encode(template).decode()}
     script = "D=__import__('json').loads(__import__('base64').b64decode('" + base64.b64encode(json.dumps(payload).encode()).decode() + "'))\n" + HOST_HARDENING_SCRIPT
     with tempfile.TemporaryDirectory(prefix='incudal-security-', dir='/root') as directory:
@@ -414,8 +413,7 @@ def maintain_host(job, control):
         try: reconciliation_source=read_protected_state(DNS_TOOLS/KERNEL_RECONCILIATION_MODULE,KERNEL_RECONCILIATION_LIMIT,complete=True)
         except FileNotFoundError: pass
     if kernel and operation['action'] in ['reconcile','complete'] and not reconciliation_source: raise GatewayOperationError('HARDENING_KERNEL_CHANNEL_UPGRADE_REQUIRED')
-    scan=subprocess.run(['ssh-keyscan','-T','5','-p',str(request['sshPort']),'-t','ed25519,rsa,ecdsa',str(address)],capture_output=True,timeout=15,check=False)
-    known=verified_host_scan(scan,request['sshFingerprint'])
+    known=scan_registered_host(address,request['sshPort'],request['sshFingerprint'])
     with tempfile.TemporaryDirectory(prefix='incudal-maintenance-',dir='/root') as directory:
         trust=pathlib.Path(directory)/'known_hosts';trust.write_text(known[0]+'\n');trust.chmod(0o600)
         command=['ssh','-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','GlobalKnownHostsFile=/dev/null',
@@ -487,19 +485,62 @@ class GatewayOperationError(ValueError):
 
 
 def verified_host_scan(scan, fingerprint):
-    known = []
-    for line in scan.stdout.decode().splitlines():
+    known = {}
+    algorithms = set()
+    for line in scan.stdout.decode(errors='replace').splitlines():
         fields = line.split()
         if len(fields) != 3 or fields[1] not in ['ssh-ed25519', 'ssh-rsa', 'ecdsa-sha2-nistp256']:
             continue
-        actual = 'SHA256:' + base64.b64encode(hashlib.sha256(base64.b64decode(fields[2], validate=True)).digest()).decode().rstrip('=')
+        try:
+            actual = 'SHA256:' + base64.b64encode(hashlib.sha256(base64.b64decode(fields[2], validate=True)).digest()).decode().rstrip('=')
+        except ValueError:
+            continue
+        algorithms.add(fields[1])
         if actual == fingerprint:
-            known.append(line)
+            known[(fields[1], fields[2])] = line
+    if len(known) == 1:
+        return list(known.values())
     if not scan.stdout.strip():
         raise GatewayOperationError('GATEWAY_DNS_HOST_UNREACHABLE')
-    if len(known) != 1:
-        raise GatewayOperationError('GATEWAY_DNS_HOST_IDENTITY_CHANGED')
-    return known
+    # A partial scan can contain a different, valid algorithm while the
+    # original key's connection was dropped by sshd MaxStartups. It cannot
+    # prove the original identity changed, and must never authorize a write.
+    if algorithms != {'ssh-ed25519', 'ssh-rsa', 'ecdsa-sha2-nistp256'}:
+        raise GatewayOperationError('GATEWAY_DNS_HOST_IDENTITY_UNCONFIRMED')
+    raise GatewayOperationError('GATEWAY_DNS_HOST_IDENTITY_CHANGED')
+
+
+def scan_registered_host(address, port, fingerprint, probe=None):
+    # One unauthenticated connection at a time, stopping at the original pin.
+    # Keep the whole scan bounded; never retry the remote installer here.
+    deadline = time.monotonic() + 15
+    observed = []
+    timed_out = False
+    for algorithm in ['ed25519', 'rsa', 'ecdsa']:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            timed_out = True
+            break
+        command = ['ssh-keyscan', '-T', '5', '-p', str(port), '-t', algorithm, str(address)]
+        try:
+            scan = probe(command) if probe else subprocess.run(command, capture_output=True, timeout=min(6, remaining), check=False)
+        except subprocess.TimeoutExpired as error:
+            timed_out = True
+            if isinstance(error.stdout, bytes): observed.append(error.stdout)
+            continue
+        except GatewayOperationError as error:
+            if error.code != 'SSH_COMMAND_TIMEOUT': raise
+            timed_out = True
+            continue
+        if len(scan.stdout) > 65536: raise GatewayOperationError('GATEWAY_DNS_HOST_IDENTITY_UNCONFIRMED')
+        observed.append(scan.stdout)
+        try:
+            return verified_host_scan(scan, fingerprint)
+        except GatewayOperationError as error:
+            if error.code not in ['GATEWAY_DNS_HOST_UNREACHABLE', 'GATEWAY_DNS_HOST_IDENTITY_UNCONFIRMED', 'GATEWAY_DNS_HOST_IDENTITY_CHANGED']: raise
+    combined = subprocess.CompletedProcess([], 0, stdout=b'\n'.join(observed), stderr=b'')
+    if timed_out and not combined.stdout.strip(): raise GatewayOperationError('SSH_COMMAND_TIMEOUT')
+    return verified_host_scan(combined, fingerprint)
 
 
 def strict_json(pairs):
@@ -606,11 +647,7 @@ def install_host_dns(job, control, gateway_public):
             if info.st_uid != 0 or stat.S_ISLNK(info.st_mode) or info.st_mode & 0o022: raise ValueError('untrusted DNS tool')
         if not path.is_file() or path.stat().st_size > 65536: raise ValueError('invalid DNS tool')
         files[name] = path.read_bytes()
-    try:
-        scan = subprocess.run(['ssh-keyscan', '-T', '5', '-p', str(request['sshPort']), '-t', 'ed25519,rsa,ecdsa', str(address)], capture_output=True, timeout=15, check=False)
-    except subprocess.TimeoutExpired:
-        raise GatewayOperationError('GATEWAY_DNS_HOST_UNREACHABLE') from None
-    known = verified_host_scan(scan, request['sshFingerprint'])
+    known = scan_registered_host(address, request['sshPort'], request['sshFingerprint'])
     binding = {'schemaVersion': 1, 'nodeId': job, 'localPublicKey': peer_key, 'peerPublicKey': gateway_public,
                'localAddress': str(address) + '/32', 'allowedIp': str(control.ip) + '/32', 'hostname': domain, 'port': request['port']}
     with tempfile.TemporaryDirectory(prefix='incudal-host-dns-', dir='/root') as directory:
@@ -712,7 +749,69 @@ def management_probe_packet(packet, source, port, token):
     return source_port
 
 
-def probe_host_network(job, address, peer, trust, ssh_port):
+
+def pinned_host_key_program(address, fingerprint):
+    """OpenSSH verifies the offered host key against the already enrolled pin.
+    The ORDER lookup supplies no keys and never authorizes a new identity."""
+    return "import base64,hashlib,re,sys\ntry:\n reason,host,kind,key,shown=sys.argv[1:]\n if reason=='ORDER':sys.exit(0)\n if reason not in ('HOSTNAME','ADDRESS') or host!=" + repr(str(address)) + " or shown!=" + repr(fingerprint) + ":raise ValueError()\n if len(key)>32768 or not re.fullmatch(r'[A-Za-z0-9@._+-]{1,64}',kind):raise ValueError()\n raw=base64.b64decode(key,validate=True)\n length=int.from_bytes(raw[:4],'big')\n if not 1<=length<=64 or raw[4:4+length].decode('ascii')!=kind:raise ValueError()\n if 'SHA256:'+base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip('=')!=" + repr(fingerprint) + ":raise ValueError()\n print(host+' '+kind+' '+key)\nexcept (ValueError,UnicodeError):\n print('INCUDAL_SSH_PIN_MISMATCH',file=sys.stderr);sys.exit(1)\n"
+
+
+def pinned_host_key_options(directory, address, fingerprint):
+    path = pathlib.Path(directory) / 'verify-host-key.py'
+    path.write_text(pinned_host_key_program(address, fingerprint)); path.chmod(0o600)
+    return ['-o', 'KnownHostsCommand=/usr/bin/python3 -I -B ' + str(path) + ' %I %H %t %K %f']
+
+def management_probe_ready(line, job, nonce, original_port):
+    prefix = b'INCUDAL_UDP_READY:'
+    if not line.startswith(prefix) or not line.endswith(b'\n') or len(line) > 512:
+        raise ValueError('invalid UDP probe readiness')
+    ready = json.loads(line[len(prefix):], object_pairs_hook=strict_json)
+    if (not isinstance(ready, dict) or set(ready) != {'nodeId', 'nonce', 'sourcePort'} or
+            ready['nodeId'] != job or ready['nonce'] != nonce or type(ready['sourcePort']) is not int or
+            not 1 <= ready['sourcePort'] <= 65535 or ready['sourcePort'] == original_port):
+        raise ValueError('invalid UDP probe readiness')
+    return ready['sourcePort']
+
+
+def management_probe_process(arguments, on_ready, timeout=15):
+    """Bounded pinned SSH stream. Readiness cannot count as a UDP receipt."""
+    output = {}; failures = []
+    with subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+        def read_output():
+            try:
+                first = child.stdout.readline(513)
+                if len(first) > 512: raise ValueError('network probe response too large')
+                if first.startswith(b'INCUDAL_UDP_READY:'):
+                    on_ready(first); first = b''
+                data = first + child.stdout.read(2049 - len(first))
+                if len(data) > 2048: raise ValueError('network probe response too large')
+                output['stdout'] = data
+            except Exception as error:
+                failures.append(error)
+                if child.poll() is None: child.kill()
+        def read_error():
+            try:
+                data = child.stderr.read(2049)
+                if len(data) > 2048: raise ValueError('network probe error too large')
+                output['stderr'] = data
+            except Exception as error:
+                failures.append(error)
+                if child.poll() is None: child.kill()
+        readers = [threading.Thread(target=read_output, daemon=True), threading.Thread(target=read_error, daemon=True)]
+        for reader in readers: reader.start()
+        try:
+            child.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            child.kill(); child.wait()
+            raise GatewayOperationError('SSH_COMMAND_TIMEOUT') from None
+        finally:
+            for reader in readers: reader.join(timeout=1)
+        if failures: raise failures[0]
+        if any(reader.is_alive() for reader in readers): raise GatewayOperationError('SSH_COMMAND_TIMEOUT')
+        return subprocess.CompletedProcess(arguments, child.returncode, output.get('stdout', b''), output.get('stderr', b''))
+
+
+def probe_host_network(job, address, peer, trust, ssh_port, host_key_options=()):
     endpoints = dict(line.split(maxsplit=1) for line in run('wg', 'show', INTERFACE, 'endpoints').splitlines())
     match = re.fullmatch(r'([0-9.]+):([1-9][0-9]{0,4})', endpoints.get(peer, ''))
     if not match or not ipaddress.IPv4Address(match[1]).is_global: raise GatewayOperationError('HARDENING_KERNEL_UDP_PATH_UNVERIFIED')
@@ -722,22 +821,34 @@ def probe_host_network(job, address, peer, trust, ssh_port):
     nonce = os.urandom(16).hex(); response_nonce = os.urandom(16).hex()
     value = {'nodeId': job, 'localPublicKey': peer, 'peerPublicKey': run('wg', 'show', INTERFACE, 'public-key'),
              'gatewayPort': gateway_port, 'nonce': nonce, 'responseNonce': response_nonce, 'scriptHash': hashlib.sha256(source).hexdigest()}
-    program = "import base64,json,sys\nscope={'__name__':'incudal_udp_probe'}\nexec(compile(base64.b64decode('" + base64.b64encode(source).decode() + "'),'incudal-gateway-dns','exec'),scope)\ntry:\n result=scope['probe_management_udp'](json.loads(base64.b64decode('" + base64.b64encode(json.dumps(value).encode()).decode() + "')))\nexcept scope['UdpProbeUnavailable']:\n print('INCUDAL_ERROR:HARDENING_KERNEL_UDP_PATH_UNVERIFIED');sys.exit(1)\nexcept (ValueError,OSError):\n print('INCUDAL_ERROR:HARDENING_KERNEL_MANAGEMENT_PORT_UNPINNED');sys.exit(1)\nprint(result['nodeId']);print(json.dumps(result,separators=(',',':')))"
-    seen = []; stopped = threading.Event()
+    program = "import base64,json,sys,socket\nscope={'__name__':'incudal_udp_probe'}\nexec(compile(base64.b64decode('" + base64.b64encode(source).decode() + "'),'incudal-gateway-dns','exec'),scope)\nrequest=json.loads(base64.b64decode('" + base64.b64encode(json.dumps(value).encode()).decode() + "'))\n"
+    # The existing helper still validates its durable identity, actual listener
+    # and daemon hash. Only socket readiness travels over the original SSH pin.
+    program += "class AnnouncingSocket(socket.socket):\n def bind(self,address):\n  super().bind(address)\n  print('INCUDAL_UDP_READY:'+json.dumps({'nodeId':request['nodeId'],'nonce':request['nonce'],'sourcePort':self.getsockname()[1]},separators=(',',':')),flush=True)\ntry:\n result=scope['probe_management_udp'](request,socket_factory=AnnouncingSocket)\nexcept scope['UdpProbeUnavailable']:\n print('INCUDAL_ERROR:HARDENING_KERNEL_UDP_PATH_UNVERIFIED');sys.exit(1)\nexcept (ValueError,OSError):\n print('INCUDAL_ERROR:HARDENING_KERNEL_MANAGEMENT_PORT_UNPINNED');sys.exit(1)\nprint(result['nodeId']);print(json.dumps(result,separators=(',',':')))"
+    seen = []; ready_ports = []; stopped = threading.Event()
     try:
         # IPv4 raw UDP sockets receive after the local INPUT firewall, unlike
         # link-layer capture. A kernel-dropped challenge cannot pass this gate.
         capture = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_UDP); capture.settimeout(0.2)
     except OSError: raise GatewayOperationError('HARDENING_KERNEL_UDP_PATH_UNVERIFIED') from None
     def receive():
-        until = time.monotonic() + 8
-        replies = 0
+        until = time.monotonic() + 15
+        replies = 0; starts = 0; next_start = 0
         while not stopped.is_set() and time.monotonic() < until:
+            # Some stateful paths admit a fresh tuple only after the gateway
+            # initiates. This token merely opens that same new tuple; it is not
+            # the response nonce and cannot satisfy the host's round-trip test.
+            if ready_ports and not seen and starts < 3 and time.monotonic() >= next_start:
+                token = ('incudal-management-start-v1:' + nonce).encode()
+                initial = struct.pack('!HHHH', gateway_port, ready_ports[0], len(token) + 8, 0) + token
+                try: capture.sendto(initial, (match[1], ready_ports[0]))
+                except OSError: return
+                starts += 1; next_start = time.monotonic() + 1
             try: packet, _ = capture.recvfrom(65536)
             except socket.timeout: continue
             except OSError: return
             port = management_probe_packet(packet, match[1], gateway_port, ('incudal-management-probe-v1:' + nonce).encode())
-            if port is not None and 1 <= port <= 65535 and port != original_port and replies < 3:
+            if ready_ports and port == ready_ports[0] and replies < 3:
                 token = ('incudal-management-response-v1:' + response_nonce).encode()
                 reply = struct.pack('!HHHH', gateway_port, port, len(token) + 8, 0) + token
                 try: capture.sendto(reply, (match[1], port))
@@ -745,16 +856,21 @@ def probe_host_network(job, address, peer, trust, ssh_port):
                 seen.append(port); replies += 1
     thread = threading.Thread(target=receive, daemon=True); thread.start()
     try:
-        result = recovery_probe_process(['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
+        def on_ready(line):
+            if ready_ports: raise ValueError('duplicate UDP probe readiness')
+            ready_ports.append(management_probe_ready(line, job, nonce, original_port))
+        result = management_probe_process(['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
                 '-o', 'UserKnownHostsFile=' + str(trust), '-o', 'ConnectTimeout=8', '-o', 'IdentitiesOnly=yes',
-                '-i', str(MANAGEMENT_PUBLIC_KEY.with_suffix('')), '-p', str(ssh_port), 'root@' + str(address), 'python3 -I -B -c ' + shlex.quote(program)])
+                '-i', str(MANAGEMENT_PUBLIC_KEY.with_suffix('')), '-p', str(ssh_port), *host_key_options, 'root@' + str(address), 'python3 -I -B -c ' + shlex.quote(program)], on_ready)
         if result.returncode:
+            if b'INCUDAL_SSH_PIN_MISMATCH' in result.stderr: raise GatewayOperationError('GATEWAY_DNS_HOST_IDENTITY_UNCONFIRMED')
+            if b'Permission denied' in result.stderr: raise GatewayOperationError('GATEWAY_DNS_MANAGEMENT_AUTH_REQUIRED')
+            if result.returncode == 255: raise GatewayOperationError('GATEWAY_DNS_HOST_UNREACHABLE')
             raise GatewayOperationError('HARDENING_KERNEL_UDP_PATH_UNVERIFIED' if b'INCUDAL_ERROR:HARDENING_KERNEL_UDP_PATH_UNVERIFIED' in result.stdout else 'HARDENING_KERNEL_MANAGEMENT_PORT_UNPINNED')
-        if len(result.stdout) > 2048: raise ValueError('network probe response too large')
         identity, _, raw = result.stdout.decode().strip().partition('\n'); receipt = json.loads(raw, object_pairs_hook=strict_json)
-        if identity != job or not isinstance(receipt, dict) or set(receipt) != {'nodeId', 'nonce', 'sourcePort', 'listenPortPinned', 'udpRoundTripVerified'} or receipt['nodeId'] != job or receipt['nonce'] != nonce or receipt['listenPortPinned'] is not True or receipt['udpRoundTripVerified'] is not True or type(receipt['sourcePort']) is not int or not 1 <= receipt['sourcePort'] <= 65535:
+        if identity != job or not isinstance(receipt, dict) or set(receipt) != {'nodeId', 'nonce', 'sourcePort', 'listenPortPinned', 'udpRoundTripVerified'} or receipt['nodeId'] != job or receipt['nonce'] != nonce or receipt['listenPortPinned'] is not True or receipt['udpRoundTripVerified'] is not True or type(receipt['sourcePort']) is not int or ready_ports != [receipt['sourcePort']]:
             raise ValueError('invalid network probe receipt')
-        if not seen: raise GatewayOperationError('HARDENING_KERNEL_UDP_PATH_UNVERIFIED')
+        if receipt['sourcePort'] not in seen: raise GatewayOperationError('HARDENING_KERNEL_UDP_PATH_UNVERIFIED')
     finally:
         stopped.set(); capture.close(); thread.join(timeout=1)
 
@@ -782,14 +898,21 @@ def probe_host(job, control, lock=None):
     if not re.fullmatch(r'[A-Za-z0-9+/]{43}=', peer) or request['nodePublicKey'] != peer: raise GatewayOperationError('GATEWAY_DNS_HOST_IDENTITY_CHANGED')
     allowed = dict(line.split(maxsplit=1) for line in run('wg', 'show', INTERFACE, 'allowed-ips').splitlines())
     if allowed.get(peer) != str(address) + '/32': raise GatewayOperationError('GATEWAY_RECOVERY_ROUTE_MISMATCH')
-    scan = recovery_probe_process(['ssh-keyscan', '-T', '5', '-p', str(request['sshPort']), '-t', 'ed25519,rsa,ecdsa', str(address)])
-    known = verified_host_scan(scan, request['sshFingerprint'])
     with tempfile.TemporaryDirectory(prefix='incudal-host-probe-', dir='/root') as directory:
-        trust = pathlib.Path(directory) / 'known_hosts'; trust.write_text(known[0] + '\n'); trust.chmod(0o600)
+        trust = pathlib.Path(directory) / 'known_hosts'; trust.write_text(''); trust.chmod(0o600)
+        key_options = pinned_host_key_options(directory, address, request['sshFingerprint'])
         if request.get('networkContinuity'):
             original = read_protected_state(reservation, 4096, complete=True)
             if lock is not None: fcntl.flock(lock, fcntl.LOCK_UN)
-            probe_host_network(job, address, peer, trust, request['sshPort'])
+            try:
+                probe_host_network(job, address, peer, trust, request['sshPort'], key_options)
+            except GatewayOperationError as error:
+                if error.code != 'GATEWAY_DNS_HOST_IDENTITY_UNCONFIRMED': raise
+                # A legacy pin may use a non-default host-key algorithm. Only
+                # that case needs the original bounded multi-algorithm scan.
+                known = scan_registered_host(address, request['sshPort'], request['sshFingerprint'], recovery_probe_process)
+                trust.write_text(known[0] + '\n')
+                probe_host_network(job, address, peer, trust, request['sshPort'])
             current_routes = dict(line.split(maxsplit=1) for line in run('wg', 'show', INTERFACE, 'allowed-ips').splitlines())
             if read_protected_state(reservation, 4096, complete=True) != original or current_routes.get(peer) != str(address) + '/32':
                 raise GatewayOperationError('GATEWAY_DNS_HOST_IDENTITY_CHANGED')
@@ -801,10 +924,13 @@ def probe_host(job, control, lock=None):
             # Read only the public Incus certificate over the original pinned
             # SSH/peer route. No caller-controlled path or remote shell input.
             command += '; printf "\\n"; python3 -I -B -c '+shlex.quote("import pathlib,stat,os; p=pathlib.Path('/var/lib/incus/server.crt'); parents=[parent.lstat() for parent in p.parents]; assert all(stat.S_ISDIR(s.st_mode) and s.st_uid==0 and not s.st_mode&0o022 for s in parents); f=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK); s=os.fstat(f); assert stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_nlink==1 and not s.st_mode&0o022 and s.st_size<=16384; data=os.read(f,16385); os.close(f); assert len(data)<=16384; print(data.decode(),end='')")
-        result = recovery_probe_process(['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
-                                 '-o', 'UserKnownHostsFile=' + str(trust), '-o', 'ConnectTimeout=8', '-o', 'IdentitiesOnly=yes',
-                                 '-i', str(MANAGEMENT_PUBLIC_KEY.with_suffix('')), '-p', str(request['sshPort']), 'root@' + str(address),
-                                 command])
+        arguments = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
+                     '-o', 'UserKnownHostsFile=' + str(trust), '-o', 'ConnectTimeout=8', '-o', 'IdentitiesOnly=yes',
+                     '-i', str(MANAGEMENT_PUBLIC_KEY.with_suffix('')), '-p', str(request['sshPort']), 'root@' + str(address), command]
+        result = recovery_probe_process(arguments[:-2] + key_options + arguments[-2:])
+        if result.returncode and b'INCUDAL_SSH_PIN_MISMATCH' in result.stderr:
+            known = scan_registered_host(address, request['sshPort'], request['sshFingerprint'], recovery_probe_process)
+            trust.write_text(known[0] + '\n'); result = recovery_probe_process(arguments)
         if result.returncode:
             if b'Permission denied' in result.stderr: raise GatewayOperationError('GATEWAY_DNS_MANAGEMENT_AUTH_REQUIRED')
             if b'Host key verification failed' in result.stderr or b'REMOTE HOST IDENTIFICATION HAS CHANGED' in result.stderr:
@@ -908,8 +1034,7 @@ def repair_host_agent(job, control):
     if request['nodePublicKey'] != peer or not re.fullmatch(r'[A-Za-z0-9+/]{43}=', peer): raise ValueError('peer mismatch')
     allowed = dict(line.split(maxsplit=1) for line in run('wg', 'show', INTERFACE, 'allowed-ips').splitlines())
     if allowed.get(peer) != str(address) + '/32': raise ValueError('route mismatch')
-    scan = subprocess.run(['ssh-keyscan', '-T', '5', '-p', str(request['sshPort']), '-t', 'ed25519,rsa,ecdsa', str(address)], capture_output=True, timeout=15, check=False)
-    known = verified_host_scan(scan, request['sshFingerprint'])
+    known = scan_registered_host(address, request['sshPort'], request['sshFingerprint'])
     # Python is installed by both supported host installers. Transport secrets
     # through encrypted stdin only; no command arguments, stdout or log values.
     payload = base64.b64encode(json.dumps({'nodeId': job, 'agentId': request['agentId'], 'agentSecret': request['agentSecret'], 'expiresAt': request['expiresAt']}).encode()).decode()

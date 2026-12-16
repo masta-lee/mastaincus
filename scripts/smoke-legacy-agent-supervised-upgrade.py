@@ -214,6 +214,31 @@ try:
     (dropin / 'ci-tls.conf').write_text('[Service]\nEnvironment=SSL_CERT_FILE=' + str(ca) + '\n')
     command(['systemctl', 'daemon-reload'])
     assert process_identity() == old_identity
+    if empty_lock and verified['oldVersion'] == 'v1.0.24':
+        # This fixture deliberately injects an unknown empty lock on Agent24.
+        # Only Agent17 has a proved migration; verify safe refusal and retain
+        # the old process/lock rather than accepting a forged upgrade owner.
+        phase = 'newer-agent-empty-lock-rejection'
+        refused = subprocess.run([args.node, str(repo / 'scripts/prepare-legacy-agent-supervised-upgrade.mjs'),
+                                  str(private_preview / 'manifest.json'), str(work / 'old-publisher.json'), panel_url],
+                                 env=env, capture_output=True, timeout=90)
+        assert refused.returncode != 0 and b'EMPTY_LOCK_PROOF_UNSUPPORTED_VERSION' in refused.stderr
+        assert process_identity() == old_identity
+        current_lock = lock.stat()
+        assert current_lock.st_dev == empty_lock.st_dev and current_lock.st_ino == empty_lock.st_ino and current_lock.st_size == 0
+        assert not (state / 'request.json').exists() and not (state / 'result.json').exists()
+        assert not new_seen.is_set(), 'refused lock must never launch the candidate'
+        for file, sha in original_files.items():
+            assert digest(Path(file)) == sha
+        old_seen.clear()
+        assert old_seen.wait(50), 'refused upgrade must retain a fresh authenticated original heartbeat'
+        proof = {**verified, 'case': args.case, 'phase': 'rejected-unverified-empty-lock', 'authenticatedHealth': True,
+                 'oldProcess': old_identity, 'currentProcess': process_identity(), 'originalConfigAndUnitPreserved': True,
+                 'emptyLockInodePreserved': True, 'candidateStarted': False,
+                 'transport': 'isolated HTTPS/HMAC fixture; real formal ELF and systemd'}
+        Path(args.proof).write_text(json.dumps(proof, indent=2) + '\n')
+        print('PASS formal Agent24 unknown empty-lock refusal ' + json.dumps(proof))
+        raise SystemExit(0)
     phase = 'signed-prepare'
     command([args.node, str(repo / 'scripts/prepare-legacy-agent-supervised-upgrade.mjs'),
              str(private_preview / 'manifest.json'), str(work / 'old-publisher.json'), panel_url], env=env, timeout=90)

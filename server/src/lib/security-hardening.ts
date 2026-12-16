@@ -131,10 +131,31 @@ const maintenanceDiagnostics: Readonly<Record<string, readonly ['retry' | 'needs
   HARDENING_KERNEL_BOOT_GENERATOR_UNSUPPORTED: ['needs-maintenance','blocked','当前引导生成工具不在固定支持范围','native'],
   HARDENING_KERNEL_PREPARE_STATE_UNKNOWN: ['retry','inspect','原内核准备阶段未能确认','originalRequest']
 })
+/** Only structured database codes qualify as contention. A remote error text
+ * cannot turn an identity or integrity failure into an automatic retry. */
+export function hardeningContention(error: unknown): boolean {
+  const pending: unknown[] = [error]
+  for (let depth = 0; pending.length && depth < 12; depth++) {
+    const value = pending.shift()
+    if (!value || typeof value !== 'object') continue
+    const row = value as Record<string, unknown>
+    if ([row.code, row.originalCode, row.sqlState].some(code =>
+      ['55P03', '40P01', '40001', 'P2034', 'P2024'].includes(String(code)))) return true
+    for (const key of ['meta', 'cause', 'driverAdapterError']) if (row[key]) pending.push(row[key])
+  }
+  return false
+}
 export function hardeningFailure(error: unknown): HardeningCheck {
+  if (hardeningContention(error)) return { status: 'retry', reason: 'HARDENING_BUSY' }
   const raw = error instanceof Error ? error.message : ''
   const code = (error as { code?: unknown } | null)?.code
   const message = typeof code === 'string' && /^[A-Z_]{1,100}$/.test(code) ? code : raw
+  // The restricted gateway already distinguishes the original host pin
+  // from a missing SSH reply. Preserve that distinction in the durable receipt.
+  if (message === 'GATEWAY_DNS_HOST_IDENTITY_CHANGED') return { status: 'needs-maintenance', reason: 'HARDENING_IDENTITY_CHANGED' }
+  if (message === 'GATEWAY_DNS_HOST_IDENTITY_UNCONFIRMED') return { status: 'retry', reason: 'HARDENING_SSH_IDENTITY_PENDING' }
+  if (['GATEWAY_DNS_HOST_UNREACHABLE', 'GATEWAY_RECOVERY_HOST_UNREACHABLE'].includes(message)) return { status: 'retry', reason: 'HARDENING_OFFLINE' }
+  if (message === 'GATEWAY_RECOVERY_BUSY') return { status: 'retry', reason: 'HARDENING_REMOTE_BUSY' }
   const privilegeReasons = ['CUSTOMER_PRIVILEGE_FORBIDDEN', 'CUSTOMER_ISOLATION_UNSAFE']
   const privilegeReason = privilegeReasons.find(reason => reason === code) || privilegeReasons.find(reason => reason === message)
   if (privilegeReason) return { status: 'needs-maintenance', reason: privilegeReason }
@@ -155,7 +176,7 @@ export function hardeningFailure(error: unknown): HardeningCheck {
     'ALPINE_SSH_UPDATE_FAILED', 'ALPINE_SSH_VERIFICATION_FAILED', 'HOST_SECURITY_MAINTENANCE', 'HARDENING_MEMORY_LOW', 'HARDENING_MEMORY_PRESSURE',
     'HARDENING_DISK_LOW', 'HARDENING_PACKAGE_BUSY', 'SSH_CONNECT_FAILED', 'SSH_DISCONNECTED', 'SSH_COMMAND_TIMEOUT',
     'SSH_AUTH_FAILED', 'SSH_COMMAND_FAILED', 'ALPINE_SSH_PATCH_REQUIRED', 'HARDENING_REMOTE_BUSY', 'HARDENING_ONBOARDING_PENDING',
-    'HARDENING_PREPARE_FAILED','HARDENING_PREPARE_INCOMPLETE','HARDENING_RECONNECT_INCOMPLETE','HARDENING_REMOTE_RESULT_UNKNOWN','HARDENING_BATCH_PAUSED','HARDENING_REQUEST_EXPIRED'].includes(message) ? message : 'HARDENING_CHECK_FAILED' }
+    'HARDENING_SSH_IDENTITY_PENDING','HARDENING_PREPARE_FAILED','HARDENING_PREPARE_INCOMPLETE','HARDENING_RECONNECT_INCOMPLETE','HARDENING_REMOTE_RESULT_UNKNOWN','HARDENING_BATCH_PAUSED','HARDENING_REQUEST_EXPIRED'].includes(message) ? message : 'HARDENING_CHECK_FAILED' }
 }
 /** Only actual update/verification failures consume the write budget. A busy,
  * offline or unknown probe must not reset an exhausted budget or use it up. */
@@ -166,7 +187,7 @@ export function hardeningUpdateBudget(previous: Partial<HardeningState>): number
 }
 export function hardeningNeedsReadOnlyRecovery(previous: Partial<HardeningState>): boolean {
   return Boolean(previous.leaseToken) || ['SSH_COMMAND_TIMEOUT', 'SSH_DISCONNECTED', 'SSH_COMMAND_FAILED', 'HARDENING_CHECK_FAILED',
-    'ALPINE_SSH_UPDATE_FAILED', 'ALPINE_SSH_VERIFICATION_FAILED', 'HARDENING_REMOTE_BUSY'].some(reason => reason === previous.error ||
+    'ALPINE_SSH_UPDATE_FAILED', 'ALPINE_SSH_VERIFICATION_FAILED', 'HARDENING_REMOTE_BUSY', 'HARDENING_SSH_IDENTITY_PENDING'].some(reason => reason === previous.error ||
       (Array.isArray(previous.instances) && previous.instances.some(row => row && typeof row === 'object' && row.ssh?.reason === reason)))
 }
 export function hardeningPhaseLabel(phase: HardeningPhase): string {
@@ -178,7 +199,7 @@ export function hardeningDiagnostic(reason: string, phase: HardeningPhase, insta
   const waiting = ['GUEST_NETWORK_PROTECTION_PENDING', 'HARDENING_BUSY', 'HARDENING_OFFLINE', 'HARDENING_RECOVERY_HELD', 'ALPINE_SSH_INSTANCE_BUSY',
     'HARDENING_HOST_QUARANTINED', 'HARDENING_PUBLIC_IP_PENDING', 'HARDENING_INSTALL_PENDING', 'HARDENING_MAINTENANCE_PENDING', 'HARDENING_GUEST_NETWORK_PENDING', 'HARDENING_BATCH_PAUSED',
     'ALPINE_SSH_TARGET_NOT_READY', 'ALPINE_SSH_RECOVERY_HELD', 'HARDENING_MEMORY_LOW', 'HARDENING_MEMORY_PRESSURE',
-    'HARDENING_DISK_LOW', 'HARDENING_PACKAGE_BUSY', 'SSH_CONNECT_FAILED', 'SSH_DISCONNECTED'].includes(check.reason || '')
+    'HARDENING_DISK_LOW', 'HARDENING_PACKAGE_BUSY', 'SSH_CONNECT_FAILED', 'SSH_DISCONNECTED', 'HARDENING_SSH_IDENTITY_PENDING'].includes(check.reason || '')
   const maintenance = Object.hasOwn(maintenanceDiagnostics, check.reason!) ? maintenanceDiagnostics[check.reason!] : undefined
   const action = maintenance?.[1] || (check.status === 'needs-maintenance' ? 'blocked' : waiting ? 'wait' : 'inspect')
   return { phase, reason: check.reason!, ...(instanceId ? { instanceId } : {}), action,
@@ -223,6 +244,7 @@ export function hardeningReason(reason?: string): string {
     ALPINE_SSH_PASSWORD_UNAVAILABLE: '原客户密码不可用，未重置密码',
     ALPINE_SSH_ADMIN_REQUIRED: '当前管理员授权无效', SSH_HOST_KEY_CHANGED: '管理 SSH 身份与原记录不符',
     ALPINE_SSH_UNSUPPORTED: '当前 Alpine 分支或 OpenSSH 配置不在已验证补丁范围',
+    HARDENING_READ_ONLY_RECOVERY: '正在自动复核原接入任务',
     HARDENING_BUSY: '有关任务仍在执行，稍后自动继续', HARDENING_OFFLINE: '宿主管理通道暂未就绪',
     HARDENING_HOST_QUARANTINED: '宿主故障隔离尚未通过恢复核验，等待原恢复流程自动继续',
     HARDENING_PUBLIC_IP_PENDING: '宿主公网 IP 同步保护尚未解除，等待原身份与入口核验后自动继续',
@@ -235,6 +257,7 @@ export function hardeningReason(reason?: string): string {
     ALPINE_SSH_RECOVERY_HELD: '平台恢复保护正在生效，解除后自动继续',
     ALPINE_SSH_VERIFICATION_FAILED: '原连接或新密码登录尚未通过验证',
     HARDENING_CHECK_FAILED: '未取得有效检查回执，稍后重新检查',
+    HARDENING_SSH_IDENTITY_PENDING: 'SSH 身份回执不完整，将自动复核原身份',
     HARDENING_ARCH_UNSUPPORTED: '目标宿主架构不在 AMD64/ARM64 支持范围，未下发更新',
     HARDENING_VM_RUNTIME_UNVERIFIED: '客户为虚拟机，实际 QEMU 防护检查尚未支持，未记为已加固',
     HARDENING_FILESYSTEM_READONLY: '宿主根文件系统为只读，未执行补丁更新',

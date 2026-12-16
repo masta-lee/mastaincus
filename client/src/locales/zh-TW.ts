@@ -9073,6 +9073,8 @@ onboarding: {
             "INSTALL_BUSY": "原安裝程序仍在執行，程式會等待它結束後自動讀取結果，不會重複安裝。",
             "HOST_SWAP_PENDING": "交換空間準備尚未完成，程式會等待目前操作結束後自動續接，保留既有交換空間。",
             "HOST_DEPENDENCIES_PENDING": "系統依賴尚未準備完成，程式會等待套件管理器或軟體來源恢復後自動繼續。",
+            "ONBOARDING_DATABASE_BUSY": "主控暫忙，自動重試中。",
+            "HOST_SSH_ADMISSION_PENDING": "SSH 接入待複核，自動重試中。",
             "HOST_TIME_SYNC_PENDING": "時間同步尚未就緒，程式會自動重試；不需要手動設定時區或校時。",
             "HOST_BBR_PENDING": "核心支援 BBR，但設定尚未生效，程式會自動重新檢查並套用。",
             "HOST_BOOTSTRAP_CONFLICT": "系統準備檔案與預期不符，已保留原檔案並停止覆寫；請查看此接入任務的失敗步驟。",

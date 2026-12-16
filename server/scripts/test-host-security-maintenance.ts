@@ -12,6 +12,8 @@ const originalSetInterval=globalThis.setInterval
 globalThis.setInterval=((...args:Parameters<typeof setInterval>)=>originalSetInterval(...args).unref()) as typeof setInterval
 const {prisma,closePrismaDatabase}=await import('../src/db/prisma.js')
 const {prepareAutomaticHostMaintenance,resumeAutomaticHostMaintenance}=await import('../src/services/host-security-maintenance.js')
+const {onboardingFailureCode}=await import('../src/lib/onboarding-retry.js')
+const {hardeningFailure}=await import('../src/lib/security-hardening.js')
 const {hostMaintenanceDependencies}=await import('../src/services/host-security-maintenance.js')
 const {hardeningIdentityHash}=await import('../src/lib/hardening-identity.js')
 const {hostMaintenanceBlocked}=await import('../src/lib/host-maintenance-gate.js')
@@ -107,6 +109,28 @@ async function arrive(hostId:number){currentBoot=randomUUID();await prisma.hostA
 try {
   await prisma.systemConfig.upsert({where:{key:SECURITY_HARDENING_ENABLED_KEY},update:{value:'true'},create:{key:SECURITY_HARDENING_ENABLED_KEY,value:'true'}})
   const arm=await create('aarch64'),amd=await create('x86_64')
+  const healthyBeforeContention={...await state(arm.id),status:'verified',nextCheckAt:new Date(Date.now()+86400000).toISOString()}
+  await prisma.host.update({where:{id:arm.id},data:{securityHardening:healthyBeforeContention}})
+  await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(4128,1)::text`
+    await prepareAutomaticHostMaintenance(arm.id,deps)
+    assert.deepEqual(await state(arm.id),healthyBeforeContention,'unrelated lane contention cannot shorten a healthy admission receipt or change stock')
+    await assert.rejects(prepareAutomaticHostMaintenance(amd.id,deps),/HARDENING_BATCH_PAUSED/)
+    assert.equal((await state(amd.id)).diagnostic.reason,'HARDENING_BATCH_PAUSED')
+    assert.equal((await state(amd.id)).maintenance,undefined)
+    assert.equal(commands.length,0);assert.equal(reboots,0)
+    let observed:unknown
+    try { await prisma.$transaction(async contender => {
+      await contender.$executeRaw`SET LOCAL lock_timeout='100ms'`
+      await contender.$queryRaw`SELECT pg_advisory_xact_lock(4128,1)::text`
+    },{maxWait:1000,timeout:2000}) } catch(error) { observed=error }
+    assert.ok(observed,'real PostgreSQL lock timeout must be exercised')
+    assert.deepEqual(hardeningFailure(observed),{status:'retry',reason:'HARDENING_BUSY'})
+    assert.equal(onboardingFailureCode(observed,'hardening'),'HARDENING_BUSY')
+    assert.equal(onboardingFailureCode(observed,'checking'),'ONBOARDING_DATABASE_BUSY')
+  },{maxWait:1000,timeout:8000})
+  await reset(amd.id,'x86_64');await reset(arm.id,'aarch64')
+  console.log('PASS real held maintenance lane causes bounded retry, no remote action; PostgreSQL lock timeout retains automatic onboarding')
   const release=beginHostMutation(arm.id)
   await assert.rejects(prepareAutomaticHostMaintenance(arm.id,deps),/HARDENING_BUSY/)
   assert.equal((await state(arm.id)).maintenance,undefined,'active API work blocks maintenance registration')

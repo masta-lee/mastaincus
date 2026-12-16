@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { prepareKeyScript, wireguardScript, installerStartScript, installerPollScript, preflightScript } from '../src/services/onboarding-scripts.js'
-import { canAutomaticallyResumeOnboarding, onboardingRetryDelay } from '../src/lib/onboarding-retry.js'
+import { canAutomaticallyResumeOnboarding, onboardingRetryDelay, onboardingFailureCode } from '../src/lib/onboarding-retry.js'
 import { sanitizeObject } from '../src/lib/log-sanitizer.js'
-import { shellQuote } from '../src/lib/host-onboarding.js'
+import { hardeningContention, hardeningFailure } from '../src/lib/security-hardening.js'
+import { OnboardingError, shellQuote } from '../src/lib/host-onboarding.js'
 const interval = globalThis.setInterval
 globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => interval(...args).unref()) as typeof setInterval
 const { encryptSensitiveData, decryptSensitiveDataStrict } = await import('../src/lib/security.js')
@@ -32,16 +33,36 @@ try {
   assert.ok(!redacted.includes('private-fixture') && !redacted.includes(first))
 } finally { if (originalKey === undefined) delete process.env.ENCRYPTION_KEY; else process.env.ENCRYPTION_KEY = originalKey }
 const pending = { status: 'running', deletedAt: null, credentialsEncrypted: 'fixture', credentialsExpireAt: new Date(Date.now() + 60000) }
-for (const code of ['HOST_DEPENDENCIES_PENDING', 'HOST_TIME_SYNC_PENDING', 'HOST_BBR_PENDING', 'HOST_SWAP_PENDING', 'SSH_COMMAND_TIMEOUT', 'INSTALL_DOWNLOAD_FAILED', 'INSTALL_DEPENDENCIES_PENDING', 'INSTALL_BUSY', 'AGENT_NOT_READY']) {
+for (const code of ['HOST_DEPENDENCIES_PENDING', 'HOST_SSH_ADMISSION_PENDING', 'HOST_TIME_SYNC_PENDING', 'HOST_BBR_PENDING', 'HOST_SWAP_PENDING', 'SSH_COMMAND_TIMEOUT', 'INSTALL_DOWNLOAD_FAILED', 'INSTALL_DEPENDENCIES_PENDING', 'INSTALL_BUSY', 'AGENT_NOT_READY']) {
   assert.equal(canAutomaticallyResumeOnboarding(pending, code), true)
   assert.equal(canAutomaticallyResumeOnboarding({ ...pending, credentialsExpireAt: new Date(0) }, code), false)
 }
 for (const code of ['SSH_HOST_KEY_CHANGED', 'SSH_AUTH_FAILED', 'HOST_HAS_INSTANCES', 'INSTALL_FAILED', 'INSTALL_INTERRUPTED', 'ONBOARDING_STEP_FAILED']) {
   assert.equal(canAutomaticallyResumeOnboarding(pending, code), false, 'unknown/unsafe installer failures are never blindly replayed')
 }
+const contention = Object.assign(new Error('private database diagnostic'), { code: 'P2010', meta: {
+  driverAdapterError: { cause: { originalCode: '55P03' } }
+} })
+assert.equal(hardeningContention(contention), true)
+assert.deepEqual(hardeningFailure(contention), { status: 'retry', reason: 'HARDENING_BUSY' })
+assert.equal(onboardingFailureCode(contention, 'hardening'), 'HARDENING_BUSY')
+assert.equal(onboardingFailureCode(contention, 'verifying'), 'ONBOARDING_DATABASE_BUSY')
+assert.equal(canAutomaticallyResumeOnboarding(pending, 'ONBOARDING_DATABASE_BUSY'), true)
+assert.equal(hardeningContention(new Error('canceling statement due to lock timeout')), false, 'untrusted error text grants no contention classification')
+assert.equal(onboardingFailureCode(new Error('private failure details'), 'hardening'), 'HARDENING_CHECK_FAILED')
+assert.equal(onboardingFailureCode(new Error('private failure details'), 'installing'), 'ONBOARDING_STEP_FAILED')
+assert.equal(onboardingFailureCode(new OnboardingError('GATEWAY_DNS_HOST_IDENTITY_CHANGED'), 'hardening'), 'HARDENING_IDENTITY_CHANGED')
+assert.equal(onboardingFailureCode(new OnboardingError('SSH_HOST_KEY_CHANGED'), 'hardening'), 'SSH_HOST_KEY_CHANGED')
+assert.equal(onboardingFailureCode(new OnboardingError('GATEWAY_DNS_HOST_UNREACHABLE'), 'hardening'), 'HARDENING_OFFLINE')
+assert.equal(onboardingFailureCode(new OnboardingError('GATEWAY_DNS_HOST_IDENTITY_UNCONFIRMED'), 'hardening'), 'HARDENING_SSH_IDENTITY_PENDING')
+assert.equal(onboardingFailureCode(new OnboardingError('GATEWAY_DNS_HOST_IDENTITY_UNCONFIRMED'), 'verifying'), 'MANAGEMENT_UNREACHABLE')
+assert.equal(onboardingFailureCode(new OnboardingError('GATEWAY_RECOVERY_HOST_UNREACHABLE'), 'verifying'), 'MANAGEMENT_UNREACHABLE')
+assert.equal(canAutomaticallyResumeOnboarding(pending, 'GATEWAY_RECOVERY_BUSY'), true)
+
 assert.equal(onboardingRetryDelay(1), 15000); assert.equal(onboardingRetryDelay(100), 300000)
 const id = randomUUID(), generated = prepareKeyScript(id)
 assert.ok(generated.indexOf('date -u -s') < generated.indexOf('apk add'), 'clock bootstrap precedes signed HTTPS package checks')
+assert.ok(generated.includes('HOST_SSH_ADMISSION_PENDING') && generated.includes('sshd_config') && generated.indexOf('INCUDAL_SSH_ADMISSION:') < generated.indexOf('wg genkey'), 'default-only SSH admission runs after original preflight and before installer/tunnel state')
 assert.ok(generated.includes('chronyc waitsync') && generated.includes('flock -w 15'))
 assert.doesNotMatch(generated, /--allow-untrusted|--allow-unauthenticated|curl\s+-k|swapoff|security\.privileged.*true/)
 for (const osId of ['debian', 'ubuntu', 'alpine']) {
@@ -218,7 +239,7 @@ ${runner}`, false)
   assert.match(runPreflight().stdout, /INCUS_CHECK_FAILED/, 'inaccessible existing state is never guessed empty')
   console.log('PASS actual preflight distinguishes partial package installation from inaccessible Incus state')
 } finally { rmSync(directory, { recursive: true, force: true }) }
-for (const name of ['test-host-timezone.py', 'test-host-swap.py']) {
+for (const name of ['test-host-timezone.py', 'test-host-swap.py', 'test-host-ssh-admission.py']) {
   const python = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['../scripts/' + name], { encoding: 'utf8', windowsHide: true })
   assert.equal(python.status, 0, python.stdout + python.stderr)
   console.log(`${name}: ${python.stderr.trim()}`)

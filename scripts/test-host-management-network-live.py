@@ -108,6 +108,16 @@ try:
     positive = ns(0, ['python3', '-I', '-B', str(probe_script)], timeout=30)
     assert json.loads(positive.stdout)['result']['newUdpPathVerified'] is True
     checks = ['real WireGuard/pinned SSH/new UDP round trip']
+    # Reproduce a direction-dependent fresh tuple without changing the live
+    # gateway or host. An unconditional drop below must still reject the probe.
+    ns(0, ['nft', '-f', '-'], data='table inet incudal_probe_test {\n chain input {\n type filter hook input priority 0; policy accept;\n udp dport 51820 udp sport != 40774 ct state new counter drop;\n }\n}\n')
+    ns(1, ['python3', '-I', '-B', '-c', "import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.sendto(b'fresh-direction-fixture',('1.1.1.1',51820));s.close()"])
+    policy = json.loads(ns(0, ['nft', '-j', 'list', 'table', 'inet', 'incudal_probe_test']).stdout)
+    assert any(expression.get('counter', {}).get('packets', 0) > 0 for row in policy['nftables'] for expression in row.get('rule', {}).get('expr', [])), 'fresh host-first tuple must reproduce the blocked path'
+    assert json.loads(ns(0, ['python3', '-I', '-B', str(probe_script)], timeout=30).stdout)['result']['newUdpPathVerified'] is True
+    ns(0, ['ping', '-c', '1', '-W', '3', '10.253.252.2'])
+    ns(0, ['nft', 'delete', 'table', 'inet', 'incudal_probe_test'])
+    checks.append('gateway-first fresh UDP tuple passes the direction-dependent path; original tunnel retained')
     for direction, rule in [('input', 'udp dport 51820 udp sport != 40774 counter drop'), ('output', 'udp sport 51820 udp dport != 40774 counter drop')]:
         policy = 'table inet incudal_probe_test {\n chain ' + direction + ' {\n type filter hook ' + direction + ' priority 0; policy accept;\n ' + rule + ';\n }\n}\n'
         ns(0, ['nft', '-f', '-'], data=policy)

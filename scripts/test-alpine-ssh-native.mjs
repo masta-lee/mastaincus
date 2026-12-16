@@ -59,7 +59,7 @@ const received = []
 const sent = []
 const blocks = []
 try {
-  docker(['run', '-d', '--name', name, '-p', '127.0.0.1::2222', '-v', `${root}/server/templates/alpine-ssh-security.sh:/opt/alpine-ssh-security.sh:ro`, `alpine:${branch}`, 'sleep', '600'])
+  docker(['run', '-d', '--name', name, '-p', '127.0.0.1::2222', '-v', `${root}/server/templates/alpine-ssh-security.sh:/opt/alpine-ssh-security.sh:ro`, '-v', `${root}/server/templates/host-ssh-admission.py:/opt/host-ssh-admission.py:ro`, `alpine:${branch}`, 'sleep', '600'])
   const preflight = docker(['exec','-i',name,'sh','-s'],alpineSshPreflightScript)
   const actualArchitecture=docker(['exec',name,'uname','-m']).trim()
   assert.ok(['x86_64','aarch64'].includes(actualArchitecture))
@@ -91,7 +91,7 @@ try {
   }
   // The old revision must still pass the branch's original package trust keys.
   docker(['exec', '-i', name, 'sh', '-s'], `set -eu
-apk add --no-cache openrc openssh-server-common-openrc ca-certificates util-linux
+apk add --no-cache openrc openssh-server-common-openrc ca-certificates util-linux python3
 mkdir -p /opt/old-ssh
 for package in openssh-server openssh-server-common openssh-keygen; do
   [ ! -s "/opt/old-ssh/$package.apk" ] || continue
@@ -182,6 +182,23 @@ fi
   }))
   docker(['exec', name, 'sh', '-c', '. /opt/alpine-ssh-security.sh; alpine_ssh_listener_current'])
   const libraryReloaded = await connect(password); libraryReloaded.end()
+  nativePhase = 'ssh-admission'
+  const enrollmentId = randomUUID()
+  const policyBefore = docker(['exec', name, 'sshd', '-T']).trim().split('\n').sort()
+  assert.ok(policyBefore.includes('logingracetime 120'))
+  const admission = docker(['exec', '-i', name, 'sh', '-s'], `set -eu
+printf '%s' '${enrollmentId}' > /etc/incudal-onboarding-id
+mkdir -p '/root/.incudal-onboarding/${enrollmentId}'
+chmod 700 /root/.incudal-onboarding '/root/.incudal-onboarding/${enrollmentId}'
+python3 -I -B /opt/host-ssh-admission.py '${enrollmentId}'
+`)
+  assert.match(admission, /^INCUDAL_SSH_ADMISSION:ready$/m)
+  const policyAfter = docker(['exec', name, 'sshd', '-T']).trim().split('\n').sort()
+  assert.deepEqual(policyAfter, policyBefore.map(line => line === 'logingracetime 120' ? 'logingracetime 30' : line).sort(),
+    'only the unconfigured authentication waiting time may change')
+  const admissionConnection = await connect(password); admissionConnection.end()
+  assert.ok(!echoClosed && !transferClosed, 'default repair preserves the original SSH and SFTP channels')
+  assert.match(docker(['exec', name, 'python3', '-I', '-B', '/opt/host-ssh-admission.py', enrollmentId]), /^INCUDAL_SSH_ADMISSION:ready$/m)
   for (const candidate of ['wrong-original-password', 'x'.repeat(300), 'x'.repeat(1024), '']) {
     await assert.rejects(connect(candidate), 'invalid credentials must be refused after patch')
   }

@@ -23,6 +23,65 @@ gateway = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gateway)
 
 
+class RegisteredSshScanTests(unittest.TestCase):
+    def line(self, algorithm, payload):
+        return b'10.253.240.2 ' + algorithm.encode() + b' ' + base64.b64encode(payload) + b'\n'
+
+    def pin(self, payload):
+        return 'SHA256:' + base64.b64encode(hashlib.sha256(payload).digest()).decode().rstrip('=')
+
+    def test_stops_after_the_exact_original_key_without_parallel_algorithm_probes(self):
+        original = self.line('ssh-ed25519', b'original-host-key')
+        with mock.patch.object(gateway.subprocess, 'run', return_value=types.SimpleNamespace(stdout=original)) as execute:
+            known = gateway.scan_registered_host(ipaddress.ip_address('10.253.240.2'), 22, self.pin(b'original-host-key'))
+        self.assertEqual(known, [original.decode().strip()])
+        self.assertEqual(execute.call_count, 1)
+        self.assertEqual(execute.call_args.args[0][-2:], ['ed25519', '10.253.240.2'])
+        self.assertLessEqual(execute.call_args.kwargs['timeout'], 6)
+
+    def test_can_find_original_rsa_identity_without_accepting_an_unrelated_ed25519_key(self):
+        reports = [self.line('ssh-ed25519', b'other-algorithm'), self.line('ssh-rsa', b'original-rsa')]
+        with mock.patch.object(gateway.subprocess, 'run', side_effect=[types.SimpleNamespace(stdout=r) for r in reports]) as execute:
+            known = gateway.scan_registered_host('10.253.240.2', 2222, self.pin(b'original-rsa'))
+        self.assertEqual(known, [reports[1].decode().strip()]); self.assertEqual(execute.call_count, 2)
+
+    def test_partial_nonmatching_reply_is_unconfirmed_and_never_grants_remote_authority(self):
+        replies = [b'', self.line('ssh-rsa', b'other-algorithm'), b'']
+        with mock.patch.object(gateway.subprocess, 'run', side_effect=[types.SimpleNamespace(stdout=r) for r in replies]) as execute:
+            with self.assertRaises(gateway.GatewayOperationError) as caught:
+                gateway.scan_registered_host('10.253.240.2', 22, self.pin(b'original-ed25519'))
+        self.assertEqual(caught.exception.code, 'GATEWAY_DNS_HOST_IDENTITY_UNCONFIRMED')
+        self.assertEqual(execute.call_count, 3)
+        self.assertTrue(all(call.args[0][0] == 'ssh-keyscan' for call in execute.call_args_list))
+
+    def test_complete_changed_identity_is_refused_without_any_ssh_command(self):
+        reports = [self.line(a, ('changed-' + a).encode()) for a in ['ssh-ed25519', 'ssh-rsa', 'ecdsa-sha2-nistp256']]
+        with mock.patch.object(gateway.subprocess, 'run', side_effect=[types.SimpleNamespace(stdout=r) for r in reports]) as execute:
+            with self.assertRaises(gateway.GatewayOperationError) as caught:
+                gateway.scan_registered_host('10.253.240.2', 22, self.pin(b'original-key'))
+        self.assertEqual(caught.exception.code, 'GATEWAY_DNS_HOST_IDENTITY_CHANGED')
+        self.assertEqual(execute.call_count, 3)
+        self.assertTrue(all(call.args[0][0] == 'ssh-keyscan' for call in execute.call_args_list))
+
+    def test_duplicate_exact_key_is_safe_and_malformed_reply_cannot_replace_it(self):
+        line = self.line('ssh-ed25519', b'original-key')
+        known = gateway.verified_host_scan(types.SimpleNamespace(stdout=line + line + b'10.253.240.2 ssh-rsa %invalid%\n'), self.pin(b'original-key'))
+        self.assertEqual(known, [line.decode().strip()])
+        with self.assertRaises(gateway.GatewayOperationError) as caught:
+            gateway.verified_host_scan(types.SimpleNamespace(stdout=b'10.253.240.2 ssh-rsa %invalid%\n'), self.pin(b'original-key'))
+        self.assertEqual(caught.exception.code, 'GATEWAY_DNS_HOST_IDENTITY_UNCONFIRMED')
+
+    def test_missing_and_timed_out_scans_remain_bounded_retryable_failures(self):
+        for timeout in [False, True]:
+            with self.subTest(timeout=timeout), mock.patch.object(gateway.subprocess, 'run',
+                    side_effect=gateway.subprocess.TimeoutExpired('ssh-keyscan', 6) if timeout else None,
+                    return_value=types.SimpleNamespace(stdout=b'')) as execute:
+                with self.assertRaises(gateway.GatewayOperationError) as caught:
+                    gateway.scan_registered_host('10.253.240.2', 22, self.pin(b'original-key'))
+            self.assertEqual(caught.exception.code, 'SSH_COMMAND_TIMEOUT' if timeout else 'GATEWAY_DNS_HOST_UNREACHABLE')
+            self.assertEqual(execute.call_count, 3)
+
+
 class MaintenanceCapabilityTests(unittest.TestCase):
     def test_complete_protected_pair_advertises_full_source_hashes(self):
         sources = {'host-security-maintenance.py': b'# apparmor module\n',
@@ -545,6 +604,133 @@ class ManagementPacketTests(unittest.TestCase):
         for length in range(28): self.assertIsNone(gateway.management_probe_packet(self.packet()[:length], '8.8.4.4', 51820, b'challenge'))
 
 
+class PinnedHostKeyTests(unittest.TestCase):
+    def setUp(self):
+        self.host = '10.253.240.2'; self.kind = 'ssh-ed25519'
+        raw = struct.pack('!I', len(self.kind)) + self.kind.encode() + struct.pack('!I', 32) + bytes([17]) * 32
+        self.key = base64.b64encode(raw).decode(); self.pin = 'SHA256:' + base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip('=')
+
+    def check(self, changes=None):
+        args = ['HOSTNAME', self.host, self.kind, self.key, self.pin]
+        for index, value in (changes or {}).items(): args[index] = value
+        # The same program runs with real argv; stdin avoids Windows' 32 KiB
+        # CreateProcess ceiling for the intentionally oversized key fixture.
+        program = "import json,sys\nsys.argv=['host-pin']+json.loads(sys.stdin.read())\n" + gateway.pinned_host_key_program(self.host, self.pin)
+        return gateway.subprocess.run([sys.executable, '-I', '-B', '-c', program], input=json.dumps(args).encode(), capture_output=True, timeout=3)
+
+    def test_original_key_authenticates_without_a_separate_unauthenticated_scan(self):
+        for reason in ['HOSTNAME', 'ADDRESS']:
+            result = self.check({0: reason}); self.assertEqual(result.returncode, 0)
+            self.assertEqual(result.stdout.decode().strip(), self.host + ' ' + self.kind + ' ' + self.key)
+
+    def test_order_lookup_never_grants_a_host_key(self):
+        result = self.check({0: 'ORDER', 1: '(none)', 2: '(none)', 3: '(none)', 4: '(none)'})
+        self.assertEqual(result.returncode, 0); self.assertEqual(result.stdout, b'')
+
+    def test_changed_address_key_fingerprint_or_type_never_authenticates(self):
+        for changes in [{0: 'unknown'}, {1: '10.253.240.3'}, {2: 'ssh-rsa'}, {2: 'ssh-ed25519 injected'},
+                        {3: 'invalid'}, {3: base64.b64encode(b'other-key').decode()}, {3: 'a' * 32769}, {4: 'SHA256:' + 'a' * 43}]:
+            result = self.check(changes); self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, b''); self.assertIn(b'INCUDAL_SSH_PIN_MISMATCH', result.stderr)
+
+
+class ManagementReadyTests(unittest.TestCase):
+    def setUp(self):
+        self.job = '11111111-1111-4111-8111-111111111111'; self.nonce = 'a' * 32
+        self.ready = {'nodeId': self.job, 'nonce': self.nonce, 'sourcePort': 41000}
+
+    def line(self, changes=None):
+        return b'INCUDAL_UDP_READY:' + json.dumps({**self.ready, **(changes or {})}).encode() + b'\n'
+
+    def test_only_original_ssh_bound_nonce_and_a_new_port_can_prime(self):
+        self.assertEqual(gateway.management_probe_ready(self.line(), self.job, self.nonce, 40774), 41000)
+        for change in [{'nodeId': 'other'}, {'nonce': 'b' * 32}, {'sourcePort': 40774}, {'sourcePort': 0},
+                       {'sourcePort': 65536}, {'sourcePort': True}, {'sourcePort': '41000'}, {'extra': True}]:
+            with self.assertRaises(ValueError): gateway.management_probe_ready(self.line(change), self.job, self.nonce, 40774)
+        for line in [self.line()[:-1], b'other:' + self.line(), b'INCUDAL_UDP_READY:{}\n',
+                     b'INCUDAL_UDP_READY:' + b' ' * 512 + b'\n', b'INCUDAL_UDP_READY:{"sourcePort":1,"sourcePort":2}\n']:
+            with self.assertRaises(ValueError): gateway.management_probe_ready(line, self.job, self.nonce, 40774)
+
+
+class ManagementProcessTests(unittest.TestCase):
+    def run_child(self, program, callback=lambda _line: None, timeout=3):
+        return gateway.management_probe_process([sys.executable, '-I', '-B', '-c', program], callback, timeout)
+
+    def test_readiness_is_delivered_while_original_ssh_process_is_still_running(self):
+        seen = []
+        result = self.run_child("import time;print('INCUDAL_UDP_READY:{}',flush=True);time.sleep(.1);print('receipt')", seen.append)
+        self.assertEqual([line.replace(b'\r\n', b'\n') for line in seen], [b'INCUDAL_UDP_READY:{}\n']); self.assertEqual(result.stdout.replace(b'\r\n', b'\n'), b'receipt\n'); self.assertEqual(result.returncode, 0)
+
+    def test_error_before_readiness_remains_a_failed_probe(self):
+        seen = []
+        result = self.run_child("import sys;print('INCUDAL_ERROR:HARDENING_KERNEL_UDP_PATH_UNVERIFIED');sys.exit(1)", seen.append)
+        self.assertEqual(seen, []); self.assertEqual(result.returncode, 1)
+        self.assertIn(b'HARDENING_KERNEL_UDP_PATH_UNVERIFIED', result.stdout)
+
+    def test_malformed_readiness_stops_only_its_own_probe(self):
+        def reject(_line): raise ValueError('invalid UDP probe readiness')
+        with self.assertRaisesRegex(ValueError, 'invalid UDP probe readiness'):
+            self.run_child("import time;print('INCUDAL_UDP_READY:{}',flush=True);time.sleep(20)", reject)
+
+    def test_bounded_stdout_stderr_and_timeout_cannot_fake_success(self):
+        for program in ["print('x'*513)", "print('first');print('x'*2049)",
+                        "import sys;sys.stderr.write('x'*2049)"]:
+            with self.assertRaises(ValueError): self.run_child(program)
+        with self.assertRaises(gateway.GatewayOperationError) as error:
+            self.run_child('import time;time.sleep(20)', timeout=.05)
+        self.assertEqual(error.exception.code, 'SSH_COMMAND_TIMEOUT')
+
+
+class ManagementNetworkTests(unittest.TestCase):
+    def setUp(self):
+        self.job = '11111111-1111-4111-8111-111111111111'; self.peer = base64.b64encode(bytes([11]) * 32).decode()
+        self.nonce = 'a' * 32; self.response_nonce = 'b' * 32; self.original_port = 40774; self.source_port = 41000
+        self.mode = 'proof'; self.sent = []; self.started = gateway.threading.Event(); self.responded = gateway.threading.Event(); self.emitted = False
+        class Capture:
+            def settimeout(_self, _timeout): pass
+            def sendto(_self, data, address):
+                self.sent.append((data, address)); payload = data[8:]
+                if payload == ('incudal-management-start-v1:' + self.nonce).encode(): self.started.set()
+                if payload == ('incudal-management-response-v1:' + self.response_nonce).encode(): self.responded.set()
+            def recvfrom(_self, _limit):
+                if self.mode == 'proof' and self.started.is_set() and not self.emitted:
+                    self.emitted = True
+                    return ManagementPacketTests().packet(sport=self.source_port, token=('incudal-management-probe-v1:' + self.nonce).encode()), ('8.8.4.4', 0)
+                gateway.time.sleep(.01); raise gateway.socket.timeout()
+            def close(_self): pass
+        self.capture = Capture()
+        def wg_command(*args):
+            return {'endpoints': self.peer + '\t8.8.4.4:40774', 'listen-port': '51820', 'public-key': self.peer}[args[-1]]
+        for fixture in [mock.patch.object(gateway, 'run', side_effect=wg_command),
+                        mock.patch.object(gateway, 'read_protected_state', return_value=b'fixture original helper'),
+                        mock.patch.object(gateway.os, 'urandom', side_effect=[bytes.fromhex(self.nonce), bytes.fromhex(self.response_nonce)]),
+                        mock.patch.object(gateway.socket, 'socket', return_value=self.capture),
+                        mock.patch.object(gateway, 'management_probe_process', side_effect=self.process)]:
+            fixture.start(); self.addCleanup(fixture.stop)
+
+    def process(self, arguments, on_ready):
+        self.assertIn('StrictHostKeyChecking=yes', arguments); self.assertIn('root@10.253.240.6', arguments)
+        ready = {'nodeId': self.job, 'nonce': self.nonce, 'sourcePort': self.source_port}
+        on_ready(b'INCUDAL_UDP_READY:' + json.dumps(ready).encode() + b'\n')
+        self.assertTrue(self.started.wait(1), 'gateway must prime the fresh tuple over the authenticated readiness')
+        if self.mode == 'proof': self.assertTrue(self.responded.wait(1))
+        receipt = {**ready, 'listenPortPinned': True, 'udpRoundTripVerified': True}
+        return gateway.subprocess.CompletedProcess(arguments, 0, self.job.encode() + b'\n' + json.dumps(receipt).encode(), b'')
+
+    def test_gateway_first_flow_still_requires_a_real_inbound_challenge_and_reply(self):
+        gateway.probe_host_network(self.job, '10.253.240.6', self.peer, pathlib.Path('/root/fixture-known-hosts'), 22)
+        self.assertTrue(self.responded.is_set()); self.assertEqual(len(self.sent), 2)
+        for data, address in self.sent:
+            self.assertEqual(address, ('8.8.4.4', 41000)); self.assertEqual(struct.unpack('!HHHH', data[:8])[:2], (51820, 41000))
+        self.assertNotEqual(self.sent[0][0][8:], self.sent[1][0][8:], 'priming is never the successful response')
+
+    def test_readiness_priming_and_a_forged_receipt_cannot_replace_the_new_udp_path(self):
+        self.mode = 'only-start'
+        with self.assertRaises(gateway.GatewayOperationError) as error:
+            gateway.probe_host_network(self.job, '10.253.240.6', self.peer, pathlib.Path('/root/fixture-known-hosts'), 22)
+        self.assertEqual(error.exception.code, 'HARDENING_KERNEL_UDP_PATH_UNVERIFIED'); self.assertFalse(self.responded.is_set())
+
+
 class EndpointSeedTests(unittest.TestCase):
     def setUp(self):
         self.job = '11111111-1111-4111-8111-111111111111'
@@ -584,9 +770,18 @@ class EndpointSeedTests(unittest.TestCase):
 
     def test_fresh_original_connection_is_not_changed(self):
         self.handshake = 999
+        self.endpoint = '8.8.4.4:40774'
         self.assertFalse(self.seed()['endpointSeeded'])
         self.assertFalse(any(args[:2] == ('wg', 'set') for args in self.commands))
         gateway.socket.socket.assert_not_called()
+
+    def test_fresh_handshake_with_previous_public_address_is_reconnected(self):
+        self.handshake = 999
+        self.endpoint = '8.8.8.8:40774'
+        self.assertTrue(self.seed()['endpointSeeded'])
+        self.assertEqual(self.endpoint, '8.8.4.4:40774')
+        self.assertEqual(sum(args[:2] == ('wg', 'set') for args in self.commands), 1)
+        self.assertFalse(any('remove' in args or 'private-key' in args for args in self.commands))
 
     def test_expired_or_invalid_requests_do_not_touch_runtime(self):
         for change in [{'expiresAt': 1000000}, {'expiresAt': 1060001}, {'expiresAt': True}, {'listenPort': 0}, {'listenPort': 65536},
@@ -721,10 +916,12 @@ class CertificateProbeTests(unittest.TestCase):
                 with mock.patch.object(gateway.sys,'stdin',types.SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode()))):
                     value=gateway.probe_host(job,control)
                 self.assertEqual(value['serverCertificate'],certificate);self.assertTrue(value['sshIdentityVerified'])
-                self.assertEqual(len(calls),2)
+                self.assertEqual(len(calls),1)
+                self.assertFalse(any(args[0]=='ssh-keyscan' for args in calls))
+                self.assertTrue(any(value.startswith('KnownHostsCommand=') for value in calls[0]))
                 with mock.patch.object(gateway.sys,'stdin',types.SimpleNamespace(buffer=io.BytesIO(json.dumps({**request,'nodePublicKey':base64.b64encode(bytes([8])*32).decode()}).encode()))):
                     with self.assertRaises(gateway.GatewayOperationError):gateway.probe_host(job,control)
-                self.assertEqual(len(calls),2,'wrong peer rejected before SSH/certificate read')
+                self.assertEqual(len(calls),1,'wrong peer rejected before SSH/certificate read')
                 with mock.patch.object(gateway.sys,'stdin',types.SimpleNamespace(buffer=io.BytesIO(json.dumps({**request,'serverCertificate':False}).encode()))):
                     with self.assertRaises(ValueError):gateway.probe_host(job,control)
 

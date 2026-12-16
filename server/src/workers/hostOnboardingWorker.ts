@@ -7,10 +7,10 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '../db/prisma.js'
 import { guestProtectionReady } from '../lib/guest-network-protection.js'
 import { hostProvisioningToolsReady } from '../lib/host-provisioning-tools.js'
-import { hardeningReason } from '../lib/security-hardening.js'
+import { hardeningReason, type HardeningState } from '../lib/security-hardening.js'
 import { createLog } from '../db/logs.js'
 import { readOnboardingCredentials } from '../lib/onboarding-credentials.js'
-import { ONBOARDING_RETRY_CODES, canAutomaticallyResumeOnboarding } from '../lib/onboarding-retry.js'
+import { ONBOARDING_RETRY_CODES, canAutomaticallyResumeOnboarding, onboardingFailureCode } from '../lib/onboarding-retry.js'
 import { OnboardingError, shellQuote as q, onboardingPanelOrigin, type OnboardingDefaults, type OnboardingCredentials } from '../lib/host-onboarding.js'
 import { connectOnboardingSsh, gatewayConfigured, sshExec, seedGatewayHostEndpoint } from '../services/onboarding-ssh.js'
 import { lockOnboardingLifecycle, processOnboardingRetirements, inspectCurrentOnboardingSystem, enrollOnboardingGateway, readPeerRetirement } from '../services/onboarding-lifecycle.js'
@@ -24,6 +24,7 @@ import { lockHostGroups, resolveHostGroups } from '../services/host-groups.js'
 import { queueHostGatewayDns } from '../services/host-gateway-dns.js'
 import { hardenExistingHost } from '../services/security-hardening-queue.js'
 import { finishSecureOnboarding } from '../services/onboarding-security-gate.js'
+import { recoverFailedHostOnboarding } from '../services/onboarding-auto-recovery.js'
 import { prepareAutomaticHostMaintenance, resumeAutomaticHostMaintenance } from '../services/host-security-maintenance.js'
 import { assertOnboardingAuthority, assertOnboardingLease } from '../services/onboarding-authority.js'
 import { NATIVE_VALIDATED_MAINTENANCE_RECIPES } from '../lib/host-maintenance-plan.js'
@@ -44,11 +45,18 @@ export async function claimHostOnboardingNode() {
     const rows = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM host_onboarding_nodes n
       WHERE deleted_at IS NULL AND (status = 'queued' AND
-        (step = 'hardening' OR error_code IS NULL OR error_code NOT IN (${Prisma.join([...ONBOARDING_RETRY_CODES])}) OR
+        (error_code IS NULL OR (step <> 'hardening' AND error_code NOT IN (${Prisma.join([...ONBOARDING_RETRY_CODES])})) OR
           n.updated_at <= (NOW() AT TIME ZONE 'UTC') -
-            (LEAST(300, 15 * POWER(2, LEAST(GREATEST(attempt - 1, 0), 5))) * INTERVAL '1 second')) AND
+            ((CASE WHEN step = 'hardening' THEN 15 ELSE LEAST(300, 15 * POWER(2, LEAST(GREATEST(attempt - 1, 0), 5))) END) * INTERVAL '1 second')) AND
         (step <> 'hardening' OR EXISTS (SELECT 1 FROM hosts h WHERE h.id = host_id AND
-          (h.security_hardening->>'nextCheckAt' IS NULL OR h.security_hardening->>'nextCheckAt' <= ${new Date().toISOString()} OR
+          (n.error_code = 'HARDENING_READ_ONLY_RECOVERY' OR h.security_hardening->>'nextCheckAt' IS NULL OR h.security_hardening->>'nextCheckAt' <= ${new Date().toISOString()} OR
+            (h.security_hardening->>'status' = 'retry' AND h.status = 'online' AND NOT h.pool_faulted AND NOT h.public_ip_sync_blocked AND
+              h.security_hardening->'leaseToken' IS NULL AND h.security_hardening->'leaseUntil' IS NULL AND
+              COALESCE(h.security_hardening->'incusCompat'->>'phase','verified') = 'verified' AND
+              (h.security_hardening->'maintenance' IS NULL OR h.security_hardening->'maintenance' = 'null'::jsonb OR
+                h.security_hardening->'maintenance'->>'phase' IN ('verified','aborted')) AND
+              n.updated_at <= (NOW() AT TIME ZONE 'UTC') - INTERVAL '60 seconds' AND
+              EXISTS (SELECT 1 FROM host_agents a WHERE a.host_id = h.id AND a.enabled AND a.last_seen_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '90 seconds')) OR
             (h.security_hardening->>'status' = 'needs-maintenance' AND
               h.security_hardening->'diagnostic'->>'reason' = 'HARDENING_NATIVE_ACCEPTANCE_REQUIRED' AND
               COALESCE(h.security_hardening->'maintenance'->>'phase', 'aborted') IN ('verified', 'aborted') AND
@@ -76,9 +84,12 @@ export async function claimHostOnboardingNode() {
     const claimed = await tx.hostOnboardingNode.update({ where: { id: current.id }, data: {
       status: 'running', leaseToken: randomUUID(), leaseUntil: new Date(Date.now() + 60000),
       attempt: current.status === 'queued' && current.step !== 'hardening' ? { increment: 1 } : undefined,
-      startedAt: current.startedAt || new Date(), errorCode: null
+      startedAt: current.startedAt || new Date(), errorCode: current.errorCode === 'HARDENING_READ_ONLY_RECOVERY' ? current.errorCode : null
     }, include: { batch: true, host: true } })
-    return { ...claimed, installerRestartAllowed: current.status === 'queued' && !current.startedAt && !current.errorCode }
+    const previous = claimed.host?.securityHardening as Partial<HardeningState> | null
+    const oldRetry = current.step === 'hardening' && previous?.status === 'retry' &&
+      Boolean(previous.nextCheckAt && Date.parse(previous.nextCheckAt) > Date.now()) && !previous.leaseToken && !previous.leaseUntil
+    return { ...claimed, hardeningInspectOnly: oldRetry || ['HARDENING_READ_ONLY_RECOVERY', 'HARDENING_CHECK_FAILED'].includes(current.errorCode || ''), installerRestartAllowed: current.status === 'queued' && !current.startedAt && !current.errorCode }
   })
 }
 
@@ -89,10 +100,10 @@ export const onboardingHardeningDependencies = {
 /** Both first installation and a recovered lease use this same completion
  * path. Finishing consumes the current full receipt, never a partial boot. */
 export async function continueHostOnboardingHardening(nodeId: string, leaseToken: string, hostId: number,
-  interrupted = () => false, deps = onboardingHardeningDependencies) {
+  interrupted = () => false, deps = onboardingHardeningDependencies, options: { inspectOnly?: boolean } = {}) {
   const lease = { nodeId, leaseToken }
   await deps.resume(hostId, undefined, lease)
-  await deps.harden(hostId, undefined, lease)
+  await deps.harden(hostId, undefined, lease, options)
   await deps.prepare(hostId, undefined, lease)
   if (interrupted()) throw new OnboardingError('WORKER_INTERRUPTED')
   await deps.finish(nodeId, leaseToken, hostId)
@@ -140,7 +151,7 @@ async function runNode(node: NonNullable<Awaited<ReturnType<typeof claimHostOnbo
   try {
     if (node.step === 'hardening' && node.hostId !== null) {
       await checkpoint('hardening')
-      await continueHostOnboardingHardening(node.id, node.leaseToken!, node.hostId, () => stopped || lostLease)
+      await continueHostOnboardingHardening(node.id, node.leaseToken!, node.hostId, () => stopped || lostLease, undefined, { inspectOnly: node.hardeningInspectOnly })
       await queueHostGatewayDns(node.batch.createdById, node.id).catch(() => {})
       await createLog(node.batch.createdById, 'host', 'host.onboarding.complete', `Onboarded host "${node.name}" after automatic security verification`, 'success')
       return
@@ -336,8 +347,7 @@ async function runNode(node: NonNullable<Awaited<ReturnType<typeof claimHostOnbo
     await queueHostGatewayDns(node.batch.createdById, node.id).catch(() => {})
     await createLog(node.batch.createdById, 'host', 'host.onboarding.complete', `Onboarded host "${node.name}" via management tunnel`, 'success')
   } catch (error) {
-    const code = error instanceof Error && /^POOL_DISK_/.test(error.message) ? 'POOL_DISK_ISOLATION_PENDING' : error instanceof OnboardingError ? error.code : error instanceof Error &&
-      /^(?:HARDENING_[A-Z_]+|WORKER_INTERRUPTED)$/.test(error.message) ? error.message : 'ONBOARDING_STEP_FAILED'
+    const code = onboardingFailureCode(error, currentStep)
     // During shutdown, leave the durable job resumable. The detached remote
     // installer keeps running; its PID/exit files prevent duplicate installs.
     if (!stopped && !lostLease && code !== 'WORKER_INTERRUPTED') {
@@ -363,6 +373,7 @@ async function tick() {
   try {
     await prisma.hostOnboardingNode.updateMany({ where: { credentialsExpireAt: { lt: new Date() }, credentialsEncrypted: { not: null } }, data: { credentialsEncrypted: null } })
     if (!gatewayConfigured()) return
+    await recoverFailedHostOnboarding()
     const cleanup = processOnboardingRetirements()
     active.add(cleanup)
     try { await cleanup } finally { active.delete(cleanup) }

@@ -11,6 +11,7 @@ const { prisma, closePrismaDatabase } = await import('../src/db/prisma.js')
 const { claimHostOnboardingNode, continueHostOnboardingHardening } = await import('../src/workers/hostOnboardingWorker.js')
 const { hardenExistingHost, processSecurityHardeningQueue } = await import('../src/services/security-hardening-queue.js')
 const { prepareAutomaticHostMaintenance, resumeAutomaticHostMaintenance, hostMaintenanceDependencies } = await import('../src/services/host-security-maintenance.js')
+const { recoverFailedHostOnboarding } = await import('../src/services/onboarding-auto-recovery.js')
 const { finishSecureOnboarding } = await import('../src/services/onboarding-security-gate.js')
 const { hardeningIdentityHash } = await import('../src/lib/hardening-identity.js')
 const { hardeningPublicView } = await import('../src/lib/hardening-view.js')
@@ -101,6 +102,7 @@ async function create(architecture: 'x86_64' | 'aarch64') {
   return { ...host, stock }
 }
 async function cycle(id: number) {
+  await prisma.hostOnboardingNode.updateMany({ where: { hostId: id, status: 'queued' }, data: { updatedAt: new Date(Date.now() - 61000) } })
   const node = await claimHostOnboardingNode()
   assert.equal(node?.hostId, id, 'the durable maintenance owner must be claimed first')
   const lease = { nodeId: node!.id, leaseToken: node!.leaseToken! }
@@ -161,6 +163,7 @@ try {
   assert.equal((await prisma.hostOnboardingNode.findUniqueOrThrow({where:{id:secondNode.id}})).attempt, secondNode.attempt)
   // A lost process lease cannot be reused; the valid newly claimed owner proceeds.
   await due(first.id)
+  await prisma.hostOnboardingNode.updateMany({ where: { hostId: first.id, status: 'queued' }, data: { updatedAt: new Date(Date.now() - 61000) } })
   const lost = await claimHostOnboardingNode()
   assert.equal(lost?.hostId, first.id)
   assert.equal(lost?.attempt, 0, 'hardening continuation is not an installation failure attempt')
@@ -268,6 +271,83 @@ try {
   assert.equal(remotes.get(second.id)!.reboots, rebootsBefore, 'fresh reinspection of active AppArmor must not reboot again')
   await second.stock(1)
   console.log('PASS old ARM native-acceptance hold with future retry time automatically reinspects, completes and becomes saleable; no repeated reboot')
+
+  // A legacy temporary failure used a 30-minute deadline. Wake it after one
+  // minute for inspection, while refusing a still-owned host lease.
+  const legacyRetry = { ...await state(first.id), status:'retry', error:'HARDENING_CHECK_FAILED',
+    nextCheckAt:new Date(Date.now()+30*60000).toISOString() }
+  await prisma.hostAgent.update({where:{hostId:first.id},data:protectedAgentFixture()})
+  await prisma.hostOnboardingNode.update({where:{hostId:first.id},data:{status:'queued',step:'hardening',errorCode:'HARDENING_ONBOARDING_PENDING',
+    completedAt:null,updatedAt:new Date(Date.now()-61000)}})
+  await prisma.host.update({where:{id:first.id},data:{securityHardening:{...legacyRetry,leaseToken:randomUUID(),leaseUntil:new Date(Date.now()+600000).toISOString()}}})
+  assert.equal(await claimHostOnboardingNode(),null,'a legacy deadline never overrides a live original host lease')
+  await prisma.host.update({where:{id:first.id},data:{securityHardening:legacyRetry}})
+  const oldRetryClaim=await claimHostOnboardingNode()
+  assert.equal(oldRetryClaim?.hostId,first.id);assert.equal(oldRetryClaim?.hardeningInspectOnly,true)
+  const originalReboots=remotes.get(first.id)!.reboots
+  await continueHostOnboardingHardening(oldRetryClaim!.id,oldRetryClaim!.leaseToken!,first.id,()=>false,{
+    resume:(id,_deps,enrollment)=>resumeAutomaticHostMaintenance(id,maintenance,enrollment),
+    harden:(id,_deps,enrollment,options)=>hardenExistingHost(id,{...security,host:async(...args)=>{
+      assert.equal(args[2],false,'an old queued failure must inspect before resuming any update')
+      return inspect(args[0],args[1],args[2],args[3])
+    }},enrollment,options),
+    prepare:(id,_deps,enrollment)=>prepareAutomaticHostMaintenance(id,maintenance,enrollment),finish:finishSecureOnboarding
+  },{inspectOnly:oldRetryClaim!.hardeningInspectOnly})
+  assert.equal((await prisma.hostOnboardingNode.findUniqueOrThrow({where:{hostId:first.id}})).status,'succeeded')
+  assert.equal(remotes.get(first.id)!.reboots,originalReboots,'recovered healthy enrollment never reboots again')
+  console.log('PASS legacy long retry deadline wakes read-only and completes after one minute; live host leases and original boot remain protected')
+
+  const ineligible: number[] = []
+  for (let i=0; i<8; i++) {
+    const older = await create('x86_64'); ineligible.push(older.id)
+    await prisma.host.update({where:{id:older.id},data:{managementSshPort:2222}})
+    await prisma.hostOnboardingNode.update({where:{hostId:older.id},data:{status:'failed',step:'hardening',
+      errorCode:'ONBOARDING_STEP_FAILED',completedAt:new Date(),updatedAt:new Date(Date.now()-120000)}})
+  }
+  const beforeRecovery = [await state(first.id), await state(second.id)]
+  const originalNode = await prisma.hostOnboardingNode.findUniqueOrThrow({ where: { hostId: first.id } })
+  const credentials = 'retained-encrypted-credentials-fixture'
+  for (const id of [first.id, second.id]) await prisma.hostAgent.update({ where: { hostId: id }, data: protectedAgentFixture() })
+  await prisma.hostOnboardingNode.update({ where: { hostId: first.id }, data: { status: 'failed', step: 'hardening',
+    errorCode: 'GATEWAY_RECOVERY_BUSY', completedAt: new Date(), credentialsEncrypted: credentials, updatedAt: new Date(Date.now() - 61000) } })
+  await prisma.hostOnboardingNode.update({ where: { hostId: second.id }, data: { status: 'failed', step: 'hardening',
+    errorCode: 'ONBOARDING_STEP_FAILED', completedAt: new Date(), updatedAt: new Date(Date.now() - 61000) } })
+  await prisma.host.update({ where: { id: second.id }, data: { managementSshPort: 2222 } })
+  assert.equal(await recoverFailedHostOnboarding(), 0, 'the first page of older changed identities is inspected without rewriting it')
+  assert.equal(await recoverFailedHostOnboarding(), 1, 'a later original installed host is recovered; older ineligible pages cannot starve it')
+  assert.equal(await prisma.hostOnboardingNode.count({where:{hostId:{in:ineligible},status:'failed'}}),8,'all changed original identities stay refused')
+  const recoveredNode = await prisma.hostOnboardingNode.findUniqueOrThrow({ where: { hostId: first.id } })
+  assert.equal(recoveredNode.status, 'queued'); assert.equal(recoveredNode.errorCode, 'HARDENING_READ_ONLY_RECOVERY')
+  assert.equal(recoveredNode.attempt, originalNode.attempt); assert.equal(recoveredNode.credentialsEncrypted, credentials)
+  assert.equal((await prisma.hostOnboardingNode.findUniqueOrThrow({ where: { hostId: second.id } })).status, 'failed')
+  assert.deepEqual([await state(first.id), await state(second.id)], beforeRecovery, 'automatic recovery cannot rewrite either host stock/security receipt')
+  await prisma.hostOnboardingNode.update({ where: { id: recoveredNode.id }, data: { updatedAt: new Date(Date.now() - 61000) } })
+  const recoveryClaim = await claimHostOnboardingNode()
+  assert.equal(recoveryClaim?.id, recoveredNode.id); assert.equal(recoveryClaim?.hardeningInspectOnly, true)
+  let inspectedReadOnly = false
+  await continueHostOnboardingHardening(recoveryClaim!.id, recoveryClaim!.leaseToken!, first.id, () => false, {
+    resume: (id, _deps, enrollment) => resumeAutomaticHostMaintenance(id, maintenance, enrollment),
+    harden: (id, _deps, enrollment, options) => hardenExistingHost(id, { ...security, host: async (...args) => {
+      assert.equal(args[2], false, 'old failed enrollment performs a fresh read-only probe even with a valid previous receipt')
+      inspectedReadOnly = true; return inspect(args[0], args[1], args[2], args[3])
+    } }, enrollment, options),
+    prepare: (id, _deps, enrollment) => prepareAutomaticHostMaintenance(id, maintenance, enrollment), finish: finishSecureOnboarding
+  }, { inspectOnly: recoveryClaim!.hardeningInspectOnly })
+  assert.equal(inspectedReadOnly, true)
+  assert.equal((await prisma.hostOnboardingNode.findUniqueOrThrow({ where: { hostId: first.id } })).status, 'succeeded')
+  const completedRecoveryNode = await prisma.hostOnboardingNode.findUniqueOrThrow({ where: { hostId: first.id } })
+  const liveRecoveryLease = randomUUID()
+  await prisma.hostOnboardingNode.update({ where: { hostId: first.id }, data: { status: 'failed', errorCode: 'GATEWAY_RECOVERY_BUSY',
+    leaseToken: liveRecoveryLease, leaseUntil: new Date(Date.now() + 60000), updatedAt: new Date(Date.now() - 61000) } })
+  for (let i = 0; i < 3; i++) assert.equal(await recoverFailedHostOnboarding(), 0, 'a failed node with an unexpired original lease must not be reclaimed')
+  assert.equal((await prisma.hostOnboardingNode.findUniqueOrThrow({ where: { hostId: first.id } })).leaseToken, liveRecoveryLease)
+  await prisma.hostOnboardingNode.update({ where: { hostId: first.id }, data: { leaseUntil: null } })
+  for (let i = 0; i < 3; i++) assert.equal(await recoverFailedHostOnboarding(), 0, 'an unknown original node lease must not be cleared')
+  await prisma.hostOnboardingNode.update({ where: { hostId: first.id }, data: { status: completedRecoveryNode.status,
+    errorCode: completedRecoveryNode.errorCode, leaseToken: completedRecoveryNode.leaseToken, leaseUntil: completedRecoveryNode.leaseUntil } })
+  await prisma.host.update({ where: { id: second.id }, data: { managementSshPort: 22 } })
+  console.log('PASS original failed enrollment automatically reinspects and finishes; changed identity refuses recovery and healthy receipts/credentials/attempts stay intact')
+
 } finally {
   await prisma.log.deleteMany({ where: { userId: owner.id } })
   await prisma.host.deleteMany({ where: { id: { in: hosts } } })

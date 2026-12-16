@@ -352,6 +352,7 @@
     "test:onboarding-gateway-endpoint": "node --import tsx scripts/test-onboarding-gateway-endpoint.ts",
     "test:onboarding-peer-allocation": "python ../scripts/test-onboarding-gateway.py GatewayTests.test_address_selection_preserves_first_free_and_full_occupied_ranges",
     "test:onboarding-maintenance-errors": "python ../scripts/test-onboarding-gateway.py MaintenanceCapabilityTests",
+    "test:onboarding-ssh-scan": "python ../scripts/test-onboarding-gateway.py RegisteredSshScanTests",
     "test:host-management-network": "node --import tsx scripts/test-host-management-network.ts",
     "test:host-management-network-live": "python ../scripts/test-host-management-network-live.py",
     "test:host-gateway-dns-integration": "node --import tsx scripts/test-host-gateway-dns-integration.ts",

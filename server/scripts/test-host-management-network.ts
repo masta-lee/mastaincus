@@ -70,7 +70,7 @@ try {
   for (const field of ['endpointSeedVersion', 'listenPortProtocolVersion', 'managementNetworkProbeVersion']) for (const value of [0, true, '1']) {
     checks++; assert.throws(() => validateGatewayResponse({ ...base, [field]: value }, 'gateway.example.com:51820', 'gateway.example.com'), /GATEWAY_RESPONSE_INVALID/)
   }
-  for (const [file, suite] of [['test-host-gateway-dns.py', 'PortStateTests'], ['test-onboarding-gateway.py', 'EndpointSeedTests'], ['test-onboarding-gateway.py', 'ManagementPacketTests']]) {
+  for (const [file, suite] of [['test-host-gateway-dns.py', 'PortStateTests'], ['test-onboarding-gateway.py', 'EndpointSeedTests'], ['test-onboarding-gateway.py', 'ManagementPacketTests'], ['test-onboarding-gateway.py', 'PinnedHostKeyTests'], ['test-onboarding-gateway.py', 'ManagementReadyTests'], ['test-onboarding-gateway.py', 'ManagementProcessTests'], ['test-onboarding-gateway.py', 'ManagementNetworkTests']]) {
     const result = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['../scripts/' + file, suite], { encoding: 'utf8', windowsHide: true, timeout: 30000 })
     equal(result.status, 0, result.stdout + result.stderr); console.log(`${file} ${suite}: ${result.stderr.trim()}`)
   }

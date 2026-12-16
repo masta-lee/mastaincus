@@ -8660,6 +8660,8 @@ onboarding: {
             "INSTALL_BUSY": "The original installer is still running. Setup will wait for its result without starting another installation.",
             "HOST_SWAP_PENDING": "Swap preparation is still pending. Setup will resume after the current operation finishes and preserve existing swap.",
             "HOST_DEPENDENCIES_PENDING": "System dependencies are not ready. Setup will resume automatically when the package manager or repository is available.",
+            "ONBOARDING_DATABASE_BUSY": "Controller busy. Retrying automatically.",
+            "HOST_SSH_ADMISSION_PENDING": "SSH admission needs verification. Retrying automatically.",
             "HOST_TIME_SYNC_PENDING": "Time synchronization is not ready and will retry automatically. No manual timezone or clock setup is needed.",
             "HOST_BBR_PENDING": "The kernel supports BBR, but its configuration is not active yet. Setup will check and apply it again automatically.",
             "HOST_BOOTSTRAP_CONFLICT": "A setup file conflicts with the expected configuration. The original file was preserved; check the failed step in this onboarding task.",

@@ -8733,6 +8733,8 @@ onboarding: {
             "INSTALL_BUSY": "原安装进程仍在运行，程序会等待它结束后自动读取结果，不会重复安装。",
             "HOST_SWAP_PENDING": "交换空间准备尚未完成，程序会等待当前操作结束后自动续接，保留已有交换空间。",
             "HOST_DEPENDENCIES_PENDING": "系统依赖尚未准备完成，程序会等待包管理器或软件源恢复后自动继续。",
+            "ONBOARDING_DATABASE_BUSY": "主控暂忙，自动重试中。",
+            "HOST_SSH_ADMISSION_PENDING": "SSH 接入待复核，自动重试中。",
             "HOST_TIME_SYNC_PENDING": "时间同步尚未就绪，程序会自动重试；不需要手动配置时区或校时。",
             "HOST_BBR_PENDING": "内核支持 BBR，但配置尚未生效，程序会自动重新检查并应用。",
             "HOST_BOOTSTRAP_CONFLICT": "系统准备文件与预期不符，已保留原文件并停止覆盖；请查看该接入任务的失败步骤。",
