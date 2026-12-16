@@ -153,6 +153,7 @@ export function hardeningFailure(error: unknown): HardeningCheck {
   // The restricted gateway already distinguishes the original host pin
   // from a missing SSH reply. Preserve that distinction in the durable receipt.
   if (message === 'GATEWAY_DNS_HOST_IDENTITY_CHANGED') return { status: 'needs-maintenance', reason: 'HARDENING_IDENTITY_CHANGED' }
+  if (message === 'GATEWAY_DNS_MANAGEMENT_AUTH_REQUIRED') return { status: 'needs-maintenance', reason: 'SSH_AUTH_FAILED' }
   if (message === 'GATEWAY_DNS_HOST_IDENTITY_UNCONFIRMED') return { status: 'retry', reason: 'HARDENING_SSH_IDENTITY_PENDING' }
   if (['GATEWAY_DNS_HOST_UNREACHABLE', 'GATEWAY_RECOVERY_HOST_UNREACHABLE'].includes(message)) return { status: 'retry', reason: 'HARDENING_OFFLINE' }
   if (message === 'GATEWAY_RECOVERY_BUSY') return { status: 'retry', reason: 'HARDENING_REMOTE_BUSY' }
@@ -160,7 +161,7 @@ export function hardeningFailure(error: unknown): HardeningCheck {
   const privilegeReason = privilegeReasons.find(reason => reason === code) || privilegeReasons.find(reason => reason === message)
   if (privilegeReason) return { status: 'needs-maintenance', reason: privilegeReason }
   if (Object.hasOwn(maintenanceDiagnostics, message)) return { status: maintenanceDiagnostics[message]![0], reason: message }
-  const reasons = ['HARDENING_IDENTITY_MISSING', 'HARDENING_IDENTITY_CHANGED', 'HARDENING_ADMIN_REQUIRED',
+  const reasons = ['HARDENING_IDENTITY_MISSING', 'HARDENING_IDENTITY_CHANGED', 'HARDENING_ADMIN_REQUIRED', 'SSH_AUTH_FAILED',
     'HARDENING_DISABLED', 'HARDENING_GUEST_RUNTIME_UNSAFE', 'HARDENING_GUEST_NOT_RUNNING', 'HARDENING_APPARMOR_REQUIRED',
     'HARDENING_PROBE_UNSUPPORTED', 'HARDENING_RETRY_EXHAUSTED', 'ALPINE_SSH_INSTANCE_IDENTITY_CHANGED', 'ALPINE_SSH_PASSWORD_UNAVAILABLE',
     'ALPINE_SSH_ADMIN_REQUIRED', 'SSH_HOST_KEY_CHANGED', 'ALPINE_SSH_UNSUPPORTED', 'HARDENING_GATEWAY_PROTOCOL_REQUIRED',
@@ -175,7 +176,7 @@ export function hardeningFailure(error: unknown): HardeningCheck {
     'ALPINE_SSH_INSTANCE_BUSY', 'ALPINE_SSH_TARGET_NOT_READY', 'ALPINE_SSH_RECOVERY_HELD',
     'ALPINE_SSH_UPDATE_FAILED', 'ALPINE_SSH_VERIFICATION_FAILED', 'HOST_SECURITY_MAINTENANCE', 'HARDENING_MEMORY_LOW', 'HARDENING_MEMORY_PRESSURE',
     'HARDENING_DISK_LOW', 'HARDENING_PACKAGE_BUSY', 'SSH_CONNECT_FAILED', 'SSH_DISCONNECTED', 'SSH_COMMAND_TIMEOUT',
-    'SSH_AUTH_FAILED', 'SSH_COMMAND_FAILED', 'ALPINE_SSH_PATCH_REQUIRED', 'HARDENING_REMOTE_BUSY', 'HARDENING_ONBOARDING_PENDING',
+    'SSH_COMMAND_FAILED', 'ALPINE_SSH_PATCH_REQUIRED', 'HARDENING_REMOTE_BUSY', 'HARDENING_ONBOARDING_PENDING',
     'HARDENING_SSH_IDENTITY_PENDING','HARDENING_PREPARE_FAILED','HARDENING_PREPARE_INCOMPLETE','HARDENING_RECONNECT_INCOMPLETE','HARDENING_REMOTE_RESULT_UNKNOWN','HARDENING_BATCH_PAUSED','HARDENING_REQUEST_EXPIRED'].includes(message) ? message : 'HARDENING_CHECK_FAILED' }
 }
 /** Only actual update/verification failures consume the write budget. A busy,
@@ -187,7 +188,7 @@ export function hardeningUpdateBudget(previous: Partial<HardeningState>): number
 }
 export function hardeningNeedsReadOnlyRecovery(previous: Partial<HardeningState>): boolean {
   return Boolean(previous.leaseToken) || ['SSH_COMMAND_TIMEOUT', 'SSH_DISCONNECTED', 'SSH_COMMAND_FAILED', 'HARDENING_CHECK_FAILED',
-    'ALPINE_SSH_UPDATE_FAILED', 'ALPINE_SSH_VERIFICATION_FAILED', 'HARDENING_REMOTE_BUSY', 'HARDENING_SSH_IDENTITY_PENDING'].some(reason => reason === previous.error ||
+    'ALPINE_SSH_UPDATE_FAILED', 'ALPINE_SSH_VERIFICATION_FAILED', 'HARDENING_REMOTE_BUSY', 'HARDENING_SSH_IDENTITY_PENDING', 'HARDENING_OFFLINE'].some(reason => reason === previous.error ||
       (Array.isArray(previous.instances) && previous.instances.some(row => row && typeof row === 'object' && row.ssh?.reason === reason)))
 }
 export function hardeningPhaseLabel(phase: HardeningPhase): string {

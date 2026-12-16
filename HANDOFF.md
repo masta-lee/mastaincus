@@ -1,5 +1,13 @@
 # MastaIncus 当前交接
 
+2026-12-17 接入继续收口，尚未生产部署：已补 cba7 的 SSH HUP 监听进程跟进修复，14 项默认 admission 回归与 Alpine 原生 SSH/SFTP 9/9 通过。首轮空宿主 #265 的 HUP 验收失败保留，恢复原 120 秒配置并核原登录后才修源码；随后使用已通过原生验收的同源 helper，限定原身份/空 Incus 清单/无租约与维护冲突，将 #265 默认 LoginGraceTime 改为 30 秒，监听 346→3319 经 root PID 文件/原二进制/命名空间确认，原 shadow、authorized_keys、host keys、WG 配置/peer/listen 与 boot 保持。后续仍捕获间歇 SSH 关闭与多个公网未认证连接占位，不能把这个单项修复称为稳定恢复。
+
+本轮新增根因与源码：完整只读加固的首次原指纹 SSH 返回有效 runtime，随后额外 SSH 登录被关闭；旧代码将其折成加固失败并再退避 30 分钟。加固改为同次 KnownHostsCommand 核原 pin 后认证，仅原非默认算法才有界扫描回退；只读请求沿该次新登录核 UID/身份/不变 baseline，不再额外制造登录，更新授权请求仍保留后续独立新登录。网络中断/超时保留真实分类、先只读续接且不消耗补丁写预算；真实管理密钥拒绝保持 needs-maintenance，完成门禁保留 SSH_AUTH_FAILED，使 worker 明确失败而非永久排队。#265 候选只读加固实际通过，原网关 key/routes/listen 保持，runtime 为 SSH 已修复、AppArmor 未启用/GRUB；不是加固或接入完成。
+
+本地最新后端类型、18 项加固传输、14 项默认 SSH、51 项管理网络及真实 PG 续接/维护/库存回归通过。PG 新增真实断连后一分内原任务只读重验、requestId/写预算保持、完整验收后入库，以及真实密钥拒绝不可售/明确阻断。Windows 全 Python 网关扩展检查出现 13 项 O_DIRECTORY/目录 fsync 派生错误与 2 项 root 条件 skip，保留并交由 Linux 完整验证，不修改产品目录安全。09caa6b8 的 AMD64/ARM64 网络原生 2/2 通过：新 UDP 正例、方向相关路径、双向无条件 drop 拒绝、原监听恢复及换 IP 全场景；先前 cba7 独立 workflow 缺 /run/sshd、fc14 换址模拟丢失物理路由的失败保留，夹具补原路由且断言不变。原 PR86b8 CI 已终态 28 success/1 lint failure/1 build skip，旧非发布预览49855352234已 cancelled/108项，日志保留。
+
+现场最后确认仍 v1.8.23/3e2d714108b6，唯一后端3944825、health正常；#264 原 failed/GATEWAY_RECOVERY_BUSY，#265 原 queued/host-inspection，17:47 UTC自然复核仍失败并退避至18:17 UTC；春川#251新IPv4168.107.24.22仍online且IP保护未阻断。新来源全量/构建/CI/64旧面板/36旧Agent及完整候选继续；两台维护/接入收尾、main/正式tag/Release/Agent25和生产OTA仍未完成或暂停。不能单独热改网关 helper、重复执行要求原120秒的已完成SSH修复、循环人工retry、手清门禁或另开后端。详情见docs/release-v1.8.24-validation.md，下方为此前时点事实。
+
 2026-12-17补充：#265在后续同来源只读复核中又出现一次GATEWAY_DNS_HOST_UNREACHABLE；首次通过不能证明SSH拥塞已经稳定消除。该次失败保留，继续核未认证连接压力与安全修复，现场接入仍未完成。
 
 2026-12-17接入修复最新证据：#264宿主先发的新UDP在主控网卡前不可见，主控先向同一新端口发包后可取得双向、主控INPUT后回执；路由/源私网地址与原WG一致，两端本机过滤及NIC错误未见对应丢弃。不再让owner重复核云防火墙。候选网关经原pin/原管理key，在SSH内只声明新socket端口，再由网关发非成功token引导同一新tuple；最终仍要求原节点/peer/固定监听、真实入站挑战、响应nonce与同端口完整回执，握手/预热/旧回执均不能代替。#265日志89次MaxStartups/88次drop，已用原指纹同次认证SSH读取原身份；正常probe不再先造未认证keyscan，仅非默认原pin保留有界扫描后复核。两台实际原管理SSH与新UDP候选只读验证成功，原网关key/routes/listen保持，**不代表接入/加固已完成或生产已更新**。

@@ -348,6 +348,52 @@ try {
   await prisma.host.update({ where: { id: second.id }, data: { managementSshPort: 22 } })
   console.log('PASS original failed enrollment automatically reinspects and finishes; changed identity refuses recovery and healthy receipts/credentials/attempts stay intact')
 
+  const lostReplyHost = await create('x86_64'), replayModes: boolean[] = []
+  remotes.get(lostReplyHost.id)!.active = true
+  const lostReplyToken = randomUUID()
+  const lostReplyNode = await prisma.hostOnboardingNode.update({ where: { hostId: lostReplyHost.id }, data: {
+    status: 'running', step: 'hardening', leaseToken: lostReplyToken, leaseUntil: new Date(Date.now() + 600000) } })
+  const lostReplyLease = { nodeId: lostReplyNode.id, leaseToken: lostReplyToken }
+  const lostReplySecurity = { ...security, host: async (...args: Parameters<typeof inspect>) => {
+    replayModes.push(args[2]); await args[3]()
+    if (replayModes.length === 1) throw Object.assign(new Error('private SSH connection loss'), { code: 'GATEWAY_DNS_HOST_UNREACHABLE' })
+    return inspect(...args)
+  } }
+  await hardenExistingHost(lostReplyHost.id, lostReplySecurity, lostReplyLease)
+  const lostReplyState = await state(lostReplyHost.id)
+  assert.equal(lostReplyState.error, 'HARDENING_OFFLINE')
+  assert.equal(lostReplyState.status, 'retry')
+  assert.equal(lostReplyState.updateAttempts, 0, 'a lost transport receipt cannot spend the package write budget')
+  assert.ok(Date.parse(lostReplyState.nextCheckAt) <= Date.now() + 60000, 'empty enrollment follows a temporary loss within one minute')
+  await lostReplyHost.stock(0)
+  await due(lostReplyHost.id)
+  await hardenExistingHost(lostReplyHost.id, lostReplySecurity, lostReplyLease)
+  const replayedState = await state(lostReplyHost.id)
+  assert.deepEqual(replayModes, [true, false], 'the original task rechecks read-only after an unknown SSH result')
+  assert.equal(replayedState.remoteRequestId, lostReplyState.remoteRequestId)
+  assert.equal(replayedState.updateAttempts, 0)
+  assert.equal(replayedState.status, 'verified')
+  assert.deepEqual(remotes.get(lostReplyHost.id)!.commands, [], 'no maintenance command or repeated reboot is used')
+  await finishSecureOnboarding(lostReplyNode.id, lostReplyToken, lostReplyHost.id)
+  assert.equal((await prisma.hostOnboardingNode.findUniqueOrThrow({ where: { id: lostReplyNode.id } })).status, 'succeeded')
+  await lostReplyHost.stock(1)
+  console.log('PASS transient SSH loss keeps its original task, one-minute follow-up, read-only replay and package budget before real stock admission')
+
+  const rejectedKeyHost = await create('x86_64'), rejectedKeyToken = randomUUID()
+  const rejectedKeyNode = await prisma.hostOnboardingNode.update({ where: { hostId: rejectedKeyHost.id }, data: {
+    status: 'running', step: 'hardening', leaseToken: rejectedKeyToken, leaseUntil: new Date(Date.now() + 600000) } })
+  await hardenExistingHost(rejectedKeyHost.id, { ...security, host: async () => {
+    throw Object.assign(new Error('private original key rejection'), { code: 'GATEWAY_DNS_MANAGEMENT_AUTH_REQUIRED' })
+  } }, { nodeId: rejectedKeyNode.id, leaseToken: rejectedKeyToken })
+  const rejectedKeyState = await state(rejectedKeyHost.id)
+  assert.equal(rejectedKeyState.status, 'needs-maintenance')
+  assert.equal(rejectedKeyState.diagnostic.reason, 'SSH_AUTH_FAILED')
+  assert.equal(rejectedKeyState.updateAttempts, 0)
+  await assert.rejects(finishSecureOnboarding(rejectedKeyNode.id, rejectedKeyToken, rejectedKeyHost.id),
+    (error: unknown) => (error as { code?: string }).code === 'SSH_AUTH_FAILED', 'a real authentication blocker is preserved for the worker to fail explicitly')
+  await rejectedKeyHost.stock(0)
+  console.log('PASS genuine original key rejection stays blocked, is not retried as network loss and cannot grant saleable stock')
+
 } finally {
   await prisma.log.deleteMany({ where: { userId: owner.id } })
   await prisma.host.deleteMany({ where: { id: { in: hosts } } })

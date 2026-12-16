@@ -29,11 +29,16 @@ class SecurityTests(unittest.TestCase):
                         'nodePublicKey': self.peer, 'guests': [{'instanceId': 7, 'pid': 123}], 'allowUpdate': True, 'requestId': self.job, 'expiresAt': 140000}
         self.calls = []
 
-    def transport(self, request=None, route=True):
-        receipt = {'runtime': {'apparmor': False, 'alpine': True, 'fixed': True, 'branch': '3.22', 'guests': []}, 'hostSshUpdated': True}
+    def transport(self, request=None, route=True, outcomes=None, updated=True):
+        receipt = {'runtime': {'apparmor': False, 'alpine': True, 'fixed': True, 'branch': '3.22', 'guests': []}, 'hostSshUpdated': updated}
+        pending = list(outcomes or [])
         def execute(command, **options):
             self.calls.append((command, options))
-            if command[0] == 'ssh-keyscan': return types.SimpleNamespace(stdout=b'known', returncode=0)
+            if command[0] == 'ssh-keyscan': return types.SimpleNamespace(stdout=b'known', stderr=b'', returncode=0)
+            if pending:
+                result = pending.pop(0)
+                if isinstance(result, BaseException): raise result
+                if result is not None: return result
             if command[-1] == 'id -u': return types.SimpleNamespace(stdout=b'0\n', returncode=0)
             return types.SimpleNamespace(stdout=json.dumps(receipt).encode(), returncode=0)
         with tempfile.TemporaryDirectory() as directory, patch.object(gateway.sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(json.dumps(request or self.request).encode()))), \
@@ -48,13 +53,80 @@ class SecurityTests(unittest.TestCase):
 
     def test_exact_transport_and_fixed_source(self):
         self.assertTrue(self.transport()['hostSshUpdated'])
-        self.assertEqual(len(self.calls), 3)
-        command, options = self.calls[1]
+        self.assertEqual(len(self.calls), 2)
+        self.assertFalse(any(command[0] == 'ssh-keyscan' for command, _ in self.calls))
+        self.assertTrue(all(any(option.startswith('KnownHostsCommand=') for option in command) for command, _ in self.calls))
+        command, options = self.calls[0]
         self.assertIn('StrictHostKeyChecking=yes', command)
         self.assertIn('IdentitiesOnly=yes', command)
         self.assertEqual(command[-2:], ['root@10.253.240.2', 'python3 -I -B -'])
         self.assertIn(gateway.HOST_HARDENING_SCRIPT.encode(), options['input'])
-        self.assertEqual(self.calls[2][0][-1], 'id -u')
+        self.assertEqual(self.calls[1][0][-1], 'id -u')
+
+    def test_readonly_receipt_keeps_its_new_pinned_root_login(self):
+        receipt = self.transport(request={**self.request, 'allowUpdate': False}, updated=False)
+        self.assertFalse(receipt['hostSshUpdated'])
+        self.assertEqual(len(self.calls), 1)
+        self.assertTrue(any(option.startswith('KnownHostsCommand=') for option in self.calls[0][0]))
+        self.assertIn(gateway.HOST_HARDENING_SCRIPT.encode(), self.calls[0][1]['input'])
+        self.assertIn(b"if os.getuid()!=0", self.calls[0][1]['input'])
+
+    def test_readonly_reply_cannot_claim_a_remote_write(self):
+        with self.assertRaisesRegex(ValueError, 'invalid read-only receipt'):
+            self.transport(request={**self.request, 'allowUpdate': False}, updated=True)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_ssh_connection_loss_does_not_claim_a_package_or_verification_failure(self):
+        lost = types.SimpleNamespace(stdout=b'', stderr=b'kex_exchange_identification: Connection closed', returncode=255)
+        for outcomes, count in [([lost], 1), ([None, lost], 2)]:
+            self.calls = []
+            with self.assertRaises(gateway.GatewayOperationError) as caught:
+                self.transport(outcomes=outcomes)
+            self.assertEqual(caught.exception.code, 'GATEWAY_DNS_HOST_UNREACHABLE')
+            self.assertEqual(len(self.calls), count)
+            self.assertFalse(any(command[0] == 'ssh-keyscan' for command, _ in self.calls))
+
+    def test_authentication_and_changed_identity_are_refused_without_replay(self):
+        for message, code in [(b'Permission denied (publickey)', 'GATEWAY_DNS_MANAGEMENT_AUTH_REQUIRED'),
+                              (b'REMOTE HOST IDENTIFICATION HAS CHANGED', 'GATEWAY_DNS_HOST_IDENTITY_CHANGED')]:
+            self.calls = []
+            denied = types.SimpleNamespace(stdout=b'', stderr=message, returncode=255)
+            with self.assertRaises(gateway.GatewayOperationError) as caught:
+                self.transport(outcomes=[denied])
+            self.assertEqual(caught.exception.code, code)
+            self.assertEqual(len(self.calls), 1)
+
+    def test_original_nondefault_pin_keeps_bounded_scan_and_fresh_authentication(self):
+        mismatch = types.SimpleNamespace(stdout=b'', stderr=b'INCUDAL_SSH_PIN_MISMATCH', returncode=255)
+        self.assertTrue(self.transport(outcomes=[mismatch])['hostSshUpdated'])
+        self.assertEqual([command[0] for command, _ in self.calls], ['ssh', 'ssh-keyscan', 'ssh', 'ssh'])
+        self.assertTrue(any(option.startswith('KnownHostsCommand=') for option in self.calls[0][0]))
+        self.assertFalse(any(option.startswith('KnownHostsCommand=') for option in self.calls[2][0]))
+        self.assertEqual(self.calls[-1][0][-1], 'id -u')
+
+    def test_a_changed_original_pin_cannot_run_the_hardening_script(self):
+        mismatch = types.SimpleNamespace(stdout=b'', stderr=b'INCUDAL_SSH_PIN_MISMATCH', returncode=255)
+        with patch.object(gateway, 'scan_registered_host', side_effect=gateway.GatewayOperationError('GATEWAY_DNS_HOST_IDENTITY_CHANGED')):
+            with self.assertRaises(gateway.GatewayOperationError) as caught:
+                self.transport(outcomes=[mismatch])
+        self.assertEqual(caught.exception.code, 'GATEWAY_DNS_HOST_IDENTITY_CHANGED')
+        self.assertEqual(len(self.calls), 1)
+
+    def test_timeout_preserves_bounded_transport_classification(self):
+        for outcomes, count in [([gateway.subprocess.TimeoutExpired('ssh', 140)], 1),
+                                ([None, gateway.subprocess.TimeoutExpired('ssh', 15)], 2)]:
+            self.calls = []
+            with self.assertRaises(gateway.GatewayOperationError) as caught:
+                self.transport(outcomes=outcomes)
+            self.assertEqual(caught.exception.code, 'SSH_COMMAND_TIMEOUT')
+            self.assertEqual(len(self.calls), count)
+
+    def test_final_nonroot_receipt_is_not_a_verified_patch(self):
+        nonroot = types.SimpleNamespace(stdout=b'1000\n', stderr=b'', returncode=0)
+        with self.assertRaises(gateway.GatewayOperationError) as caught:
+            self.transport(outcomes=[None, nonroot])
+        self.assertEqual(caught.exception.code, 'ALPINE_SSH_VERIFICATION_FAILED')
+        self.assertEqual(len(self.calls), 2)
 
     def test_no_transport_for_invalid_request_or_binding(self):
         for delta in [{'managementIp':'192.0.2.23'}, {'allowUpdate':'true'}, {'expiresAt':500}, {'script':'id'},

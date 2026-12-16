@@ -37,6 +37,15 @@ KERNEL_RECONCILIATION_MODULE = 'host-kernel-reconciliation.py'
 KERNEL_RECONCILIATION_LIMIT = 65536
 
 
+def raise_management_ssh_transport_failure(result):
+    if result.returncode != 255: return
+    if b'Permission denied' in result.stderr: raise GatewayOperationError('GATEWAY_DNS_MANAGEMENT_AUTH_REQUIRED')
+    if b'REMOTE HOST IDENTIFICATION HAS CHANGED' in result.stderr: raise GatewayOperationError('GATEWAY_DNS_HOST_IDENTITY_CHANGED')
+    if b'INCUDAL_SSH_PIN_MISMATCH' in result.stderr or b'Host key verification failed' in result.stderr:
+        raise GatewayOperationError('GATEWAY_DNS_HOST_IDENTITY_UNCONFIRMED')
+    raise GatewayOperationError('GATEWAY_DNS_HOST_UNREACHABLE')
+
+
 def harden_host(job, control):
     """Fixed installed security template only, for one pinned enrolled host."""
     raw = sys.stdin.buffer.read(16385)
@@ -59,15 +68,28 @@ def harden_host(job, control):
     allowed = dict(line.split(maxsplit=1) for line in run('wg', 'show', INTERFACE, 'allowed-ips').splitlines())
     if allowed.get(peer) != str(address) + '/32': raise ValueError('route mismatch')
     template = read_protected_state(DNS_TOOLS / 'alpine-ssh-security.sh', 65536)
-    known = scan_registered_host(address, request['sshPort'], request['sshFingerprint'])
     payload = {**request, 'nodeId': job, 'template': base64.b64encode(template).decode()}
     script = "D=__import__('json').loads(__import__('base64').b64decode('" + base64.b64encode(json.dumps(payload).encode()).decode() + "'))\n" + HOST_HARDENING_SCRIPT
     with tempfile.TemporaryDirectory(prefix='incudal-security-', dir='/root') as directory:
-        trust = pathlib.Path(directory) / 'known_hosts'; trust.write_text(known[0] + '\n'); trust.chmod(0o600)
-        command = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
-                   '-o', 'UserKnownHostsFile=' + str(trust), '-o', 'ConnectTimeout=8', '-o', 'IdentitiesOnly=yes',
-                   '-i', str(MANAGEMENT_PUBLIC_KEY.with_suffix('')), '-p', str(request['sshPort']), 'root@' + str(address)]
-        result = subprocess.run(command + ['python3 -I -B -'], input=script.encode(), capture_output=True, timeout=140, check=False)
+        trust = pathlib.Path(directory) / 'known_hosts'; trust.write_text(''); trust.chmod(0o600)
+        base = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
+                '-o', 'UserKnownHostsFile=' + str(trust), '-o', 'ConnectTimeout=8', '-o', 'IdentitiesOnly=yes',
+                '-i', str(MANAGEMENT_PUBLIC_KEY.with_suffix('')), '-p', str(request['sshPort'])]
+        command = base + pinned_host_key_options(directory, address, request['sshFingerprint']) + ['root@' + str(address)]
+        def invoke(tail, timeout, payload=None):
+            options = {'capture_output': True, 'timeout': timeout, 'check': False}
+            if payload is not None: options['input'] = payload
+            try: return subprocess.run(command + [tail], **options)
+            except subprocess.TimeoutExpired: raise GatewayOperationError('SSH_COMMAND_TIMEOUT') from None
+        result = invoke('python3 -I -B -', 140, script.encode())
+        if result.returncode == 255 and b'INCUDAL_SSH_PIN_MISMATCH' in result.stderr:
+            # Only an offered non-default algorithm needs the bounded original
+            # pin scan. No remote script executed before this SSH rejection.
+            known = scan_registered_host(address, request['sshPort'], request['sshFingerprint'])
+            trust.write_text(known[0] + '\n')
+            command = base + ['root@' + str(address)]
+            result = invoke('python3 -I -B -', 140, script.encode())
+        raise_management_ssh_transport_failure(result)
         if result.returncode != 0:
             code = result.stdout.decode(errors='replace').strip()
             if code not in ['HARDENING_IDENTITY_CHANGED', 'HARDENING_PROBE_UNSUPPORTED', 'ALPINE_SSH_UPDATE_FAILED', 'ALPINE_SSH_VERIFICATION_FAILED', 'HARDENING_REMOTE_BUSY', 'HARDENING_JOURNAL_CONFLICT']:
@@ -76,9 +98,14 @@ def harden_host(job, control):
         if len(result.stdout) > 24576: raise ValueError('invalid receipt')
         receipt = json.loads(result.stdout, object_pairs_hook=strict_json)
         if not isinstance(receipt, dict) or set(receipt) != {'runtime', 'hostSshUpdated'} or type(receipt['hostSshUpdated']) is not bool: raise ValueError('invalid receipt')
-        # A fresh login uses the same root management key and exact original pin.
-        fresh = subprocess.run(command + ['id -u'], capture_output=True, timeout=15, check=False)
-        if fresh.returncode != 0 or fresh.stdout.strip() != b'0': raise GatewayOperationError('ALPINE_SSH_VERIFICATION_FAILED')
+        if not request['allowUpdate'] and receipt['hostSshUpdated']: raise ValueError('invalid read-only receipt')
+        # Read-only work already used a new pinned root login and the fixed
+        # script checked its UID and unchanged baseline. An update-authorized
+        # request still needs a separate fresh login after its remote work.
+        if request['allowUpdate']:
+            fresh = invoke('id -u', 15)
+            raise_management_ssh_transport_failure(fresh)
+            if fresh.returncode != 0 or fresh.stdout.strip() != b'0': raise GatewayOperationError('ALPINE_SSH_VERIFICATION_FAILED')
     return {'nodeId': job, **receipt}
 
 

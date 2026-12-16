@@ -80,10 +80,12 @@ for (const code of ['CUSTOMER_PRIVILEGE_FORBIDDEN', 'CUSTOMER_ISOLATION_UNSAFE']
   assert.equal(hardeningFailure(new Error(code)).status, 'needs-maintenance')
 }
 assert.equal(hardeningFailure(new Error('HARDENING_IDENTITY_CHANGED')).status, 'needs-maintenance')
+assert.deepEqual(hardeningFailure(new Error('SSH_AUTH_FAILED')), { status: 'needs-maintenance', reason: 'SSH_AUTH_FAILED' }, 'a genuine rejected key is not a transient transport failure')
 for (const [code, status, reason] of [['GATEWAY_DNS_HOST_IDENTITY_CHANGED', 'needs-maintenance', 'HARDENING_IDENTITY_CHANGED'],
   ['GATEWAY_DNS_HOST_IDENTITY_UNCONFIRMED', 'retry', 'HARDENING_SSH_IDENTITY_PENDING'],
   ['GATEWAY_DNS_HOST_UNREACHABLE', 'retry', 'HARDENING_OFFLINE'], ['GATEWAY_RECOVERY_HOST_UNREACHABLE', 'retry', 'HARDENING_OFFLINE'],
-  ['GATEWAY_RECOVERY_BUSY', 'retry', 'HARDENING_REMOTE_BUSY']] as const) {
+  ['GATEWAY_RECOVERY_BUSY', 'retry', 'HARDENING_REMOTE_BUSY'],
+  ['GATEWAY_DNS_MANAGEMENT_AUTH_REQUIRED', 'needs-maintenance', 'SSH_AUTH_FAILED']] as const) {
   assert.deepEqual(hardeningFailure(Object.assign(new Error('private remote details'), { code })), { status, reason })
   assert.deepEqual(hardeningFailure(new Error(code)), { status, reason })
 }
@@ -118,6 +120,7 @@ assert.match(hardeningReason('HARDENING_NATIVE_ACCEPTANCE_REQUIRED'),/自动维�
 assert.equal(hardeningNeedsReadOnlyRecovery({ leaseToken:'expired-original-lease' }),true)
 assert.equal(hardeningNeedsReadOnlyRecovery({ error:'SSH_COMMAND_TIMEOUT' }),true)
 assert.equal(hardeningNeedsReadOnlyRecovery({ error:'HARDENING_SSH_IDENTITY_PENDING' }),true)
+assert.equal(hardeningNeedsReadOnlyRecovery({ error:'HARDENING_OFFLINE' }),true, 'a lost SSH reply must inspect before another package write')
 assert.equal(hardeningNeedsReadOnlyRecovery({ instances:[{ instanceId:1,isolation:{status:'verified'},ssh:{status:'retry',reason:'ALPINE_SSH_UPDATE_FAILED'} }] }),true)
 assert.equal(hardeningNeedsReadOnlyRecovery({ error:'HARDENING_BUSY' }),false)
 assert.equal(hardeningNeedsReadOnlyRecovery({ instances:'malformed' } as never),false)
@@ -219,7 +222,7 @@ assert.ok(host.includes('fingerprint === process.env.ONBOARDING_GATEWAY_FINGERPR
 assert.ok(host.includes('`security-hardening ${node.id}`') && !host.includes('/root/.ssh/incudal-host-management'))
 const gateway = source('../scripts/onboarding-gateway.py')
 assert.ok(gateway.includes("request['managementIp'] != str(address)") && gateway.includes("request['nodePublicKey'] != peer"))
-assert.ok(gateway.includes("alpine_ssh_security_update update") && gateway.includes("all(safe(guest)") && gateway.includes("command + ['id -u']"))
+assert.ok(gateway.includes("alpine_ssh_security_update update") && gateway.includes("all(safe(guest)") && gateway.includes("fresh = invoke('id -u', 15)"))
 assert.doesNotMatch(host, /rc-service incus|reboot|security\.privileged.*true|--allow-untrusted|chpasswd/)
 for (const path of ['src/services/host-security-maintenance.ts', 'src/services/host-kernel-maintenance.ts']) {
   const maintenance = source(path)

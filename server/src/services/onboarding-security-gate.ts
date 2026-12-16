@@ -1,4 +1,5 @@
 import { prisma } from '../db/prisma.js'
+import { OnboardingError } from '../lib/host-onboarding.js'
 import { SECURITY_HARDENING_ENABLED_KEY, SECURITY_HARDENING_REVISION } from '../lib/security-hardening.js'
 import { hardeningIdentityHash } from '../lib/hardening-identity.js'
 import { recoveryHeld } from './platform-backup-core.js'
@@ -25,7 +26,7 @@ export async function finishSecureOnboarding(nodeId: string, leaseToken: string,
     if (!['true','1'].includes((await tx.systemConfig.findUnique({ where: { key: SECURITY_HARDENING_ENABLED_KEY } }))?.value || '')) throw new Error('HARDENING_DISABLED')
     const actor = await tx.user.findUnique({ where: { id: actorId } })
     if (actor?.role !== 'admin' || actor.status !== 'active') throw new Error('HARDENING_ADMIN_REQUIRED')
-    const state = host?.securityHardening as { revision?: string; status?: string; phase?: string; nextCheckAt?: string; identityHash?: string } | null
+    const state = host?.securityHardening as { revision?: string; status?: string; phase?: string; nextCheckAt?: string; identityHash?: string; diagnostic?: { reason?: string } } | null
     if (!host) throw new Error('HARDENING_IDENTITY_MISSING')
     if (hostMaintenanceBlocked(host.securityHardening)) throw new Error('HARDENING_MAINTENANCE_PENDING')
     if (host.status !== 'online') throw new Error('HARDENING_OFFLINE')
@@ -38,6 +39,7 @@ export async function finishSecureOnboarding(nodeId: string, leaseToken: string,
       host.managementSshHost !== node.managementIp || host.managementSshPort !== node.sshPort || host.managementSshUser !== 'root' ||
       !node.nodePublicKey || !node.sshFingerprint) throw new Error('HARDENING_IDENTITY_MISSING')
     if (!host.agent?.enabled || !host.agent.lastSeenAt || Date.now() - host.agent.lastSeenAt.getTime() >= 90000) throw new Error('HARDENING_OFFLINE')
+    if (state?.status === 'needs-maintenance' && state.diagnostic?.reason === 'SSH_AUTH_FAILED') throw new OnboardingError('SSH_AUTH_FAILED')
     if (state?.revision !== SECURITY_HARDENING_REVISION ||
       state.status !== 'verified' || state.identityHash !== hardeningIdentityHash(host) || state.phase !== 'finished' ||
       !state.nextCheckAt || !(Date.parse(state.nextCheckAt) > Date.now())) {
