@@ -113,11 +113,11 @@ function formalAgentGit(options = {}) {
     calls.push(args)
     if (args[0] === 'config') return options.origin || 'https://github.com/masta-lee/mastaincus.git'
     if (args[0] === 'ls-remote') {
-      const tag = args[2], source = options.tagSource || retainedAgentSource
+      const tag = args[2], source = options.tagSource || options.publisherSource || retainedAgentSource
       return options.annotated ? 'd'.repeat(40) + '\t' + tag + '\n' + source + '\t' + tag + '^{}' : source + '\t' + tag
     }
     if (args[0] === 'cat-file') { if (options.missingObject) throw Error('missing object'); return '' }
-    if (args[0] === 'fetch') { assert.deepEqual(args, ['fetch', '--no-tags', '--depth=1', 'origin', retainedAgentSource]); if (options.failedFetch) throw Error('read failed'); return '' }
+    if (args[0] === 'fetch') { assert.deepEqual(args, ['fetch', '--no-tags', '--depth=1', 'origin', options.publisherSource || retainedAgentSource]); if (options.failedFetch) throw Error('read failed'); return '' }
     assert.equal(args[0], 'rev-parse')
     const [source, path] = args[1].split(':')
     assert.ok(formalAgentBuildInputs.includes(path))
@@ -146,14 +146,30 @@ assert.throws(() => verifyFormalAgentPublisherSource('v1.0.24', retainedAgentSou
   formalAgentGit({ tagSource: 'b'.repeat(40) }).execute), /immutable Agent tag/)
 assert.throws(() => verifyFormalAgentPublisherSource('v1.0.24', panelValidationSource, panelValidationSource,
   formalAgentGit({ tagSource: panelValidationSource }).execute), /retained Agent tag must not move/)
-assert.throws(() => verifyFormalAgentPublisherSource('v1.0.25', retainedAgentSource, panelValidationSource,
+assert.throws(() => verifyFormalAgentPublisherSource('v1.0.26', retainedAgentSource, panelValidationSource,
   formalAgentGit().execute), /explicitly retained/)
 assert.throws(() => verifyFormalAgentPublisherSource('v1.0.24', retainedAgentSource, panelValidationSource,
   formalAgentGit({ invalidHash: true }).execute))
 assert.throws(() => verifyFormalAgentPublisherSource('v1.0.24', retainedAgentSource, panelValidationSource,
   formalAgentGit({ missingObject: true, failedFetch: true }).execute), /read failed/)
-assert.equal(verifyFormalAgentPublisherSource('v1.0.25', panelValidationSource, panelValidationSource,
+assert.equal(verifyFormalAgentPublisherSource('v1.0.26', panelValidationSource, panelValidationSource,
   formalAgentGit({ tagSource: panelValidationSource }).execute).reusedPublishedAgent, false)
+const retainedAgent25Source = '34d55aee1485eb8506df378fa32c1f5d33b430d4'
+for (const options of [{}, { annotated: true }, { missingObject: true }]) {
+  const fake = formalAgentGit({ ...options, publisherSource: retainedAgent25Source })
+  const proof = verifyFormalAgentPublisherSource('v1.0.25', retainedAgent25Source, panelValidationSource, fake.execute)
+  assert.equal(proof.sourceCommit, retainedAgent25Source)
+  assert.equal(proof.validationSourceCommit, panelValidationSource)
+  assert.equal(proof.reusedPublishedAgent, true)
+  assert.equal(proof.unchangedBuildInputs, formalAgentBuildInputs.length)
+}
+for (const path of formalAgentBuildInputs) assert.throws(() =>
+  verifyFormalAgentPublisherSource('v1.0.25', retainedAgent25Source, panelValidationSource,
+    formalAgentGit({ publisherSource: retainedAgent25Source, changedInput: path }).execute), /published Agent build input changed/)
+assert.throws(() => verifyFormalAgentPublisherSource('v1.0.25', retainedAgent25Source, panelValidationSource,
+  formalAgentGit({ tagSource: 'b'.repeat(40) }).execute), /immutable Agent tag/)
+assert.throws(() => verifyFormalAgentPublisherSource('v1.0.25', panelValidationSource, panelValidationSource,
+  formalAgentGit({ tagSource: panelValidationSource }).execute), /retained Agent tag must not move/)
 console.log('Formal Agent provenance passed: immutable tag, unchanged Go/compatibility inputs, truthful source and rejection controls')
 const nativeAgentMatrix = workflow.slice(workflow.indexOf('  legacy-agent-upgrade:'), workflow.indexOf('  fresh-install:'))
 const excludedEmptyLockVersions = [...nativeAgentMatrix.matchAll(/- baseline_version: (v1\.0\.\d+)\r?\n            scenario: empty-lock/g)].map(match => match[1])
@@ -203,12 +219,12 @@ const legacyJob = workflow.slice(workflow.indexOf('  legacy-upgrade:'), workflow
 const legacyMatrix = legacyJob.slice(0, legacyJob.indexOf('    permissions:'))
 const upgradeCases = legacyMatrix.split(/^          - arch: /m).slice(1).map(block => ({
   arch: block.split('\n')[0].trim(),
-  baseline: block.match(/^            baseline_version: (v1\.8\.(?:14|15|16|17|18|19|20|21|22|23))$/m)?.[1],
+  baseline: block.match(/^            baseline_version: (v1\.8\.(?:14|15|16|17|18|19|20|21|22|23|24))$/m)?.[1],
   scenario: block.match(/^            scenario: (clean|migrated-atomic|rollback)$/m)?.[1],
   installer: block.includes('            installer_source: current') ? 'current' : 'legacy'
 }))
-assert.equal(upgradeCases.length, 64, 'retain fifty-eight original cases and add six current-release worker cases')
-for (const baseline of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17', 'v1.8.18', 'v1.8.19', 'v1.8.20', 'v1.8.21', 'v1.8.22', 'v1.8.23']) for (const arch of ['amd64', 'arm64']) {
+assert.equal(upgradeCases.length, 70, 'retain sixty-four original cases and add six current-release worker cases')
+for (const baseline of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17', 'v1.8.18', 'v1.8.19', 'v1.8.20', 'v1.8.21', 'v1.8.22', 'v1.8.23', 'v1.8.24']) for (const arch of ['amd64', 'arm64']) {
   const actual = upgradeCases.filter(item => item.baseline === baseline && item.arch === arch).map(item => item.scenario + ':' + item.installer).sort()
   const expected = ['clean:legacy', 'migrated-atomic:legacy', 'rollback:legacy', ...(baseline === 'v1.8.14' ? ['clean:current', 'rollback:current'] : [])].sort()
   assert.deepEqual(actual, expected, baseline + '/' + arch + ': original worker, committed migration and late rollback remain mandatory')
@@ -231,7 +247,8 @@ assert.deepEqual(JSON.parse(JSON.stringify(runInNewContext(cliSourcesDeclaration
   'v1.8.20': '771fbbca85f76ebe1ad390aee1e419ad2f1a2ee4',
   'v1.8.21': '272580cb85ee18bad8dec424eb56adf5322d6023',
   'v1.8.22': '81d8b275d87796224ebbd33c4c9a249ce9e53d49',
-  'v1.8.23': '3e2d714108b669428d46250abe4b4714466e0de6'
+  'v1.8.23': '3e2d714108b669428d46250abe4b4714466e0de6',
+  'v1.8.24': '34d55aee1485eb8506df378fa32c1f5d33b430d4'
 })
 // Execute the actual origins fixture in a private directory. A runner token is
 // opaque HTTP Bearer data, including long JWT/base64 forms; never truncate it
@@ -387,7 +404,7 @@ set -euo pipefail
 if [[ "$1" == --check ]]; then printf 'check\n' >> "$CI_LEGACY_FIXTURE_ROOT/checks"; fi
 exec /usr/bin/sha256sum "$@"
 `
-for (const baselineVersion of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17', 'v1.8.18', 'v1.8.19', 'v1.8.20', 'v1.8.21', 'v1.8.22', 'v1.8.23']) for (const arch of ['amd64', 'arm64']) for (const mode of ['transient', 'continuous', 'bad-checksum', ...(baselineVersion !== 'v1.8.14' ? ['missing-signature'] : [])]) {
+for (const baselineVersion of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17', 'v1.8.18', 'v1.8.19', 'v1.8.20', 'v1.8.21', 'v1.8.22', 'v1.8.23', 'v1.8.24']) for (const arch of ['amd64', 'arm64']) for (const mode of ['transient', 'continuous', 'bad-checksum', ...(baselineVersion !== 'v1.8.14' ? ['missing-signature'] : [])]) {
   const fixtureParent = realpathSync(tmpdir())
   const fixtureRoot = mkdtempSync(resolve(fixtureParent, 'mastaincus-legacy-download-control-'))
   const fixtureIdentity = realpathSync(fixtureRoot)
@@ -505,7 +522,7 @@ const backupInstaller = read('scripts/install-platform-backup.sh')
 const legacyDrill = read('scripts/smoke-legacy-online-upgrade.sh')
 const legacyStagingShell = legacyDrill.match(/^cp "\$old" "\$old\.sha256" \/tmp\/incudal\/\r?\ncase "\$\(basename "\$old"\)" in\r?\n[\s\S]*?^esac$/m)?.[0]
 assert.ok(legacyStagingShell, 'the original archive/signature handoff must remain independently executable')
-for (const version of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17', 'v1.8.18', 'v1.8.19', 'v1.8.20', 'v1.8.21', 'v1.8.22', 'v1.8.23']) for (const arch of ['amd64', 'arm64']) for (const missingSignature of [false, true]) {
+for (const version of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17', 'v1.8.18', 'v1.8.19', 'v1.8.20', 'v1.8.21', 'v1.8.22', 'v1.8.23', 'v1.8.24']) for (const arch of ['amd64', 'arm64']) for (const missingSignature of [false, true]) {
   const parent = realpathSync(tmpdir()), fixture = mkdtempSync(resolve(parent, 'mastaincus-legacy-staging-'))
   const identity = realpathSync(fixture)
   assert.ok(identity.startsWith(parent + sep) && basename(identity).startsWith('mastaincus-legacy-staging-'))
@@ -561,7 +578,9 @@ for (const [name, digest] of [
   ['incudal-v1.8.22-linux-amd64.tar.gz', 'bec5571d2b594b37038aae8ea932b5c504dd74c1938bba7f5897049cb3267b6b'],
   ['incudal-v1.8.22-linux-arm64.tar.gz', 'a222059f7ab407c8f7541b64e559ded95d5f8306fbc9bbf37211d16f3817d952'],
   ['incudal-v1.8.23-linux-amd64.tar.gz', '274d7cb51157e3da96e37153ef5e54023d9f26c383aa8c637561098e3fb15a42'],
-  ['incudal-v1.8.23-linux-arm64.tar.gz', '3ad1c7fae3107baeabcd24ea9733e3cb9251d5a8028eeae2feb104ae0ae00074']
+  ['incudal-v1.8.23-linux-arm64.tar.gz', '3ad1c7fae3107baeabcd24ea9733e3cb9251d5a8028eeae2feb104ae0ae00074'],
+  ['incudal-v1.8.24-linux-amd64.tar.gz', 'f52c47643dd5cf8abb6e451b878144506034df8a129f0b6671d5953b55ceb52b'],
+  ['incudal-v1.8.24-linux-arm64.tar.gz', 'a6164061b2673758cf5359f522c50229d18f2bca26530c7fcf86eab157d3ccaa']
 ]) assert.ok(legacyDrill.includes(name + ':' + digest), 'retain independent original signed upgrade archive identity: ' + name)
 assert.ok(legacyDrill.includes('test -s "$old.sig"; cp "$old.sig" /tmp/incudal/') &&
   legacyDownloadShell.includes('legacy_patterns+=(--pattern "$legacy_archive.sig")') &&

@@ -14,6 +14,8 @@ const { prepareAutomaticHostMaintenance, resumeAutomaticHostMaintenance, hostMai
 const { recoverFailedHostOnboarding } = await import('../src/services/onboarding-auto-recovery.js')
 const { finishSecureOnboarding } = await import('../src/services/onboarding-security-gate.js')
 const { hardeningIdentityHash } = await import('../src/lib/hardening-identity.js')
+const { onboardingFailureCode } = await import('../src/lib/onboarding-retry.js')
+const { OnboardingError } = await import('../src/lib/host-onboarding.js')
 const { hardeningPublicView } = await import('../src/lib/hardening-view.js')
 const { hostMaintenanceBlocked } = await import('../src/lib/host-maintenance-gate.js')
 const { SECURITY_HARDENING_ENABLED_KEY, SECURITY_HARDENING_REVISION } = await import('../src/lib/security-hardening.js')
@@ -347,6 +349,45 @@ try {
     errorCode: completedRecoveryNode.errorCode, leaseToken: completedRecoveryNode.leaseToken, leaseUntil: completedRecoveryNode.leaseUntil } })
   await prisma.host.update({ where: { id: second.id }, data: { managementSshPort: 22 } })
   console.log('PASS original failed enrollment automatically reinspects and finishes; changed identity refuses recovery and healthy receipts/credentials/attempts stay intact')
+
+  const legacyIdentityBaseline = await state(first.id)
+  const legacyIdentityNode = await prisma.hostOnboardingNode.findUniqueOrThrow({ where: { hostId: first.id } })
+  await prisma.hostAgent.update({ where: { hostId: first.id }, data: protectedAgentFixture() })
+  await prisma.hostOnboardingNode.update({ where: { id: legacyIdentityNode.id }, data: { status: 'failed', step: 'hardening',
+    errorCode: 'GATEWAY_DNS_HOST_IDENTITY_CHANGED', completedAt: new Date(), credentialsEncrypted: credentials,
+    updatedAt: new Date(Date.now() - 61000) } })
+  let legacyIdentityRecovered = 0
+  for (let i = 0; i < 3; i++) legacyIdentityRecovered += await recoverFailedHostOnboarding()
+  assert.equal(legacyIdentityRecovered, 1, 'a legacy partial-scan failure gets one original read-only reinspection')
+  assert.deepEqual(await state(first.id), legacyIdentityBaseline, 'legacy reclassification cannot change a host receipt or stock flags')
+  await prisma.hostOnboardingNode.update({ where: { id: legacyIdentityNode.id }, data: { updatedAt: new Date(Date.now() - 61000) } })
+  const legacyIdentityClaim = await claimHostOnboardingNode()
+  assert.equal(legacyIdentityClaim?.id, legacyIdentityNode.id)
+  assert.equal(legacyIdentityClaim?.hardeningInspectOnly, true)
+  assert.equal(legacyIdentityClaim?.attempt, legacyIdentityNode.attempt)
+  assert.equal(legacyIdentityClaim?.credentialsEncrypted, credentials)
+  assert.equal(legacyIdentityClaim?.sshFingerprint, legacyIdentityNode.sshFingerprint)
+  let legacyIdentityReadOnly = false
+  await continueHostOnboardingHardening(legacyIdentityClaim!.id, legacyIdentityClaim!.leaseToken!, first.id, () => false, {
+    resume: (id, _deps, enrollment) => resumeAutomaticHostMaintenance(id, maintenance, enrollment),
+    harden: (id, _deps, enrollment, options) => hardenExistingHost(id, { ...security, host: async (...args) => {
+      assert.equal(args[2], false, 'an old identity-change code never authorizes an SSH update')
+      legacyIdentityReadOnly = true; return inspect(args[0], args[1], args[2], args[3])
+    } }, enrollment, options),
+    prepare: (id, _deps, enrollment) => prepareAutomaticHostMaintenance(id, maintenance, enrollment), finish: finishSecureOnboarding
+  }, { inspectOnly: legacyIdentityClaim!.hardeningInspectOnly })
+  assert.equal(legacyIdentityReadOnly, true)
+  assert.equal((await prisma.hostOnboardingNode.findUniqueOrThrow({ where: { id: legacyIdentityNode.id } })).status, 'succeeded')
+  const mismatch = onboardingFailureCode(new OnboardingError('GATEWAY_DNS_HOST_IDENTITY_CHANGED'), 'hardening')
+  assert.equal(mismatch, 'HARDENING_IDENTITY_CHANGED')
+  await prisma.hostOnboardingNode.update({ where: { id: legacyIdentityNode.id }, data: { status: 'failed', step: 'hardening',
+    errorCode: mismatch, completedAt: new Date(), updatedAt: new Date(Date.now() - 61000) } })
+  for (let i = 0; i < 3; i++) await recoverFailedHostOnboarding()
+  const refusedIdentityNode = await prisma.hostOnboardingNode.findUniqueOrThrow({ where: { id: legacyIdentityNode.id } })
+  assert.equal(refusedIdentityNode.status, 'failed', 'a current confirmed mismatch is never reclassified as legacy')
+  assert.equal(refusedIdentityNode.errorCode, mismatch)
+  await prisma.hostOnboardingNode.update({ where: { id: legacyIdentityNode.id }, data: { status: 'succeeded', step: 'done', errorCode: null } })
+  console.log('PASS legacy partial SSH identity failure reinspects once; current confirmed identity changes remain blocked without adopting a pin')
 
   const lostReplyHost = await create('x86_64'), replayModes: boolean[] = []
   remotes.get(lostReplyHost.id)!.active = true

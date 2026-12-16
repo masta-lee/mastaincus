@@ -8,7 +8,10 @@ import { hostUnfinishedCreationWhere } from '../lib/host-resource-usage.js'
 import { readHostMaintenanceIntent } from '../lib/host-maintenance-plan.js'
 import { recoveryHeld } from './platform-backup-core.js'
 
-const recoverable = ['ONBOARDING_STEP_FAILED', 'HARDENING_BUSY', 'GATEWAY_RECOVERY_BUSY',
+// Older keyscan could leave a raw identity-change code after a partial reply.
+// Give only that legacy code the existing pinned, read-only recovery path; a
+// current confirmed mismatch is HARDENING_IDENTITY_CHANGED and stays blocked.
+const recoverable = ['ONBOARDING_STEP_FAILED', 'GATEWAY_DNS_HOST_IDENTITY_CHANGED', 'HARDENING_BUSY', 'GATEWAY_RECOVERY_BUSY',
   'GATEWAY_DNS_HOST_UNREACHABLE', 'GATEWAY_RECOVERY_HOST_UNREACHABLE', 'GATEWAY_DNS_HOST_IDENTITY_UNCONFIRMED',
   'SSH_CONNECT_FAILED', 'SSH_DISCONNECTED', 'SSH_COMMAND_TIMEOUT']
 const occupied: Prisma.InstanceWhereInput = { OR: [{ status: { not: 'deleted' } }, { provisioningCleanupPending: true }, { deletionBillingPending: true }] }
