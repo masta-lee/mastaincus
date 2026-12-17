@@ -11,8 +11,11 @@ import (
 // A custom/tagged/cross-branch source never becomes trusted by normalization.
 func reviewedSecurityRepositories(release, original string) (string, error) {
 	parts := strings.Split(strings.TrimSpace(release), ".")
-	if len(parts) < 2 || !regexp.MustCompile(`^3\.(22|23|24)$`).MatchString(strings.Join(parts[:2], ".")) {
+	if len(parts) < 2 || !regexp.MustCompile(`^3\.(22|23|24|25)$`).MatchString(strings.Join(parts[:2], ".")) {
 		return "", fmt.Errorf("security package branch unsupported")
+	}
+	if parts[1] == "25" && !regexp.MustCompile(`^3\.25\.(0|[1-9][0-9]*)$`).MatchString(strings.TrimSpace(release)) {
+		return "", fmt.Errorf("security package stable release required")
 	}
 	base := "dl-cdn.alpinelinux.org/alpine/v" + strings.Join(parts[:2], ".") + "/"
 	seen := map[string]bool{}

@@ -136,6 +136,17 @@ jobs:
       - name: Agent reports the actual Linux boot identity
         working-directory: agent
         run: go test ./internal/report
+      - name: Stable Alpine 3.25 signed security transactions retain original repositories and inventory
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          (cd agent && CGO_ENABLED=0 go test -c -o ../output/provisioning-test ./internal/provisioning)
+          docker run --rm -v "$PWD/output/provisioning-test:/test:ro" --entrypoint /bin/sh alpine:3.25.1 -ec '
+            test "$(cat /etc/alpine-release)" = 3.25.1
+            apk add --no-cache ca-certificates openssl python3
+            apk update
+            INCUDAL_SYSINFO_COMPAT_TEST=disposable /test -test.v -test.run "^TestNativeSecurityPackageInventoryAndUpdate$"
+          '
       - name: Authenticated backup and actual PostgreSQL restore with mixed Alpine hosts
         env:
           DATABASE_URL: postgresql://ssh_test:ssh_test@127.0.0.1:55453/ssh_security_pool_test
