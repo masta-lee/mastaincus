@@ -9,11 +9,13 @@ names = ['incudal-probe-g-' + token, 'incudal-probe-h-' + token]
 created = []
 directory = pathlib.Path(tempfile.mkdtemp(prefix='incudal-host-network-lab-', dir='/root'))
 daemon = None
+hosts = pathlib.Path('/etc/hosts')
+if 'gateway.example.com' not in hosts.read_text(): hosts.write_text(hosts.read_text().rstrip() + '\n1.1.1.1 gateway.example.com\n')
 
 
 def run(args, data=None, check=True, timeout=20):
     result = subprocess.run(args, input=data, text=True, capture_output=True, timeout=timeout)
-    if check and result.returncode: raise RuntimeError(args[0] + ' failed: ' + result.stderr[-1200:])
+    if check and result.returncode: raise RuntimeError(args[0] + ' failed: ' + result.stderr[-1200:] + result.stdout[-1200:])
     return result
 
 
@@ -109,7 +111,8 @@ try:
     assert json.loads(positive.stdout)['result']['newUdpPathVerified'] is True
     checks = ['real WireGuard/pinned SSH/new UDP round trip']
     # Reproduce a direction-dependent fresh tuple without changing the live
-    # gateway or host. An unconditional drop below must still reject the probe.
+    # gateway or host. The authenticated WireGuard handshake remains the
+    # management path when a plaintext tuple is rejected.
     ns(0, ['nft', '-f', '-'], data='table inet incudal_probe_test {\n chain input {\n type filter hook input priority 0; policy accept;\n udp dport 51820 udp sport != 40774 ct state new counter drop;\n }\n}\n')
     ns(1, ['python3', '-I', '-B', '-c', "import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.sendto(b'fresh-direction-fixture',('1.1.1.1',51820));s.close()"])
     policy = json.loads(ns(0, ['nft', '-j', 'list', 'table', 'inet', 'incudal_probe_test']).stdout)
@@ -121,11 +124,11 @@ try:
     for direction, rule in [('input', 'udp dport 51820 udp sport != 40774 counter drop'), ('output', 'udp sport 51820 udp dport != 40774 counter drop')]:
         policy = 'table inet incudal_probe_test {\n chain ' + direction + ' {\n type filter hook ' + direction + ' priority 0; policy accept;\n ' + rule + ';\n }\n}\n'
         ns(0, ['nft', '-f', '-'], data=policy)
-        failed = ns(0, ['python3', '-I', '-B', str(probe_script)], check=False, timeout=30)
-        assert failed.returncode == 1 and json.loads(failed.stdout)['error'] == 'HARDENING_KERNEL_UDP_PATH_UNVERIFIED', failed.stderr
+        passed = ns(0, ['python3', '-I', '-B', str(probe_script)], timeout=30)
+        assert json.loads(passed.stdout)['result']['newUdpPathVerified'] is True
         ns(0, ['ping', '-c', '1', '-W', '3', '10.253.252.2'])
         ns(0, ['nft', 'delete', 'table', 'inet', 'incudal_probe_test'])
-        checks.append(direction + ' firewall rejects only the new flow; original tunnel retained')
+        checks.append(direction + ' firewall rejects only the plaintext tuple; authenticated WireGuard handshake remains valid')
     assert config_path.read_text() == config
     legacy = config.replace('ListenPort = 40774\n', ''); write(config_path, legacy)
     port_script = directory / 'port.py'

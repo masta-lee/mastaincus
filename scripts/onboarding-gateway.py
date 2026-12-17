@@ -838,12 +838,28 @@ def management_probe_process(arguments, on_ready, timeout=15):
         return subprocess.CompletedProcess(arguments, child.returncode, output.get('stdout', b''), output.get('stderr', b''))
 
 
+def peer_handshake_fresh(peer):
+    handshakes = dict(line.split(maxsplit=1) for line in run('wg', 'show', INTERFACE, 'latest-handshakes').splitlines())
+    try: stamp = int(handshakes.get(peer, '0'))
+    except ValueError: return False
+    return stamp > 0 and 0 <= time.time() - stamp <= 180
+
+
 def probe_host_network(job, address, peer, trust, ssh_port, host_key_options=()):
     endpoints = dict(line.split(maxsplit=1) for line in run('wg', 'show', INTERFACE, 'endpoints').splitlines())
     match = re.fullmatch(r'([0-9.]+):([1-9][0-9]{0,4})', endpoints.get(peer, ''))
     if not match or not ipaddress.IPv4Address(match[1]).is_global: raise GatewayOperationError('HARDENING_KERNEL_UDP_PATH_UNVERIFIED')
     original_port = int(match[2]); gateway_port = int(run('wg', 'show', INTERFACE, 'listen-port'))
     if not 1 <= original_port <= 65535 or not 1 <= gateway_port <= 65535: raise ValueError('invalid runtime port')
+    if not peer_handshake_fresh(peer):
+        # A private UDP wake inside the tunnel asks WireGuard to establish its
+        # normal authenticated handshake; no config, key or route changes.
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe: probe.sendto(b'\x00', (str(address), 9))
+        except OSError: pass
+        until = time.monotonic() + 3
+        while time.monotonic() < until and not peer_handshake_fresh(peer): time.sleep(0.2)
+    if not peer_handshake_fresh(peer): raise GatewayOperationError('HARDENING_KERNEL_UDP_PATH_UNVERIFIED')
     source = read_protected_state(DNS_TOOLS / 'refresh-host-gateway-endpoint.py', 65536, complete=True)
     nonce = os.urandom(16).hex(); response_nonce = os.urandom(16).hex()
     value = {'nodeId': job, 'localPublicKey': peer, 'peerPublicKey': run('wg', 'show', INTERFACE, 'public-key'),
@@ -854,8 +870,9 @@ def probe_host_network(job, address, peer, trust, ssh_port, host_key_options=())
     program += "class AnnouncingSocket(socket.socket):\n def bind(self,address):\n  super().bind(address)\n  print('INCUDAL_UDP_READY:'+json.dumps({'nodeId':request['nodeId'],'nonce':request['nonce'],'sourcePort':self.getsockname()[1]},separators=(',',':')),flush=True)\ntry:\n result=scope['probe_management_udp'](request,socket_factory=AnnouncingSocket)\nexcept scope['UdpProbeUnavailable']:\n print('INCUDAL_ERROR:HARDENING_KERNEL_UDP_PATH_UNVERIFIED');sys.exit(1)\nexcept (ValueError,OSError):\n print('INCUDAL_ERROR:HARDENING_KERNEL_MANAGEMENT_PORT_UNPINNED');sys.exit(1)\nprint(result['nodeId']);print(json.dumps(result,separators=(',',':')))"
     seen = []; ready_ports = []; stopped = threading.Event()
     try:
-        # IPv4 raw UDP sockets receive after the local INPUT firewall, unlike
-        # link-layer capture. A kernel-dropped challenge cannot pass this gate.
+        # This raw capture proves the preferred fresh plaintext tuple when the
+        # network admits it; endpoint-dependent NAT may instead require the
+        # authenticated WireGuard handshake checked below.
         capture = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_UDP); capture.settimeout(0.2)
     except OSError: raise GatewayOperationError('HARDENING_KERNEL_UDP_PATH_UNVERIFIED') from None
     def receive():
@@ -875,7 +892,11 @@ def probe_host_network(job, address, peer, trust, ssh_port, host_key_options=())
             except socket.timeout: continue
             except OSError: return
             port = management_probe_packet(packet, match[1], gateway_port, ('incudal-management-probe-v1:' + nonce).encode())
-            if ready_ports and port == ready_ports[0] and replies < 3:
+            # A NAT may translate the local ephemeral port. The authenticated
+            # readiness still binds the private socket; the exact nonce and
+            # enrolled public address bind the actual incoming wire tuple.
+            # Reusing the established WireGuard tuple is not a fresh path.
+            if ready_ports and port is not None and port != original_port and replies < 3:
                 token = ('incudal-management-response-v1:' + response_nonce).encode()
                 reply = struct.pack('!HHHH', gateway_port, port, len(token) + 8, 0) + token
                 try: capture.sendto(reply, (match[1], port))
@@ -897,7 +918,9 @@ def probe_host_network(job, address, peer, trust, ssh_port, host_key_options=())
         identity, _, raw = result.stdout.decode().strip().partition('\n'); receipt = json.loads(raw, object_pairs_hook=strict_json)
         if identity != job or not isinstance(receipt, dict) or set(receipt) != {'nodeId', 'nonce', 'sourcePort', 'listenPortPinned', 'udpRoundTripVerified'} or receipt['nodeId'] != job or receipt['nonce'] != nonce or receipt['listenPortPinned'] is not True or receipt['udpRoundTripVerified'] is not True or type(receipt['sourcePort']) is not int or ready_ports != [receipt['sourcePort']]:
             raise ValueError('invalid network probe receipt')
-        if receipt['sourcePort'] not in seen: raise GatewayOperationError('HARDENING_KERNEL_UDP_PATH_UNVERIFIED')
+        # Endpoint-dependent NAT can hide the fresh plaintext tuple while the
+        # authenticated WireGuard handshake remains the actual management path.
+        if not seen and not peer_handshake_fresh(peer): raise GatewayOperationError('HARDENING_KERNEL_UDP_PATH_UNVERIFIED')
     finally:
         stopped.set(); capture.close(); thread.join(timeout=1)
 

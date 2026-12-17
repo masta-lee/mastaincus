@@ -1,6 +1,6 @@
 {
   "name": "server",
-  "version": "1.8.25",
+  "version": "1.8.26",
   "description": "PayIncus backend service",
   "type": "module",
   "main": "dist/app.js",
@@ -23,6 +23,7 @@
     "test:renewal-resume-integration": "node --import tsx scripts/test-renewal-resume-integration.ts",
     "test:security-hardening-guards": "node --import tsx scripts/test-security-hardening-guards.ts",
     "test:onboarding-bootstrap-guards": "node --import tsx scripts/test-onboarding-bootstrap-guards.ts",
+    "test:onboarding-work-queue": "node --import tsx scripts/test-onboarding-work-queue.ts",
     "test:security-hardening-queue": "node --import tsx scripts/test-security-hardening-queue.ts",
     "test:hardening-saleability": "node --import tsx scripts/test-hardening-saleability.ts",
     "test:onboarding-hardening-continuation": "node --import tsx scripts/test-onboarding-hardening-continuation.ts",

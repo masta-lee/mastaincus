@@ -98,6 +98,7 @@ coverage/
 docs/*
 !docs/release-v1.8.22-validation.md
 !docs/release-v1.8.23-validation.md
+!docs/release-v1.8.26-validation.md
 !docs/host-replacement-region-selection-2026-12-14.md
 !docs/agent-request-admission-2026-12-14.md
 !docs/security-scope-go-update-2026-12-14.md
