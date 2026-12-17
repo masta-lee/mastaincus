@@ -685,22 +685,27 @@ class ManagementNetworkTests(unittest.TestCase):
     def setUp(self):
         self.job = '11111111-1111-4111-8111-111111111111'; self.peer = base64.b64encode(bytes([11]) * 32).decode()
         self.nonce = 'a' * 32; self.response_nonce = 'b' * 32; self.original_port = 40774; self.source_port = 41000
+        self.wire_source_port = self.source_port
+        self.handshake = int(gateway.time.time())
         self.mode = 'proof'; self.sent = []; self.started = gateway.threading.Event(); self.responded = gateway.threading.Event(); self.emitted = False
         class Capture:
             def settimeout(_self, _timeout): pass
+            def __enter__(_self): return _self
+            def __exit__(_self, *_args): return False
             def sendto(_self, data, address):
                 self.sent.append((data, address)); payload = data[8:]
                 if payload == ('incudal-management-start-v1:' + self.nonce).encode(): self.started.set()
                 if payload == ('incudal-management-response-v1:' + self.response_nonce).encode(): self.responded.set()
             def recvfrom(_self, _limit):
-                if self.mode == 'proof' and self.started.is_set() and not self.emitted:
+                if self.mode in ('proof', 'original-tuple') and self.started.is_set() and not self.emitted:
                     self.emitted = True
-                    return ManagementPacketTests().packet(sport=self.source_port, token=('incudal-management-probe-v1:' + self.nonce).encode()), ('8.8.4.4', 0)
+                    return ManagementPacketTests().packet(sport=self.wire_source_port, token=('incudal-management-probe-v1:' + self.nonce).encode()), ('8.8.4.4', 0)
                 gateway.time.sleep(.01); raise gateway.socket.timeout()
             def close(_self): pass
         self.capture = Capture()
         def wg_command(*args):
-            return {'endpoints': self.peer + '\t8.8.4.4:40774', 'listen-port': '51820', 'public-key': self.peer}[args[-1]]
+            return {'endpoints': self.peer + '\t8.8.4.4:40774', 'listen-port': '51820', 'public-key': self.peer,
+                    'latest-handshakes': self.peer + '\t' + str(self.handshake)}[args[-1]]
         for fixture in [mock.patch.object(gateway, 'run', side_effect=wg_command),
                         mock.patch.object(gateway, 'read_protected_state', return_value=b'fixture original helper'),
                         mock.patch.object(gateway.os, 'urandom', side_effect=[bytes.fromhex(self.nonce), bytes.fromhex(self.response_nonce)]),
@@ -724,12 +729,26 @@ class ManagementNetworkTests(unittest.TestCase):
             self.assertEqual(address, ('8.8.4.4', 41000)); self.assertEqual(struct.unpack('!HHHH', data[:8])[:2], (51820, 41000))
         self.assertNotEqual(self.sent[0][0][8:], self.sent[1][0][8:], 'priming is never the successful response')
 
-    def test_readiness_priming_and_a_forged_receipt_cannot_replace_the_new_udp_path(self):
+    def test_stale_gateway_handshake_rejects_an_unanswered_readiness(self):
+        self.handshake = 0
         self.mode = 'only-start'
         with self.assertRaises(gateway.GatewayOperationError) as error:
             gateway.probe_host_network(self.job, '10.253.240.6', self.peer, pathlib.Path('/root/fixture-known-hosts'), 22)
         self.assertEqual(error.exception.code, 'HARDENING_KERNEL_UDP_PATH_UNVERIFIED'); self.assertFalse(self.responded.is_set())
 
+    def test_endpoint_dependent_nat_can_use_the_authenticated_wireguard_handshake(self):
+        self.mode = 'only-start'
+        gateway.probe_host_network(self.job, '10.253.240.6', self.peer, pathlib.Path('/root/fixture-known-hosts'), 22)
+        self.assertFalse(self.responded.is_set(), 'the fallback must not invent a plaintext response')
+
+    def test_nat_translated_source_port_returns_to_the_observed_public_tuple(self):
+        self.wire_source_port = 52001
+        gateway.probe_host_network(self.job, '10.253.240.6', self.peer, pathlib.Path('/root/fixture-known-hosts'), 22)
+        replies = [(data, address) for data, address in self.sent
+                   if data[8:] == ('incudal-management-response-v1:' + self.response_nonce).encode()]
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(replies[0][1], ('8.8.4.4', self.wire_source_port))
+        self.assertEqual(struct.unpack('!HHHH', replies[0][0][:8])[:2], (51820, self.wire_source_port))
 
 class EndpointSeedTests(unittest.TestCase):
     def setUp(self):

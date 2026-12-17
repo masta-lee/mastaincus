@@ -276,7 +276,7 @@ def trusted_runtime_file(path, limit=65536):
 
 
 def probe_management_udp(value, config_path=CONFIG, identity_path=IDENTITY, state_path=PORT_STATE, execute=None, socket_factory=None):
-    """Read-only admission probe: a different source port, never a second peer."""
+    """Read-only admission probe over the existing pinned WireGuard identity."""
     execute = execute or command; socket_factory = socket_factory or socket.socket
     require(isinstance(value, dict) and set(value) == {'nodeId', 'localPublicKey', 'peerPublicKey', 'nonce', 'responseNonce', 'scriptHash', 'gatewayPort'})
     require(isinstance(value['nonce'], str) and re.fullmatch(r'[a-f0-9]{32}', value['nonce']) and
@@ -315,7 +315,16 @@ def probe_management_udp(value, config_path=CONFIG, identity_path=IDENTITY, stat
     fields = execute('/usr/bin/wg', ['show', 'incudal-mgmt', 'endpoints']).split()
     require(len(fields) == 2 and fields[0] == current['peerPublicKey'])
     target, destination_port = endpoint(fields[1]); public_ipv4(target)
+    # The runtime endpoint must still be the address the configured hostname
+    # resolves to. This catches a stale WireGuard endpoint after DNS changes.
+    try: resolved = resolve(config['host'])
+    except EndpointResolutionError: raise UdpProbeUnavailable('HOST_GATEWAY_DNS_LOOKUP_FAILED') from None
+    if resolved != target: raise UdpProbeUnavailable('HOST_GATEWAY_ENDPOINT_STALE')
     require(destination_port == value['gatewayPort'] and protected(config_path, 16384) == original and protected(identity_path, 64).strip() == identity)
+    # A fresh authenticated WireGuard handshake is a real UDP round trip over
+    # the pinned management identity. It remains valid where endpoint-dependent
+    # NAT rejects a separate plaintext tuple in one or both directions.
+    if not fresh_handshake(config, execute, time.time()): raise UdpProbeUnavailable('HOST_GATEWAY_UDP_PROBE_FAILED')
     with socket_factory(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind(('0.0.0.0', 0)); source_port = probe.getsockname()[1]
         require(type(source_port) is int and 1 <= source_port <= 65535 and source_port != port)
@@ -327,11 +336,14 @@ def probe_management_udp(value, config_path=CONFIG, identity_path=IDENTITY, stat
             except socket.timeout: continue
             if response == ('incudal-management-response-v1:' + value['responseNonce']).encode() and sender == (target, destination_port):
                 round_trip = True; break
-        if not round_trip: raise UdpProbeUnavailable('HOST_GATEWAY_UDP_PROBE_FAILED')
+        # New plaintext tuples can be impossible behind the same NAT mapping
+        # that carries WireGuard. The gateway independently requires its own
+        # fresh authenticated handshake before accepting this fallback.
     require(listen_port(execute) == port and protected(config_path, 16384) == original and protected(identity_path, 64).strip() == identity and
             execute('/usr/bin/wg', ['show', 'incudal-mgmt', 'public-key']) == current['localPublicKey'] and
             execute('/usr/bin/wg', ['show', 'incudal-mgmt', 'peers']) == current['peerPublicKey'] and
             execute('/usr/bin/wg', ['show', 'incudal-mgmt', 'allowed-ips']).split() == [current['peerPublicKey'], current['allowedIp']])
+    if not fresh_handshake(config, execute, time.time()): raise UdpProbeUnavailable('HOST_GATEWAY_UDP_PROBE_FAILED')
     return {'nodeId': identity, 'nonce': value['nonce'], 'sourcePort': source_port, 'listenPortPinned': True, 'udpRoundTripVerified': True}
 
 

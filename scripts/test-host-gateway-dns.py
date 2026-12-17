@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import sys
 import types
+import time
 if os.name == 'nt':
     sys.modules.setdefault('fcntl', types.SimpleNamespace(LOCK_SH=1, LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=lambda *_: None))
 import fcntl
@@ -114,6 +115,65 @@ class EndpointTests(unittest.TestCase):
         self.contents = CONFIG.replace('gateway.example.com', '8.8.4.4')
         self.assertEqual(self.refresh()['reason'], 'literal-ip')
         self.assertEqual(self.calls, [])
+
+
+class ManagementProbeTests(unittest.TestCase):
+    def setUp(self):
+        self.config = Path('fixture-config')
+        self.identity = Path('fixture-identity')
+        self.contents = CONFIG.replace('MTU = 1420\n', 'MTU = 1420\nListenPort = 40774\n')
+        self.handshake = str(int(time.time()))
+        self.calls = []
+        self.reads = patch.object(dns, 'protected', side_effect=lambda path, _limit: self.contents if path == self.config else IDENTITY)
+        self.reads.start(); self.addCleanup(self.reads.stop)
+        self.resolver = patch.object(dns, 'resolve', return_value='8.8.4.4')
+        self.resolver.start(); self.addCleanup(self.resolver.stop)
+
+    def command(self, program, args, data=None):
+        self.calls.append((program, args, data))
+        if args == ['pubkey']: return LOCAL
+        if program.endswith('/ip'):
+            return json.dumps([{'addr_info': [{'family': 'inet', 'local': '10.253.240.2', 'prefixlen': 32}]}])
+        return {'public-key': LOCAL, 'peers': PEER, 'allowed-ips': PEER + '\t10.253.240.1/32',
+                'endpoints': PEER + '\t8.8.4.4:51820', 'listen-port': '40774',
+                'latest-handshakes': PEER + '\t' + self.handshake}[args[-1]]
+
+    def value(self):
+        return {'nodeId': IDENTITY, 'localPublicKey': LOCAL, 'peerPublicKey': PEER, 'nonce': 'a' * 32,
+                'responseNonce': 'b' * 32, 'scriptHash': 'c' * 64, 'gatewayPort': 51820}
+
+    def test_fresh_handshake_remains_valid_when_plaintext_tuple_is_blocked(self):
+        class Blocked:
+            def __enter__(self): return self
+            def __exit__(self, *_args): return False
+            def bind(self, _address): self.port = 41000
+            def getsockname(self): return ('0.0.0.0', self.port)
+            def settimeout(self, _value): pass
+            def sendto(self, _data, _address): pass
+            def recvfrom(self, _limit): raise dns.socket.timeout()
+        result = dns.probe_management_udp(self.value(), config_path=self.config, identity_path=self.identity,
+                                          execute=self.command, socket_factory=lambda *_args: Blocked())
+        self.assertEqual(result['sourcePort'], 41000)
+        self.assertTrue(result['udpRoundTripVerified'])
+
+    def test_stale_handshake_or_stale_dns_endpoint_is_rejected(self):
+        class Blocked:
+            def __enter__(self): return self
+            def __exit__(self, *_args): return False
+            def bind(self, _address): pass
+            def getsockname(self): return ('0.0.0.0', 41000)
+            def settimeout(self, _value): pass
+            def sendto(self, _data, _address): pass
+            def recvfrom(self, _limit): raise dns.socket.timeout()
+        self.handshake = '0'
+        with self.assertRaises(dns.UdpProbeUnavailable):
+            dns.probe_management_udp(self.value(), config_path=self.config, identity_path=self.identity,
+                                     execute=self.command, socket_factory=lambda *_args: Blocked())
+        self.handshake = str(int(time.time()))
+        with patch.object(dns, 'resolve', return_value='9.9.9.9'):
+            with self.assertRaises(dns.UdpProbeUnavailable):
+                dns.probe_management_udp(self.value(), config_path=self.config, identity_path=self.identity,
+                                         execute=self.command, socket_factory=lambda *_args: Blocked())
 
 
 class MigrationTests(unittest.TestCase):

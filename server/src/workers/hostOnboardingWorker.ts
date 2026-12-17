@@ -30,21 +30,22 @@ import { assertOnboardingAuthority, assertOnboardingLease } from '../services/on
 import { NATIVE_VALIDATED_MAINTENANCE_RECIPES } from '../lib/host-maintenance-plan.js'
 import { POOL_DISK_NAME, POOL_DISK_DRIVER } from '../lib/pool-disk-isolation.js'
 import { ensureIsolatedPool } from '../lib/pool-disk-isolation-remote.js'
+import { createOnboardingWorkQueue } from '../lib/onboarding-work-queue.js'
+import { recoveryHeld } from '../services/platform-backup-core.js'
 export { assertOnboardingAuthority } from '../services/onboarding-authority.js'
 
 let timer: ReturnType<typeof setInterval> | undefined
-let ticking = false
 let stopped = true
-const active = new Set<Promise<void>>()
 const connections = new Set<Client>()
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
-export async function claimHostOnboardingNode() {
+export async function claimHostOnboardingNode(excludedIds: string[] = []) {
   return prisma.$transaction(async tx => {
+    await tx.$executeRaw`SET LOCAL lock_timeout = '500ms'`
     await lockOnboardingLifecycle(tx)
     const rows = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM host_onboarding_nodes n
-      WHERE deleted_at IS NULL AND (status = 'queued' AND
+      WHERE deleted_at IS NULL ${excludedIds.length ? Prisma.sql`AND id NOT IN (${Prisma.join(excludedIds)})` : Prisma.empty} AND (status = 'queued' AND
         (error_code IS NULL OR (step <> 'hardening' AND error_code NOT IN (${Prisma.join([...ONBOARDING_RETRY_CODES])})) OR
           n.updated_at <= (NOW() AT TIME ZONE 'UTC') -
             ((CASE WHEN step = 'hardening' THEN 15 ELSE LEAST(300, 15 * POWER(2, LEAST(GREATEST(attempt - 1, 0), 5))) END) * INTERVAL '1 second')) AND
@@ -65,11 +66,6 @@ export async function claimHostOnboardingNode() {
                 ':', h.security_hardening->'environment'->>'architecture') IN (${Prisma.join([...NATIVE_VALIDATED_MAINTENANCE_RECIPES])})) OR
             (h.security_hardening->>'status' = 'verified' AND h.security_hardening->>'phase' = 'finished' AND
               n.updated_at <= (NOW() AT TIME ZONE 'UTC') - INTERVAL '30 seconds')))) AND
-        (error_code IS DISTINCT FROM 'HARDENING_BATCH_PAUSED' OR NOT EXISTS (
-          SELECT 1 FROM hosts other WHERE other.id <> n.host_id AND
-            other.security_hardening->'maintenance' IS NOT NULL AND
-            other.security_hardening->'maintenance' <> 'null'::jsonb AND
-            COALESCE(other.security_hardening->'maintenance'->>'phase','') NOT IN ('verified','aborted'))) AND
         (peer_retirement->>'nextAttemptAt' IS NULL OR peer_retirement->>'nextAttemptAt' <= ${new Date().toISOString()})
         OR (status = 'running' AND lease_until < (NOW() AT TIME ZONE 'UTC')))
       ORDER BY CASE WHEN step = 'hardening' AND EXISTS (SELECT 1 FROM hosts h WHERE h.id = host_id AND
@@ -78,7 +74,7 @@ export async function claimHostOnboardingNode() {
         WHEN step = 'hardening' AND EXISTS (SELECT 1 FROM hosts h WHERE h.id = host_id AND
           (h.security_hardening->'maintenance'->>'phase' IN ('verified', 'aborted') OR
             (h.security_hardening->>'status' = 'verified' AND h.security_hardening->>'phase' = 'finished'))) THEN 1 ELSE 2 END,
-        created_at ASC, id ASC FOR UPDATE SKIP LOCKED LIMIT 1`
+        updated_at ASC, created_at ASC, id ASC FOR UPDATE SKIP LOCKED LIMIT 1`
     if (!rows[0]) return null
     const current = await tx.hostOnboardingNode.findUniqueOrThrow({ where: { id: rows[0].id } })
     const claimed = await tx.hostOnboardingNode.update({ where: { id: current.id }, data: {
@@ -367,34 +363,28 @@ async function runNode(node: NonNullable<Awaited<ReturnType<typeof claimHostOnbo
   } finally { clearInterval(heartbeat); ssh?.end() }
 }
 
-async function tick() {
-  if (ticking || stopped) return
-  ticking = true
-  try {
+const queue = createOnboardingWorkQueue({
+  allowed: () => !stopped,
+  claim: excluded => gatewayConfigured() && !recoveryHeld() ? claimHostOnboardingNode(excluded) : Promise.resolve(null),
+  run: runNode,
+  recover: async () => {
     await prisma.hostOnboardingNode.updateMany({ where: { credentialsExpireAt: { lt: new Date() }, credentialsEncrypted: { not: null } }, data: { credentialsEncrypted: null } })
-    if (!gatewayConfigured()) return
+    if (stopped || !gatewayConfigured() || recoveryHeld()) return
     await recoverFailedHostOnboarding()
-    const cleanup = processOnboardingRetirements()
-    active.add(cleanup)
-    try { await cleanup } finally { active.delete(cleanup) }
-    while (active.size < 2 && !stopped) {
-      const node = await claimHostOnboardingNode()
-      if (!node) break
-      const work = runNode(node).catch(() => {}).finally(() => active.delete(work))
-      active.add(work)
-    }
-  } finally { ticking = false }
-}
+  },
+  retire: async () => { if (!stopped && gatewayConfigured() && !recoveryHeld()) await processOnboardingRetirements() },
+  failed: (kind, id) => console.error(`[Onboarding] ${kind} work failed${id ? ` for ${id}` : ''}; original task and lease are retained`)
+})
 
 export function startHostOnboardingWorker() {
   if (timer) return
   stopped = false
-  timer = setInterval(() => { void tick().catch(() => console.error('[Onboarding] Queue poll failed')) }, 3000)
-  void tick().catch(() => console.error('[Onboarding] Initial queue poll failed'))
+  timer = setInterval(() => { void queue.poll().catch(() => console.error('[Onboarding] Queue poll failed')) }, 3000)
+  void queue.poll().catch(() => console.error('[Onboarding] Initial queue poll failed'))
 }
 export async function stopHostOnboardingWorker() {
   stopped = true
   clearInterval(timer); timer = undefined
   for (const connection of connections) connection.destroy()
-  await Promise.allSettled([...active])
+  await queue.drain()
 }

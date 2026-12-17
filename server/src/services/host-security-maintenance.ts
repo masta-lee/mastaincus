@@ -158,8 +158,13 @@ export async function prepareAutomaticHostMaintenance(hostId:number,deps=hostMai
     await tx.$executeRaw`SET LOCAL lock_timeout='2s'`
     // One global change lane, short-held. Persisted nonterminal intents block
     // the next target even after the process exits or its queue lease expires.
-    const lane = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(4128,1) AS locked`
-    if (!lane[0]?.locked) throw Error('HARDENING_BATCH_PAUSED')
+    // An enrollment must prove its original lease and an empty host below.
+    // Those independent hosts use their own maintenance lanes; customer-host
+    // maintenance retains the global serialized lane and its original fences.
+    if (!enrollment) {
+      const lane = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(4128,1) AS locked`
+      if (!lane[0]?.locked) throw Error('HARDENING_BATCH_PAUSED')
+    }
     await lockMaintenanceCustomers(tx,hostId)
     await tx.$queryRaw`SELECT id FROM hosts WHERE id=${hostId} FOR NO KEY UPDATE`
     const host=await tx.host.findUniqueOrThrow({where:{id:hostId},include})
@@ -216,8 +221,10 @@ export async function prepareAutomaticHostMaintenance(hostId:number,deps=hostMai
       return null
     }
     if(!['x86_64','aarch64'].includes(String(environment.architecture)))throw Error('HARDENING_RECIPE_UNSUPPORTED')
-    const others=await tx.host.findMany({where:{id:{not:hostId},securityHardening:{path:['maintenance'],not:Prisma.AnyNull}},select:{securityHardening:true}})
-    if(others.some(row=>hostMaintenanceBlocked(row.securityHardening)))throw Error('HARDENING_BATCH_PAUSED')
+    if (!enrollment) {
+      const others=await tx.host.findMany({where:{id:{not:hostId},securityHardening:{path:['maintenance'],not:Prisma.AnyNull}},select:{securityHardening:true}})
+      if(others.some(row=>hostMaintenanceBlocked(row.securityHardening)))throw Error('HARDENING_BATCH_PAUSED')
+    }
     const customers=await noCustomerConflicts(tx,hostId)
     if(enrollment&&customers.length)throw Error('HARDENING_IDENTITY_CHANGED')
     if(previous){
