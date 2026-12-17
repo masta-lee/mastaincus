@@ -249,7 +249,7 @@ func TestCompatibilityRetiresOnlyExitedPIDReceipt(t *testing.T) {
 }
 
 func TestCompatPermitAndGuestIdentity(t *testing.T) {
-	for _, versions := range [][2]string{{"7.0.1", "7.6.0"}, {"", ""}, {"7.6.0", "7.0.1"}} {
+	for _, versions := range [][2]string{{"7.0.1", "7.6.0"}, {"7.0.2", "7.6.0"}, {"", ""}, {"7.6.0", "7.0.1"}, {"7.6.0", "7.0.2"}} {
 		if compatRollbackSafe(compatJournal{OldVersion: versions[0], NewVersion: versions[1]}) {
 			t.Fatal("unsafe schema downgrade accepted", versions)
 		}
@@ -259,6 +259,9 @@ func TestCompatPermitAndGuestIdentity(t *testing.T) {
 	}
 	if !compatSourceVersion("7.6") || !compatRollbackSafe(compatJournal{OldVersion: "7.6", NewVersion: "7.6.0"}) || compatSourceVersion("7.6.1") {
 		t.Fatal("exact upstream version alias must retain same-version rollback without accepting unknown patches")
+	}
+	if !compatSourceVersion("7.0.2") || compatSourceVersion("7.0.3") || compatSourceVersion("7.1.0") {
+		t.Fatal("reviewed stable Alpine source must not accept an unvalidated Incus series")
 	}
 	good := &CompatPermit{RequestID: "11111111-1111-4111-8111-111111111111", HostIdentity: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ExpiresAt: time.Now().Add(60 * time.Second).UTC().Format(time.RFC3339Nano)}
 	if !validCompatPermit(good) || validCompatPermit(nil) {

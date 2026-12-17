@@ -94,6 +94,10 @@ jobs:
           sudo cp output/provisioning-test "$root/out/provisioning-test"
           sudo cp scripts/refresh-host-gateway-endpoint.py "$root/out/gateway-dns-helper"
           if [[ '${{ matrix.scenario }}' == empty-pool ]]; then
+            timeout 90 git fetch --no-tags --depth=1 origin e3b9308be62b98103b033dc054863061c671a3f1
+            git show e3b9308be62b98103b033dc054863061c671a3f1:scripts/refresh-host-gateway-endpoint.py > output/gateway-dns-helper
+            printf '%s  %s\n' f3dbe6d0f91dab12dce0572c8da72d2339e7ba1054ba8c7b2c162bf3fb88272e output/gateway-dns-helper | sha256sum -c -
+            sudo cp output/gateway-dns-helper "$root/out/gateway-dns-helper"
             # checkout is shallow; explicitly fetch only the reviewed historic
             # commit, then require the original helper bytes before testing it.
             timeout 90 git fetch --no-tags --depth=1 origin 3327fc3b50207cf80d4920a1df28e4ab942877ab

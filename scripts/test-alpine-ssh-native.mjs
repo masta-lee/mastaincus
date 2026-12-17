@@ -187,7 +187,8 @@ fi
   nativePhase = 'ssh-admission'
   const enrollmentId = randomUUID()
   const policyBefore = docker(['exec', name, 'sshd', '-T']).trim().split('\n').sort()
-  assert.ok(policyBefore.includes('logingracetime 120'))
+  assert.ok(policyBefore.includes('logingracetime 120') || policyBefore.includes('logingracetime 30'),
+    'the native vendor default is either the old 120 seconds or the reviewed 30 seconds')
   const admission = docker(['exec', '-i', name, 'sh', '-s'], `set -eu
 printf '%s' '${enrollmentId}' > /etc/incudal-onboarding-id
 mkdir -p '/root/.incudal-onboarding/${enrollmentId}'

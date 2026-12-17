@@ -811,7 +811,7 @@ func normalizedCompatVersion(version string) string {
 	return version
 }
 func compatSourceVersion(version string) bool {
-	return version == "7.0.1" || normalizedCompatVersion(version) == "7.6.0"
+	return version == "7.0.1" || version == "7.0.2" || normalizedCompatVersion(version) == "7.6.0"
 }
 func compatRollbackSafe(journal compatJournal) bool {
 	// Incus migrations are not reversed by replacing the executable. An older

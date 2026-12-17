@@ -21,8 +21,8 @@ SOURCES = {
     'aarch64': ('e83922eefe35a28eb5380fdb2ea0845c6a33c83be44a688ad08932014ceac3d2', 191823872),
 }
 STABLE_325_SOURCES = {
-    'x86_64': ('4d63904efaf98fa2ac46b15a5ba5260e961e8638c328705ff410aa7246211d4c68c91b736d2a442b562cf3521ea7428b107a08d97b7de60db2610db8fd5bf641', 172359680),
-    'aarch64': ('159a1f9902105e22e678798c7a5ab841c20373db275d5465ad7d9cef5b051673ade25f374c1a1c63ce7d75dd1f9e09b4b58158df9ad6a2a2582daa50ec48c8f1', 217579520),
+    'x86_64': ('af5290eea096885627ee65ec2642cdcf5fcd7737dfc0cb6c2bf5a7a4089639ba9d49a6f07fe535f87715f5efa687403474017d75e219bb505bc0b838697d22b2', 160235520),
+    'aarch64': ('aa75553feb2d73eceb6c53ff93f2f979de4fa397bb8f169fa32d933d9120b0f182f7f019759c8417efcb2e2793120dd46da1e9efe4ba61fbf480043c4a2d55f5', 206503936),
 }
 ROOT = Path('/root/incudal-kernel-lab')
 PRODUCTS = ['server/templates/host-kernel-maintenance.py', 'server/templates/host-security-maintenance.py',
@@ -407,7 +407,7 @@ class Lab:
 
     def prepare(self):
         image = self.dir / 'alpine.qcow2'
-        release = '3.25.1' if self.branch == '3.25' else '3.24.3'
+        release = '3.25.0' if self.branch == '3.25' else '3.24.3'
         name = f'alpine-{release}-{self.arch}-cloudinit-r0.qcow2'
         url = 'https://dl-cdn.alpinelinux.org/alpine/v' + self.branch + '/releases/cloud/' + name
         self.cmd(['curl', '--proto', '=https', '--proto-redir', '=https', '--retry', '2',
@@ -575,7 +575,7 @@ class Lab:
         elif os.environ.get('PAYINCUS_HOST_MAINTENANCE_VALIDATION') == '1':
             # This maintenance run pins the currently inspected official patch.
             # The original E04 path still requires its original 6.18.66 tuple.
-            command = 'PAYINCUS_KERNEL_LAB_CANDIDATE=6.18.67-r0 ' + command
+            command = 'PAYINCUS_KERNEL_LAB_CANDIDATE=6.18.68-r0 ' + command
         proc = subprocess.run(self.ssh + [command],
                               timeout=900, stdout=self.log, stderr=self.log)
         if proc.returncode and not (reboot and proc.returncode == 255):
