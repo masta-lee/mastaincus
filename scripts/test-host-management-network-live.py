@@ -13,7 +13,7 @@ daemon = None
 
 def run(args, data=None, check=True, timeout=20):
     result = subprocess.run(args, input=data, text=True, capture_output=True, timeout=timeout)
-    if check and result.returncode: raise RuntimeError(args[0] + ' failed: ' + result.stderr[-1200:])
+    if check and result.returncode: raise RuntimeError(args[0] + ' failed: ' + result.stderr[-1200:] + result.stdout[-1200:])
     return result
 
 
