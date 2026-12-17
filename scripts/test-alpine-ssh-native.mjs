@@ -253,6 +253,8 @@ alpine_ssh_security_update update
 apk add --no-cache /opt/old-ssh/openssh-server.apk /opt/old-ssh/openssh-server-common.apk /opt/old-ssh/openssh-keygen.apk
 env sshd_disable_keygen=yes rc-service sshd reload
 sleep 1
+cp -p /usr/sbin/sshd /usr/sbin/sshd.incudal-reload-fixture
+mv /usr/sbin/sshd.incudal-reload-fixture /usr/sbin/sshd
 mkdir /tmp/fail-reload-bin
 cat > /tmp/fail-reload-bin/rc-service <<'FAIL'
 #!/bin/sh

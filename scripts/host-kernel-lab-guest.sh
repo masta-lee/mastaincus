@@ -110,7 +110,7 @@ PY
     date -u +%s > "$root/setup-finished"
     if [[ $release == 3.25.0 ]]; then
         INCUDAL_HOST_NETWORK_LAB=1 python3 -I -B "$root/test-host-management-network-live.py" > "$root/ipv4-management-network.out"
-        grep -q 'PASS' "$root/ipv4-management-network.out"
+        python3 -c 'import json,sys; result=json.load(open(sys.argv[1])); assert all(result.get(key) is True for key in ["passed","privateNetworkNamespaces","realWireGuard","realPinnedSsh","realUdpRoundTrip"])' "$root/ipv4-management-network.out"
     fi
     sync
 }
