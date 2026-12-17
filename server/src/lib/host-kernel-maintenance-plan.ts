@@ -90,7 +90,7 @@ export function readHostKernelInspection(value: unknown): HostKernelInspection {
   if (!keys(row, ['status', 'branch', 'flavor', 'bootloader', 'runningRelease', 'installedVersion',
     'candidateVersion', 'candidateRelease', 'planHash', 'reason']) ||
     typeof row.status !== 'string' || !['available', 'up-to-date', 'blocked'].includes(row.status) ||
-    row.branch !== null && (typeof row.branch !== 'string' || !['3.22', '3.23', '3.24'].includes(row.branch)) ||
+    row.branch !== null && (typeof row.branch !== 'string' || !['3.22', '3.23', '3.24', '3.25'].includes(row.branch)) ||
     row.flavor !== null && (typeof row.flavor !== 'string' || !['linux-virt', 'linux-lts'].includes(row.flavor)) ||
     row.bootloader !== null && (typeof row.bootloader !== 'string' || !['grub', 'extlinux'].includes(row.bootloader)) ||
     row.runningRelease !== null && (typeof row.runningRelease !== 'string' || row.runningRelease.length > 64 || !release.test(row.runningRelease)) ||
@@ -179,6 +179,8 @@ export function readHostKernelIntent(value: unknown): HostKernelIntent {
 export const NATIVE_VALIDATED_HOST_KERNEL_PAIRS: ReadonlyArray<string> = Object.freeze([
   'alpine-kernel-patch-v1:3.24:linux-virt:grub:x86_64',
   'alpine-kernel-patch-v1:3.24:linux-virt:grub:aarch64',
+  'alpine-kernel-patch-v1:3.25:linux-virt:grub:x86_64',
+  'alpine-kernel-patch-v1:3.25:linux-virt:grub:aarch64',
 ])
 export function automaticHostKernelPatchAllowed(plan: HostKernelInspection, architecture: HostKernelArchitecture): boolean {
   return plan.status === 'available' && NATIVE_VALIDATED_HOST_KERNEL_PAIRS.includes(

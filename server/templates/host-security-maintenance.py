@@ -18,9 +18,14 @@ ROOT = Path('/var/lib/incudal-hardening')
 RECIPE = 'alpine-apparmor-extlinux-v1'
 GRUB_RECIPE = 'alpine-apparmor-grub-v1'
 KERNEL_JOURNAL_GUARD = None
+def alpine_branch(release):
+ branch='.'.join(release.split('.')[:2])
+ if branch=='3.25' and not re.fullmatch(r'3[.]25[.](0|[1-9][0-9]*)',release):fail('HARDENING_RECIPE_UNSUPPORTED')
+ return branch
+
 def apparmor_packages(branch):
  base=['apparmor','apparmor-utils','apparmor-openrc']
- return base+(['apparmor-profiles-tunables','apparmor-profiles-abstractions','apparmor-profiles-api'] if branch=='3.24' else ['apparmor-profiles'])
+ return base+(['apparmor-profiles-tunables','apparmor-profiles-abstractions','apparmor-profiles-api'] if branch in ['3.24','3.25'] else ['apparmor-profiles'])
 UUID = re.compile(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}')
 def fail(code='HARDENING_JOURNAL_CONFLICT'): raise ValueError(code)
 def strict_journal(pairs):
@@ -216,7 +221,7 @@ def clean_apparmor_package_cache(path):
     path.rmdir()
 
 def apparmor_tools_ready():
-    branch='.'.join(Path('/etc/alpine-release').read_text().strip().split('.')[:2])
+    branch=alpine_branch(Path('/etc/alpine-release').read_text().strip())
     if not Path('/usr/bin/aa-exec').is_file() or not os.access('/usr/bin/aa-exec',os.X_OK):return False
     check=subprocess.run(['/usr/bin/aa-exec','--help'],capture_output=True,timeout=5,env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C'})
     if check.returncode:return False
@@ -227,15 +232,15 @@ def apparmor_tools_ready():
     return True
 
 def ensure_grub_tools(lock_fd,state,persist,allowed=lambda:None):
- # Signed same-branch dependencies retain the root lock after transport loss.
- branch='.'.join(Path('/etc/alpine-release').read_text().strip().split('.')[:2])
- if branch not in ['3.22','3.23','3.24']:fail('HARDENING_RECIPE_UNSUPPORTED')
+ # Signed dependencies retain the original lock.
+ branch=alpine_branch(Path('/etc/alpine-release').read_text().strip())
+ if branch not in ['3.22','3.23','3.24','3.25']:fail('HARDENING_RECIPE_UNSUPPORTED')
  if Path('/sys/module/apparmor/parameters/enabled').read_text().strip() not in ['Y','N']:fail('HARDENING_APPARMOR_KERNEL_UNSUPPORTED')
  for path in ['/', '/boot']:
   space=os.statvfs(path)
   if space.f_flag&os.ST_RDONLY:fail('HARDENING_FILESYSTEM_READONLY')
   if space.f_bavail*space.f_frsize<134217728 or space.f_favail<512:fail('HARDENING_DISK_LOW')
- # Every resume rechecks the original installed-package baseline.
+ # Recheck original package state on every resume.
  plan=state.get('dependencyPlan')
  if plan is None and apparmor_tools_ready():
   allowed()
@@ -258,9 +263,9 @@ def ensure_grub_tools(lock_fd,state,persist,allowed=lambda:None):
  # Simulate the signed dependency transaction first. Installing a missing
  # dependency is fine; replacing existing packages is a separate operation.
  if plan is None:
-  # One bounded request only discovers the signed transaction. Persist
-  # exact versions and the installed package baseline before yielding;
-  # installation never shares the simulation's remaining time budget.
+  # Discover signed versions and persist before yielding.
+  # Keep the original package baseline.
+  # Install under its own unchanged budget.
   before=installed_packages();world_before=apparmor_world()
   allowed()
   updated=subprocess.run(['timeout','10',*cache_base,'update'],capture_output=True,timeout=15,pass_fds=(lock_fd,),env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C'})
@@ -331,7 +336,7 @@ def ensure_grub_tools(lock_fd,state,persist,allowed=lambda:None):
 
 def environment(value=None):
     release=Path('/etc/alpine-release').read_text().strip()
-    if '.'.join(release.split('.')[:2]) not in ['3.22','3.23','3.24']:fail('HARDENING_RECIPE_UNSUPPORTED')
+    if alpine_branch(release) not in ['3.22','3.23','3.24','3.25']:fail('HARDENING_RECIPE_UNSUPPORTED')
     if Path('/sys/module/apparmor/parameters/enabled').read_text().strip() not in ['Y','N']:fail('HARDENING_APPARMOR_KERNEL_UNSUPPORTED')
     if not apparmor_tools_ready():fail('HARDENING_APPARMOR_TOOLS_REQUIRED')
     # Avoid editing generated/ambiguous boot arrangements or upgrading kernels.
@@ -642,7 +647,7 @@ def kernel_prefix_record(kernel, path):
  binding = kernel['exact_object'](row['binding'], {'nodeId', 'identityHash', 'bootId', 'recipe', 'architecture'})
  if type(row['version']) is not int or row['version'] != 1 or any((not isinstance(binding[key], str) or not kernel['UUID'].fullmatch(binding[key]) for key in ('nodeId', 'bootId'))) or (not isinstance(binding['identityHash'], str)) or (not kernel['HASH'].fullmatch(binding['identityHash'])) or (binding['recipe'] != kernel['RECIPE']) or (not isinstance(binding['architecture'], str)) or (binding['architecture'] not in {'x86_64', 'aarch64'}) or (not isinstance(row['sourceRequestId'], str)) or (not kernel['UUID'].fullmatch(row['sourceRequestId'])) or any((type(row[key]) is not int for key in ('createdAt', 'expiresAt', 'sourceExpiresAt'))) or (not 0 < row['createdAt'] < row['sourceExpiresAt'] <= row['createdAt'] + 60000) or (row['expiresAt'] != row['createdAt'] + 300000):
   kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
- if not isinstance(row['branch'], str) or row['branch'] not in {'3.22', '3.23', '3.24'} or (not isinstance(row['flavor'], str)) or (row['flavor'] not in {'linux-virt', 'linux-lts'}) or (not isinstance(row['candidateVersion'], str)) or (not kernel['VERSION'].fullmatch(row['candidateVersion'])) or any((not isinstance(row[key], str) or not kernel['HASH'].fullmatch(row[key]) for key in ('contextHash', 'packagesHash', 'baselineHash', 'repositoriesSha256'))) or (not isinstance(row['nativeName'], str)) or (not re.fullmatch(re.escape(row['flavor'] + '-' + row['candidateVersion']) + '\\.[a-f0-9]{8}\\.apk', row['nativeName'])) or (type(row['cache']) is not dict) or (not 2 <= len(row['cache']) <= 32):
+ if not isinstance(row['branch'], str) or row['branch'] not in {'3.22', '3.23', '3.24', '3.25'} or (not isinstance(row['flavor'], str)) or (row['flavor'] not in {'linux-virt', 'linux-lts'}) or (not isinstance(row['candidateVersion'], str)) or (not kernel['VERSION'].fullmatch(row['candidateVersion'])) or any((not isinstance(row[key], str) or not kernel['HASH'].fullmatch(row[key]) for key in ('contextHash', 'packagesHash', 'baselineHash', 'repositoriesSha256'))) or (not isinstance(row['nativeName'], str)) or (not re.fullmatch(re.escape(row['flavor'] + '-' + row['candidateVersion']) + '\\.[a-f0-9]{8}\\.apk', row['nativeName'])) or (type(row['cache']) is not dict) or (not 2 <= len(row['cache']) <= 32):
   kernel['fail']('HARDENING_KERNEL_CACHE_CHANGED')
  total = 0
  for name, proof in row['cache'].items():
@@ -713,7 +718,7 @@ def kernel_prefix_bind(kernel):
     or type(value) is not dict or (value.get('action') != 'inspect' and
      (value.get('action') != 'prepare' or type(value.get('expectedPlanHash')) is not str or
                      not kernel['HASH'].fullmatch(value['expectedPlanHash']))) or type(before) is not dict
-    or branch not in ('3.22', '3.23', '3.24') or before.get(flavor) is None
+    or branch not in ('3.22', '3.23', '3.24', '3.25') or before.get(flavor) is None
     or running != kernel['version_release'](before[flavor], flavor)):
    return original(flavor, running)
   path = kernel['ROOT'] / ('kernel-source-prefix-' + branch + '-' + flavor + '-' + value['architecture'] + '.json')

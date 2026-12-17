@@ -9,12 +9,26 @@ initrd=/boot/initramfs-virt
 cd "$root"
 [[ $EUID == 0 && $# == 1 && $(cat /var/lib/cloud/data/instance-id) == "kernel-$(cat "$root/id")" ]]
 [[ $(cat /sys/class/block/vda/serial) == "e04-$(cut -c1-12 "$root/id")" ]]
-[[ $(uname -m) == "$(cat "$root/arch")" && $(cat /etc/alpine-release) == 3.24.3 ]]
+release=$(cat /etc/alpine-release)
+[[ $(uname -m) == "$(cat "$root/arch")" && ( $release == 3.24.3 || $release == 3.25.1 ) ]]
 [[ ! -e /opt/incudal && ! -e /var/lib/incudal-gateway-controller ]]
 candidate_version=${PAYINCUS_KERNEL_LAB_CANDIDATE:-6.18.66-r0}
-case "$candidate_version" in 6.18.66-r0|6.18.67-r0) ;; *) printf '%s\n' HARDENING_KERNEL_NATIVE_EXPECTED_VERSION_REQUIRED >&2; exit 1 ;; esac
+case "$release:$candidate_version" in 3.24.3:6.18.66-r0|3.24.3:6.18.67-r0|3.25.1:7.3.9-r0) ;; *) printf '%s\n' HARDENING_KERNEL_NATIVE_EXPECTED_VERSION_REQUIRED >&2; exit 1 ;; esac
 export PAYINCUS_HOST_KERNEL_NATIVE=1 PAYINCUS_HOST_KERNEL_DISPOSABLE_VM=1 PAYINCUS_KERNEL_EXPECTED_CANDIDATE="$candidate_version"
 original=6.18.58-0-virt
+if [[ $release == 3.25.1 ]]; then
+    if [[ $1 == setup ]]; then
+        original=$(uname -r)
+        [[ $original =~ ^7\.3\.(0|[1-9][0-9]*)-0-virt$ && ${BASH_REMATCH[1]} -lt 9 ]]
+        [[ ! -e $root/original.release ]]
+        printf '%s\n' "$original" > "$root/original.release"
+    else
+        [[ -f $root/original.release && ! -L $root/original.release && $(stat -c %u:%a "$root/original.release") == 0:600 ]]
+        original=$(cat "$root/original.release")
+        [[ $original =~ ^7\.3\.(0|[1-9][0-9]*)-0-virt$ && ${BASH_REMATCH[1]} -lt 9 ]]
+    fi
+fi
+branch=${release%.*}
 candidate=${candidate_version%-r0}-0-virt
 # Emit only the phase and failing line. The host prints these two safe fields.
 requested_phase=$1
@@ -27,14 +41,14 @@ prepare_grub() {
     cp "$kernel" "$root/original-kernel"
     cp "$initrd" "$root/original-initrd"
     sha256sum "$root/original-kernel" "$root/original-initrd" > "$root/original.sha256"
-    sed -n '/^[^#]/p' /etc/apk/repositories | grep -q '/v3.24/main'
-    grep -Eq '^[^#]+/v3.24/community/?$' /etc/apk/repositories ||
-        printf '%s\n' 'https://dl-cdn.alpinelinux.org/alpine/v3.24/community' >> /etc/apk/repositories
+    sed -n '/^[^#]/p' /etc/apk/repositories | grep -Fq "/v$branch/main"
+    grep -Eq "^[^#]+/v$branch/community/?$" /etc/apk/repositories ||
+        printf '%s\n' "https://dl-cdn.alpinelinux.org/alpine/v$branch/community" >> /etc/apk/repositories
     apk add --no-cache --no-progress bash python3 grub-efi incus incus-client incus-openrc \
         lxcfs lxcfs-openrc apparmor apparmor-openrc apparmor-utils apparmor-profiles-abstractions \
         apparmor-profiles-tunables dbus dbus-openrc chrony chrony-openrc util-linux openssl \
-        kmod wireguard-tools ca-certificates
-    installed_kernel 6.18.58-r0
+        kmod wireguard-tools ca-certificates iproute2 nftables iputils-ping
+    installed_kernel "${original%-0-virt}-r0"
     sha256sum -c "$root/original.sha256"
     cmp "$root/original-kernel" "$kernel"; cmp "$root/original-initrd" "$initrd"
     [[ -x /etc/init.d/incusd && ! -e /etc/init.d/incus ]]
@@ -91,6 +105,10 @@ assert 'rootfstype=ext4' in args
 (Path.cwd()/'expected-args').write_text(' '.join(args))
 PY
     date -u +%s > "$root/setup-finished"
+    if [[ $release == 3.25.1 ]]; then
+        INCUDAL_HOST_NETWORK_LAB=1 python3 -I -B "$root/test-host-management-network-live.py" > "$root/ipv4-management-network.out"
+        grep -q 'PASS' "$root/ipv4-management-network.out"
+    fi
     sync
 }
 clock_ready() {

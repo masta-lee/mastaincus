@@ -17,6 +17,13 @@ if not source_path.exists():source_path=Path(__file__).with_name('host-security-
 spec=importlib.util.spec_from_file_location('host_maintenance',source_path)
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 class MaintenanceTests(unittest.TestCase):
+    def test_stable_325_branch_rejects_development_and_malformed_releases(self):
+        for release in ['3.25.0','3.25.1','3.25.10']:
+            self.assertEqual(module.alpine_branch(release),'3.25')
+        for release in ['3.25.0_alpha1','3.25.0_rc1','3.25.01','3.25.1\nedge']:
+            with self.assertRaisesRegex(ValueError,'RECIPE_UNSUPPORTED'):module.alpine_branch(release)
+        self.assertEqual(module.alpine_branch('3.24.4'),'3.24')
+
     def test_cross_recipe_reader_validates_complete_historical_terminal(self):
         stack,root,config,before,value,calls,_,_=self.fixture()
         with stack:
@@ -363,17 +370,21 @@ class MaintenanceTests(unittest.TestCase):
             rolled=module.execute({**value,'action':'rollback','prepareHash':prepared['prepareHash']})
             self.assertEqual(rolled['phase'],'rolled-back');self.assertEqual(config.read_bytes(),before)
 
-    def test_dependency_plan_yields_pins_versions_and_rejects_changed_baseline(self):
+    def test_dependency_plan_stable_325_keeps_original_packages_and_retries(self):
+        self.test_dependency_plan_yields_pins_versions_and_rejects_changed_baseline('3.25.1')
+
+    def test_dependency_plan_yields_pins_versions_and_rejects_changed_baseline(self,release='3.24.3'):
         stack,root,_,_,_,_,_,_=self.fixture()
         (root/'maintenance.lock').touch()
-        baseline=['incus-7.0.1-r2','kernel-6.18.58-r0',*[name+'-4.1.7-r1'for name in module.apparmor_packages('3.24')if name not in ['apparmor','apparmor-openrc']]]
+        branch='.'.join(release.split('.')[:2])
+        baseline=['incus-7.0.1-r2','linux-virt-7.3.1-r0'if branch=='3.25'else'kernel-6.18.58-r0',*[name+'-4.1.7-r1'for name in module.apparmor_packages(branch)if name not in ['apparmor','apparmor-openrc']]]
         saved={};snapshots=[baseline.copy()]
         writes=[];ready=[False];persisted=[]
         world=['incus=7.0.1-r2\nlinux-lts\n']
         class FakePath:
             def __init__(self,value):self.value=str(value)
             def read_text(self):
-                if self.value=='/etc/alpine-release':return '3.24.3'
+                if self.value=='/etc/alpine-release':return release
                 if self.value=='/sys/module/apparmor/parameters/enabled':return 'N'
                 if self.value=='/proc/meminfo':return 'MemAvailable: 262144 kB\n'
                 raise AssertionError(self.value)

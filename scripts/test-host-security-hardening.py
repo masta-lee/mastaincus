@@ -211,12 +211,12 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(self.calls,[])
 
     def host_script(self, unsafe=False, changed=False, fixed=False, patch_failure=False, architecture='x86_64',
-                    memory=262144, pressure=0, disk=268435456, inodes=1024, readonly=False, package_busy=False, boot_changed=False, boot_disabled=False, page_size=None):
+                    memory=262144, pressure=0, disk=268435456, inodes=1024, readonly=False, package_busy=False, boot_changed=False, boot_disabled=False, page_size=None, release='3.22.1'):
         writes=[]; probes=0
         def read(path, **_):
             name=path.as_posix()
             if name=='/etc/incudal-onboarding-id': return self.job
-            if name=='/etc/alpine-release': return '3.22.1'
+            if name=='/etc/alpine-release': return release
             if name=='/sys/kernel/security/lsm': return 'capability'
             if name=='/sys/module/apparmor/parameters/enabled': return 'N'
             if name=='/proc/sys/kernel/random/boot_id': return '22222222-2222-4222-8222-222222222222' if boot_changed and probes > 1 else self.job
@@ -275,6 +275,16 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(self.host_script(unsafe=True)[0],[])
         self.assertIn('ALPINE_SSH_UPDATE_FAILED',self.host_script(patch_failure=True)[1])
         self.assertIn('HARDENING_IDENTITY_CHANGED',self.host_script(changed=True)[1])
+
+    def test_stable_325_uses_original_pinned_update_and_resource_guards(self):
+        writes,output=self.host_script(release='3.25.1')
+        self.assertEqual(writes,['patch'])
+        self.assertEqual(json.loads(output)['runtime']['branch'],'3.25')
+        self.assertTrue(json.loads(output)['runtime']['fixed'])
+        for options in [{'unsafe':True},{'memory':131071},{'package_busy':True}]:
+            self.assertEqual(self.host_script(release='3.25.1',**options)[0],[])
+        self.assertIn('HARDENING_IDENTITY_CHANGED',self.host_script(release='3.25.1',changed=True)[1])
+        self.assertEqual(self.host_script(release='3.25.1',fixed=True)[0],[])
 
     def test_target_architecture_and_resource_zero_write(self):
         for architecture,sizes in [('x86_64',[4096]),('aarch64',[4096,16384,65536])]:

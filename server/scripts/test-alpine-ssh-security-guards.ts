@@ -8,7 +8,7 @@ import { generateVmConfig } from '../src/lib/incus-config-vm.js'
 import { alpineSshSecurityScript, assertAlpineSshSecurityInspection } from '../src/lib/alpine-ssh-security.js'
 import { alpinePythonPackagePreparation } from '../src/lib/alpine-python-init.js'
 
-for (const branch of ['3.19', '3.20', '3.21', '3.22', '3.23', '3.24']) {
+for (const branch of ['3.19', '3.20', '3.21', '3.22', '3.23', '3.24', '3.25']) {
   for (const generate of [generateContainerConfig, generateVmConfig]) {
     const data = generate({ instanceName: 'alpine-ssh-guard', imageAlias: `images:alpine/${branch}/cloud`, rootPassword: 'isolated-existing-password' }).configPayload['user.user-data']
     assert.ok(data.includes('alpine_ssh_security_update install') && data.includes('alpine_ssh_minimum'), 'both initializers install and verify the official patch')
@@ -20,6 +20,18 @@ for (const branch of ['3.19', '3.20', '3.21', '3.22', '3.23', '3.24']) {
     if (generate === generateVmConfig) assert.ok(data.includes('passwordauthentication yes$'))
   }
 }
+for (const [release, expected] of [
+  ['3.25.0', 0], ['3.25.1', 0], ['3.25.10', 0], ['3.25.0_alpha1', 1], ['3.25.0_rc1', 1],
+  ['edge', 1], ['3.25', 1], ['3.25.01', 1], ['3.25.1\nedge', 1], ['3.25.1;exit 0', 1],
+] as const) {
+  const quoted = "'" + release.replaceAll("'", "'\"'\"'") + "'"
+  const run = spawnSync(process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : '/bin/sh', ['-s'], {
+    input: alpineSshSecurityScript + '\nalpine_ssh_stable_release 3.25 ' + quoted + '\n',
+    encoding: 'utf8', windowsHide: true, timeout: 10000,
+  })
+  assert.equal(run.status, expected, 'stable 3.25 is supported without accepting development or malformed releases: ' + release)
+}
+assert.ok(!alpineSshSecurityScript.includes('/alpine/edge/'), 'all supported stable releases use their original signed branch')
 for (const mode of ['clean', 'partial', 'repair-failed', 'no-python']) {
   const shell = spawnSync(process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : '/bin/sh', [], {
     input: `set -eu\n${alpinePythonPackagePreparation}\n` + `
@@ -95,7 +107,8 @@ assert.ok(revisionStart >= 0 && revisionEnd > revisionStart)
 const assertPatchedRevision = new Function('assert', nativeSource.slice(revisionStart, revisionEnd) + '; return assertPatchedRevision')(assert)
 for (const [installed, minimum, comparison] of [
   ['10.0_p1-r11', '10.0_p1-r11', '='], ['10.0_p1-r12', '10.0_p1-r11', '>'],
-  ['10.2_p1-r2', '10.2_p1-r1', '>'], ['9.6_p1-r4', '9.6_p1-r3', '>']
+  ['10.2_p1-r2', '10.2_p1-r1', '>'], ['9.6_p1-r4', '9.6_p1-r3', '>'],
+  ['10.6_p2-r0', '10.6_p2-r0', '='], ['10.6_p2-r1', '10.6_p2-r0', '>']
 ]) assert.doesNotThrow(() => assertPatchedRevision(installed, minimum, comparison))
 for (const [installed, minimum, comparison] of [
   ['10.0_p1-r10', '10.0_p1-r11', '<'], ['10.0_p1-r11', '10.0_p1-r11', ''],

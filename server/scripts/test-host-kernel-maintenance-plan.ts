@@ -41,16 +41,25 @@ const nativePlan: HostKernelInspection = readHostKernelInspection({ ...plan, bra
   runningRelease: '6.18.58-0-virt', installedVersion: '6.18.58-r0', candidateVersion: '6.18.66-r0',
   candidateRelease: '6.18.66-0-virt' })
 assert.ok(Object.isFrozen(NATIVE_VALIDATED_HOST_KERNEL_PAIRS))
-assert.equal(NATIVE_VALIDATED_HOST_KERNEL_PAIRS.length, 2)
+assert.equal(NATIVE_VALIDATED_HOST_KERNEL_PAIRS.length, 4)
+const stable325Plan = readHostKernelInspection({ ...nativePlan, branch: '3.25',
+  runningRelease: '7.3.1-0-virt', installedVersion: '7.3.1-r0', candidateVersion: '7.3.9-r0', candidateRelease: '7.3.9-0-virt' })
+assert.deepEqual(readHostKernelInspection(JSON.parse(JSON.stringify(stable325Plan))), stable325Plan,
+  'backup restoration preserves the stable 3.25 same-series inspection')
+assert.equal(sameHostKernelPatchSeries('7.3.1-r0', '7.3.9-r0'), true)
+assert.equal(sameHostKernelPatchSeries('6.18.68-r0', '7.3.9-r0'), false)
+assert.equal(sameHostKernelPatchSeries('7.3.9-r0', '7.4.1-r0'), false)
+assert.throws(() => readHostKernelInspection({ ...stable325Plan, branch: '3.26' }))
 for (const architecture of ['x86_64', 'aarch64'] as const) {
-  for (const branch of ['3.22', '3.23', '3.24']) {
+  for (const branch of ['3.22', '3.23', '3.24', '3.25']) {
     for (const flavor of ['linux-virt', 'linux-lts'] as const) {
       for (const bootloader of ['grub', 'extlinux'] as const) {
-        const variant = readHostKernelInspection({ ...nativePlan, branch, flavor, bootloader,
-          runningRelease: hostKernelVersionRelease(nativePlan.installedVersion!, flavor),
-          candidateRelease: hostKernelVersionRelease(nativePlan.candidateVersion!, flavor) })
+        const base = branch === '3.25' ? stable325Plan : nativePlan
+        const variant = readHostKernelInspection({ ...base, branch, flavor, bootloader,
+          runningRelease: hostKernelVersionRelease(base.installedVersion!, flavor),
+          candidateRelease: hostKernelVersionRelease(base.candidateVersion!, flavor) })
         assert.equal(automaticHostKernelPatchAllowed(variant, architecture),
-          branch === '3.24' && flavor === 'linux-virt' && bootloader === 'grub',
+          ['3.24', '3.25'].includes(branch) && flavor === 'linux-virt' && bootloader === 'grub',
           'native acceptance cannot expand to another branch, flavor or bootloader')
       }
     }
@@ -69,6 +78,11 @@ for (const phase of ['prepared-artifacts', 'packages-installed', 'boot-staged'] 
   assert.equal(nextHostKernelAction(intent, { ...receipt, phase, prepareHash: zero }, now), 'prepare')
 assert.equal(nextHostKernelAction(intent, { ...receipt, phase: 'absent', plan: null, prepareHash: zero }, now), 'prepare')
 assert.equal(nextHostKernelAction(intent, receipt, now + 21 * 60_000), 'rollback')
+const stable325Receipt = readHostKernelReceipt(JSON.parse(JSON.stringify({ ...receipt, plan: stable325Plan })))
+assert.equal(nextHostKernelAction(intent, stable325Receipt, now, true), 'wait',
+  'restored 3.25 state cannot start maintenance while OSS recovery is held')
+assert.equal(nextHostKernelAction(intent, stable325Receipt, now + 21 * 60_000), 'rollback')
+assert.equal(nextHostKernelAction(intent, { ...stable325Receipt, identityHash: 'c'.repeat(64) }, now), 'blocked')
 assert.equal(nextHostKernelAction(intent, receipt, now, true), 'wait')
 for (const delta of [{ requestId: randomUUID() }, { architecture: 'aarch64' as const }, { identityHash: 'c'.repeat(64) },
   { plan: { ...plan, planHash: 'c'.repeat(64) } }, { bootId: randomUUID() }])

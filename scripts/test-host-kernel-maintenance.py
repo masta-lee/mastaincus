@@ -929,7 +929,7 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
                 public = io.StringIO()
                 with path.open('ab') as log, patch.object(self.lab.subprocess, 'run', return_value=types.SimpleNamespace(returncode=status)), \
                         contextlib.redirect_stdout(public):
-                    lab = types.SimpleNamespace(dir=Path(directory), log=log, ssh=['PRIVATE_SSH'], arch='aarch64', accel='tcg', software_sha=False)
+                    lab = types.SimpleNamespace(dir=Path(directory), log=log, ssh=['PRIVATE_SSH'], arch='aarch64', accel='tcg', software_sha=False, branch='3.24')
                     if status:
                         with self.assertRaisesRegex(ValueError, 'prepare-activation failed'): self.lab.Lab.phase(lab, phase)
                     else: self.lab.Lab.phase(lab, phase)

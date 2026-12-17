@@ -12,7 +12,7 @@ case "$(uname -s)" in MINGW*|MSYS*) TEST_WINDOWS=1 ;; esac
 export TEST_WINDOWS
 CASE_COUNT=0
 TEST_GROUP="${2:-all}"
-case "$TEST_GROUP" in all|initial|original|companion|locking|rollback|dry|supervisor-only|supervisor-only-identity|supervisor-only-failures|shared-lock) ;; *) echo 'Unknown installer fixture group' >&2; exit 1 ;; esac
+case "$TEST_GROUP" in all|initial|original|companion|companion-packages|companion-probe|locking|locking-owner|locking-state|rollback|dry|supervisor-only|supervisor-only-identity|supervisor-only-failures|shared-lock) ;; *) echo 'Unknown installer fixture group' >&2; exit 1 ;; esac
 group_enabled() { [[ "$TEST_GROUP" == all || "$TEST_GROUP" == "$1" ]]; }
 trap 'status=$?; printf "Installer fixture assertion failed: group=%s line=%s case=%s\n" "$TEST_GROUP" "$LINENO" "${TEST_CASE:-setup}" >&2; if [[ -r "${TEST_CASE:-}/output" ]]; then tail -n 25 "$TEST_CASE/output" >&2; fi; exit "$status"' ERR
 cat > "$TEST_ROOT/boundaries.sh" <<'BOUNDARIES'
@@ -378,7 +378,14 @@ for failure in parent download checksum signature smoke missing-supervisor super
     missing-supervisor|supervisor-download|supervisor-checksum|supervisor-signature|supervisor-architecture|supervisor-transport|supervisor-elf|supervisor-probe|supervisor-probe-identity) group=companion ;;
     *) group=locking ;;
   esac
-  group_enabled "$group" || continue
+  subgroup="$group"
+  case "$group:$failure" in
+    companion:missing-supervisor|companion:supervisor-download|companion:supervisor-checksum|companion:supervisor-signature) subgroup=companion-packages ;;
+    companion:*) subgroup=companion-probe ;;
+    locking:owner|locking:lock-busy|locking:empty-lock|locking:invalid-lock|locking:live-legacy-lock) subgroup=locking-owner ;;
+    locking:*) subgroup=locking-state ;;
+  esac
+  group_enabled "$group" || group_enabled "$subgroup" || continue
   new_case "old-install-$failure"; seed_old_installation; seed_old_supervisor
   export TEST_FAILURE="$failure"
   case "$failure" in

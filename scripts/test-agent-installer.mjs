@@ -16,10 +16,13 @@ try {
   // Split only the fixture, keeping the original per-process outer budget and
   // every product network/probe/upgrade limit. No group is skipped or retried.
   const knownGroups = ['initial', 'original', 'companion', 'locking', 'rollback', 'dry', 'supervisor-only', 'supervisor-only-identity', 'supervisor-only-failures', 'shared-lock']
+  const boundedWindowsGroups = ['initial', 'original', 'companion-packages', 'companion-probe', 'locking-owner', 'locking-state', 'rollback', 'dry', 'supervisor-only', 'supervisor-only-identity', 'supervisor-only-failures', 'shared-lock']
+  const acceptedGroups = new Set([...knownGroups, ...boundedWindowsGroups])
   const args = process.argv.slice(2)
   if (args.length && (args.length !== 2 || args[0] !== '--group')) throw new Error('Use --group with a comma-separated known installer fixture group list')
-  const groups = args.length ? args[1].split(',') : process.platform === 'win32' ? knownGroups : ['all']
-  if (args.length && (!groups.length || groups.some(group => !knownGroups.includes(group)) || new Set(groups).size !== groups.length)) throw new Error('Unknown or duplicate installer fixture group')
+  const groups = args.length ? args[1].split(',') : process.platform === 'win32' ? boundedWindowsGroups : ['all']
+  if (args.length && (!groups.length || groups.some(group => !acceptedGroups.has(group)) || new Set(groups).size !== groups.length)) throw new Error('Unknown or duplicate installer fixture group')
+  for (const parent of ['companion', 'locking']) if (groups.includes(parent) && groups.some(group => group.startsWith(parent + '-'))) throw new Error('Overlapping installer fixture groups')
   for (const group of groups) {
     const result = spawnSync(bash, ['scripts/test-agent-installer.sh', work.replaceAll('\\', '/'), group], {
       cwd: root, env, encoding: 'utf8', timeout: 300_000, maxBuffer: 4 * 1024 * 1024,

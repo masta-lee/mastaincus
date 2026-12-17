@@ -145,5 +145,47 @@
         "size": 207568
       }
     }
+  },
+  "3.25:x86_64": {
+    "architecture": "x86_64",
+    "version": "10.6_p2-r0",
+    "packages": {
+      "openssh-server": {
+        "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/openssh-server-10.6_p2-r0.apk",
+        "sha256": "2681a323c6a2b959d90d878b796176de801954f2c97cac1a7d1c77d93f36972e",
+        "size": 991303
+      },
+      "openssh-server-common": {
+        "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/openssh-server-common-10.6_p2-r0.apk",
+        "sha256": "31da052c86d81224d1dcaa87548aa06acef2ec737ef34347eb485879bd46d83e",
+        "size": 3199
+      },
+      "openssh-keygen": {
+        "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/openssh-keygen-10.6_p2-r0.apk",
+        "sha256": "d77d31c07f031b604a2f5eb608f9dd4b9570b10ed0c3f5850b2e2f0176876edf",
+        "size": 207804
+      }
+    }
+  },
+  "3.25:aarch64": {
+    "architecture": "aarch64",
+    "version": "10.6_p2-r0",
+    "packages": {
+      "openssh-server": {
+        "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/openssh-server-10.6_p2-r0.apk",
+        "sha256": "dfc714538fd658e1518bfb19832f1d21db6aed38a0fbe2f794abbbd4f813088e",
+        "size": 948882
+      },
+      "openssh-server-common": {
+        "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/openssh-server-common-10.6_p2-r0.apk",
+        "sha256": "b11c5965728fd17b38e5d0b8bb9182763cfe5912be77bb763094c6bb0266a586",
+        "size": 3182
+      },
+      "openssh-keygen": {
+        "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/openssh-keygen-10.6_p2-r0.apk",
+        "sha256": "22220b7aa5734be82521b725d991233091459b93f6ffc0d1956de545387f48de",
+        "size": 202579
+      }
+    }
   }
 }

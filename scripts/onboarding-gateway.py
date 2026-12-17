@@ -378,7 +378,7 @@ try:
  identity();before,ticks=snapshot();updated=False
  journal_readonly(before)
  inspection_baseline=security_baseline()
- if D['allowUpdate'] and writable(before['preflight']) and all(safe(guest) for guest in before['guests']) and before['alpine'] and not before['fixed'] and before['branch'] in ['3.19','3.20','3.21','3.22','3.23','3.24']:
+ if D['allowUpdate'] and writable(before['preflight']) and all(safe(guest) for guest in before['guests']) and before['alpine'] and not before['fixed'] and before['branch'] in ['3.19','3.20','3.21','3.22','3.23','3.24','3.25']:
   identity();active()
   if D['expiresAt']-time.time()*1000 < 100000: raise ValueError('HARDENING_CHECK_FAILED')
   # Resource/lock state may have changed while the listener probe ran.

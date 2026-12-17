@@ -1523,7 +1523,7 @@ def plan_public(transaction):
     return transaction['plan']
 def source_transaction(value, directory, previous=None):
     current_request(value)
-    branch_match = re.fullmatch(r'(3\.(?:22|23|24))\.[0-9]+(?:_alpha[0-9]+)?\n?', read(Path('/etc/alpine-release'), limit=64).decode())
+    branch_match = re.fullmatch(r'(?!3\.25.*_)(3\.2[2-5])\.[0-9]+(?:_alpha[0-9]+)?\n?', read(Path('/etc/alpine-release'), limit=64).decode())
     if not branch_match:
         fail('HARDENING_KERNEL_BRANCH_UNSUPPORTED')
     branch = branch_match[1]
@@ -1679,7 +1679,7 @@ def validate_journal(state):
     transaction = exact_object(state['transaction'], {'plan', 'context', 'installed', 'expectedInstalled', 'baseline', 'cache', 'payload',
                                                        'reactivation', 'staging', 'candidateArtifacts', 'candidateModules'})
     plan = exact_object(state['plan'], {'status', 'branch', 'flavor', 'bootloader', 'runningRelease', 'installedVersion', 'candidateVersion', 'candidateRelease', 'planHash', 'reason'})
-    if transaction['plan'] != plan or plan['status'] != 'available' or plan['branch'] not in {'3.22', '3.23', '3.24'} or \
+    if transaction['plan'] != plan or plan['status'] != 'available' or plan['branch'] not in {'3.22', '3.23', '3.24', '3.25'} or \
             plan['flavor'] not in {'linux-virt', 'linux-lts'} or plan['bootloader'] not in {'grub', 'extlinux'} or plan['reason'] is not None or \
             plan['planHash'] != saved['expectedPlanHash'] or version_release(plan['candidateVersion'], plan['flavor']) != plan['candidateRelease'] or \
             type(transaction['reactivation']) is not bool:

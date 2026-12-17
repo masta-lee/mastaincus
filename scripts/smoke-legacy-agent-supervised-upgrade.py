@@ -214,8 +214,8 @@ try:
     (dropin / 'ci-tls.conf').write_text('[Service]\nEnvironment=SSL_CERT_FILE=' + str(ca) + '\n')
     command(['systemctl', 'daemon-reload'])
     assert process_identity() == old_identity
-    if empty_lock and verified['oldVersion'] == 'v1.0.24':
-        # This fixture deliberately injects an unknown empty lock on Agent24.
+    if empty_lock and verified['oldVersion'] in ['v1.0.24','v1.0.25']:
+        # This fixture deliberately injects an unknown empty lock on newer Agents.
         # Only Agent17 has a proved migration; verify safe refusal and retain
         # the old process/lock rather than accepting a forged upgrade owner.
         phase = 'newer-agent-empty-lock-rejection'
@@ -237,7 +237,7 @@ try:
                  'emptyLockInodePreserved': True, 'candidateStarted': False,
                  'transport': 'isolated HTTPS/HMAC fixture; real formal ELF and systemd'}
         Path(args.proof).write_text(json.dumps(proof, indent=2) + '\n')
-        print('PASS formal Agent24 unknown empty-lock refusal ' + json.dumps(proof))
+        print('PASS formal '+verified['oldVersion']+' unknown empty-lock refusal ' + json.dumps(proof))
         raise SystemExit(0)
     phase = 'signed-prepare'
     command([args.node, str(repo / 'scripts/prepare-legacy-agent-supervised-upgrade.mjs'),

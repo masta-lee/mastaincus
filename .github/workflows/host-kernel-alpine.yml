@@ -9,6 +9,12 @@ on:
         required: true
         default: kernel
         options: [kernel, maintenance, backup-isolation, all]
+      alpine_branch:
+        description: Stable Alpine branch for the isolated original and candidate boots
+        type: choice
+        required: true
+        default: '3.24'
+        options: ['3.24', '3.25']
 
 permissions:
   contents: read
@@ -16,7 +22,7 @@ permissions:
 jobs:
   kernel:
     if: github.repository == 'masta-lee/mastaincus' && ((github.ref == 'refs/heads/main' && (inputs.validation == 'kernel' || inputs.validation == 'all')) || (inputs.validation == 'maintenance' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/'))))
-    name: Full kernel boot and rollback (${{ matrix.arch }})
+    name: Full kernel boot and rollback (${{ inputs.alpine_branch || '3.24' }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -52,11 +58,12 @@ jobs:
         env:
           TEST_ARCH: ${{ matrix.arch }}
           PAYINCUS_HOST_MAINTENANCE_VALIDATION: ${{ inputs.validation == 'maintenance' && '1' || '0' }}
+          PAYINCUS_KERNEL_LAB_BRANCH: ${{ inputs.alpine_branch || '3.24' }}
         run: python3 -I -B scripts/host-kernel-lab.py "$TEST_ARCH"
       - name: Save the exact native acceptance tuple
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: host-kernel-native-qualified-${{ matrix.arch }}
+          name: host-kernel-native-qualified-${{ matrix.arch }}${{ inputs.alpine_branch == '3.25' && '-3.25' || '' }}
           path: ${{ runner.temp }}/incudal-host-kernel-lab/native-qualified.json
           if-no-files-found: error
           retention-days: 14

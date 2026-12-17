@@ -16,6 +16,14 @@ alpine_ssh_minimum() {
   esac
 }
 
+alpine_ssh_stable_release() {
+  [ "$1" = 3.25 ] || return 0
+  case "$2" in *[!0-9.]*) alpine_ssh_fail 'Alpine 3.25 stable release required'; return 1 ;; esac
+  printf '%s\n' "$2" | grep -Eq '^3[.]25[.](0|[1-9][0-9]*)$' || {
+    alpine_ssh_fail 'Alpine 3.25 stable release required'; return 1;
+  }
+}
+
 alpine_ssh_version() {
   # With an argument apk info prints description/URL/size; list installed
   # packages instead so the value is exactly package-version, never prose.
@@ -26,10 +34,7 @@ alpine_ssh_version() {
 alpine_ssh_assert_fixed() {
   alpine_ssh_release=$(cat /etc/alpine-release) || return 1
   alpine_ssh_branch=$(printf '%s' "$alpine_ssh_release" | cut -d. -f1,2)
-  # This baseline belongs to the observed edge development release. A future
-  # stable 3.25 must not silently use edge repositories during maintenance.
-  case "$alpine_ssh_branch:$alpine_ssh_release" in
-    3.25:3.25.0_alpha[0-9]*) ;; 3.25:*) return 1 ;; esac
+  alpine_ssh_stable_release "$alpine_ssh_branch" "$alpine_ssh_release" || return 1
   alpine_ssh_min=$(alpine_ssh_minimum "$alpine_ssh_branch") || return 1
   alpine_ssh_installed=$(alpine_ssh_version openssh-server)
   [ -n "$alpine_ssh_installed" ] || { alpine_ssh_fail 'openssh-server is not installed'; return 1; }
@@ -199,8 +204,7 @@ alpine_ssh_security_update() (
   [ "$(id -u)" = 0 ] || { alpine_ssh_fail 'root is required'; exit 1; }
   alpine_ssh_release=$(cat /etc/alpine-release)
   alpine_ssh_branch=$(printf '%s' "$alpine_ssh_release" | cut -d. -f1,2)
-  case "$alpine_ssh_branch:$alpine_ssh_release" in
-    3.25:3.25.0_alpha[0-9]*) ;; 3.25:*) alpine_ssh_fail 'stable 3.25 requires its own signed branch baseline'; exit 1 ;; esac
+  alpine_ssh_stable_release "$alpine_ssh_branch" "$alpine_ssh_release" || exit 1
   alpine_ssh_min=$(alpine_ssh_minimum "$alpine_ssh_branch") || exit 1
   # Signed packages and indexes from this branch only; never change repositories.
   alpine_ssh_lock=/run/incudal-alpine-ssh-security.lock
@@ -214,11 +218,7 @@ alpine_ssh_security_update() (
   alpine_ssh_lock_acquire || { alpine_ssh_fail 'update lock ownership could not be verified'; exit 1; }
   trap 'alpine_ssh_lock_release' EXIT
   trap 'exit 1' HUP INT TERM
-  if [ "$alpine_ssh_branch" = 3.25 ]; then
-    printf '%s\n' 'https://dl-cdn.alpinelinux.org/alpine/edge/main' > "$alpine_ssh_lock/repositories"
-  else
-    printf 'https://dl-cdn.alpinelinux.org/alpine/v%s/main\n' "$alpine_ssh_branch" > "$alpine_ssh_lock/repositories"
-  fi
+  printf 'https://dl-cdn.alpinelinux.org/alpine/v%s/main\n' "$alpine_ssh_branch" > "$alpine_ssh_lock/repositories"
   if [ "$alpine_ssh_mode" = update ]; then
     alpine_ssh_standard_service || { alpine_ssh_fail 'custom SSH service arguments require separate validation'; exit 1; }
     alpine_ssh_old=$(alpine_ssh_version openssh-server)

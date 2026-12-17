@@ -16,7 +16,8 @@ assert.equal(process.platform, 'linux', 'Native Alpine test requires disposable 
 const baselines = {
   '3.19': ['9.6_p1-r2', '9.6_p1-r3'], '3.20': ['9.7_p1-r5', '9.7_p1-r6'],
   '3.21': ['9.9_p2-r0', '9.9_p2-r1'], '3.22': ['10.0_p1-r10', '10.0_p1-r11'],
-  '3.23': ['10.2_p1-r0', '10.2_p1-r1'], '3.24': ['10.3_p1-r1', '10.3_p1-r2']
+  '3.23': ['10.2_p1-r0', '10.2_p1-r1'], '3.24': ['10.3_p1-r1', '10.3_p1-r2'],
+  '3.25': ['10.6_p2-r0', '10.6_p2-r0']
 }
 function assertPatchedRevision(installed, minimum, comparison) {
   assert.match(installed, /^[0-9][0-9A-Za-z._]*-r[0-9]+$/)

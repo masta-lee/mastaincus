@@ -59,7 +59,11 @@ try{
   const {sealRecoveryOperatorWallet}=await import('../src/lib/financial-integrity.js')
   await sealRecoveryOperatorWallet(url.pathname.slice(1),actorId,process.env.ENCRYPTION_KEY)
   await core.writeJson(join(folder,'recovery-hold.json'),{taskId:batchId,batchId,mode:'restore',createdAt:new Date(Date.now()-1000).toISOString(),gatewayBaseline:gatewayBaseline(identity)})
-  const host=await prisma.host.create({data:{userId:actorId,name:'original-route-host',url:'https://10.253.240.2:8443'}});hostId=host.id
+  const stable325State={status:'verified',kernel:{revision:'host-kernel-v1',identityHash:'a'.repeat(64),status:'up-to-date',
+    checkedAt:new Date().toISOString(),nextCheckAt:new Date(Date.now()+60000).toISOString(),reason:null,
+    plan:{status:'up-to-date',branch:'3.25',flavor:'linux-virt',bootloader:'grub',runningRelease:'7.3.9-0-virt',installedVersion:'7.3.9-r0',
+      candidateVersion:null,candidateRelease:null,planHash:null,reason:null}}}
+  const host=await prisma.host.create({data:{userId:actorId,name:'original-route-host',url:'https://10.253.240.2:8443',isInstalled:true,status:'online',securityHardening:stable325State}});hostId=host.id
   const enrollment=await prisma.hostOnboardingBatch.create({data:{id:randomUUID(),createdById:actorId,name:'route-fixture',accountLabel:'isolated',defaults:{}}})
   await prisma.hostOnboardingNode.create({data:{id:nodeId,batchId:enrollment.id,hostId,name:'original-route-host',publicIp:'192.0.2.2',credentialsExpireAt:new Date(),sshPort:22,status:'succeeded',
     managementIp:'10.253.240.2',nodePublicKey:Buffer.alloc(32,5).toString('base64')}})
@@ -97,6 +101,8 @@ try{
   assert.ok((await prisma.platformRecoveryHost.findUniqueOrThrow({where:{batchId_hostId:{batchId,hostId}}})).nextAttemptAt<=new Date())
   assert.equal(await prisma.platformRecoveryEvidence.count({where:{batchId,category:'gateway-route-attempt'}}),3)
   await verifyRecoveryGateway(batch,actorId,false);assert.equal(writes,1)
+  assert.deepEqual((await prisma.host.findUniqueOrThrow({where:{id:hostId}})).securityHardening,stable325State,
+    'held route recovery preserves the original 3.25 host maintenance state without starting maintenance')
   deletedPeerEnabled=true
   await assert.rejects(verifyRecoveryGateway(batch,actorId,false),/REVOCATION_CONFLICT/,'deleted records are accepted only with inactive original routes')
   deletedPeerEnabled=false
@@ -105,7 +111,7 @@ try{
   console.log('PASS real mutation queue: root dispatch barrier, persisted active task blocks all gateway IO, terminal receipt permits automatic continuation')
   console.log('PASS real PostgreSQL and pinned SSH: intent-before-write, lost response, history, readiness target, automatic host requeue and zero second mutation')
 }finally{
-  for(const connection of connections)connection.destroy()
+  for(const connection of connections)connection.end()
   if(server.listening)await new Promise<void>(resolve=>server.close(()=>resolve()))
   await closePrismaDatabase()
   assert.ok(folder.startsWith(join(tmpdir(),'incudal-route-test-')));await rm(folder,{recursive:true,force:true})

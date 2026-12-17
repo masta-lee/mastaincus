@@ -713,7 +713,7 @@ func kernelCoordinationTerminal(state, identity map[string]any) bool {
 	// This is correlation, not Linux module/DTB acceptance. Only a trusted
 	// companion's complete/rollback hook can attest the rest of a kernel terminal.
 	plan, ok := maintenanceObject(state["plan"], "status branch flavor bootloader runningRelease installedVersion candidateVersion candidateRelease planHash reason", "")
-	if !ok || plan["status"] != "available" || plan["reason"] != nil || plan["planHash"] != identity["expectedPlanHash"] || plan["branch"] != "3.22" && plan["branch"] != "3.23" && plan["branch"] != "3.24" || plan["flavor"] != "linux-virt" && plan["flavor"] != "linux-lts" || plan["bootloader"] != "grub" && plan["bootloader"] != "extlinux" {
+	if !ok || plan["status"] != "available" || plan["reason"] != nil || plan["planHash"] != identity["expectedPlanHash"] || plan["branch"] != "3.22" && plan["branch"] != "3.23" && plan["branch"] != "3.24" && plan["branch"] != "3.25" || plan["flavor"] != "linux-virt" && plan["flavor"] != "linux-lts" || plan["bootloader"] != "grub" && plan["bootloader"] != "extlinux" {
 		return false
 	}
 	for _, key := range []string{"runningRelease", "installedVersion", "candidateVersion", "candidateRelease"} {

@@ -20,10 +20,15 @@ SOURCES = {
     'x86_64': ('946677073fbd8e6345a8f150ce4e1848e10bbb3daef8f05f6c26dcea0d82db23', 157810688),
     'aarch64': ('e83922eefe35a28eb5380fdb2ea0845c6a33c83be44a688ad08932014ceac3d2', 191823872),
 }
+STABLE_325_SOURCES = {
+    'x86_64': ('4d63904efaf98fa2ac46b15a5ba5260e961e8638c328705ff410aa7246211d4c68c91b736d2a442b562cf3521ea7428b107a08d97b7de60db2610db8fd5bf641', 172359680),
+    'aarch64': ('159a1f9902105e22e678798c7a5ab841c20373db275d5465ad7d9cef5b051673ade25f374c1a1c63ce7d75dd1f9e09b4b58158df9ad6a2a2582daa50ec48c8f1', 217579520),
+}
 ROOT = Path('/root/incudal-kernel-lab')
 PRODUCTS = ['server/templates/host-kernel-maintenance.py', 'server/templates/host-security-maintenance.py',
             'server/templates/host-kernel-reconciliation.py',
-            'scripts/test-host-kernel-boot-native.sh', 'scripts/host-kernel-lab-guest.sh']
+            'scripts/test-host-kernel-boot-native.sh', 'scripts/host-kernel-lab-guest.sh',
+            'scripts/test-host-management-network-live.py', 'scripts/refresh-host-gateway-endpoint.py', 'scripts/onboarding-gateway.py']
 
 
 def require(condition, reason):
@@ -381,6 +386,8 @@ def native_diagnostic_summaries(path, first=False):
 class Lab:
     def __init__(self, arch, directory, repo):
         self.arch = arch
+        self.branch = os.environ.get('PAYINCUS_KERNEL_LAB_BRANCH', '3.24')
+        require(self.branch in {'3.24', '3.25'}, 'Unsupported native Alpine branch')
         self.arm = arch == 'aarch64'
         self.dir = directory
         self.repo = repo
@@ -400,12 +407,15 @@ class Lab:
 
     def prepare(self):
         image = self.dir / 'alpine.qcow2'
-        name = f'alpine-3.24.3-{self.arch}-cloudinit-r0.qcow2'
-        url = 'https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/cloud/' + name
+        release = '3.25.1' if self.branch == '3.25' else '3.24.3'
+        name = f'alpine-{release}-{self.arch}-cloudinit-r0.qcow2'
+        url = 'https://dl-cdn.alpinelinux.org/alpine/v' + self.branch + '/releases/cloud/' + name
         self.cmd(['curl', '--proto', '=https', '--proto-redir', '=https', '--retry', '2',
                   '--connect-timeout', '20', '--speed-time', '30', '--speed-limit', '1024', '-fsSL', url, '-o', str(image)], 300)
-        expected, size = SOURCES[self.arch]
-        require(image.stat().st_size == size and digest(image) == expected, 'Invalid public Alpine base')
+        expected, size = (STABLE_325_SOURCES if self.branch == '3.25' else SOURCES)[self.arch]
+        with image.open('rb') as stream:
+            actual_digest = hashlib.file_digest(stream, 'sha512' if self.branch == '3.25' else 'sha256').hexdigest()
+        require(image.stat().st_size == size and actual_digest == expected, 'Invalid public Alpine base')
         info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', str(image)], timeout=30))
         require(info['format'] == 'qcow2' and not info.get('backing-filename') and not info.get('snapshots'), 'Unexpected image layout')
         image.chmod(0o400)
@@ -560,7 +570,9 @@ class Lab:
         if reboot:
             self.boot_console_start = (self.dir / f'console-{self.boots}.log').stat().st_size
         command = native_phase_command(self.arch, self.accel, self.software_sha, name)
-        if os.environ.get('PAYINCUS_HOST_MAINTENANCE_VALIDATION') == '1':
+        if self.branch == '3.25':
+            command = 'PAYINCUS_KERNEL_LAB_CANDIDATE=7.3.9-r0 ' + command
+        elif os.environ.get('PAYINCUS_HOST_MAINTENANCE_VALIDATION') == '1':
             # This maintenance run pins the currently inspected official patch.
             # The original E04 path still requires its original 6.18.66 tuple.
             command = 'PAYINCUS_KERNEL_LAB_CANDIDATE=6.18.67-r0 ' + command

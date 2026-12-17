@@ -58,6 +58,63 @@ func maintenanceTestKernel(phase string) map[string]any {
 	return state
 }
 
+func maintenanceTestKernelBranch(phase, branch, architecture string) map[string]any {
+	state := maintenanceTestKernel(phase)
+	plan := state["plan"].(map[string]any)
+	plan["branch"] = branch
+	plan["runningRelease"], plan["installedVersion"] = "7.3.1-0-virt", "7.3.1-r0"
+	plan["candidateRelease"], plan["candidateVersion"] = "7.3.9-0-virt", "7.3.9-r0"
+	plan["planHash"] = nil
+	transaction := state["transaction"].(map[string]any)
+	transaction["installed"].(map[string]any)["linux-virt"] = "7.3.1-r0"
+	transaction["expectedInstalled"].(map[string]any)["linux-virt"] = "7.3.9-r0"
+	original := map[string]any{}
+	for key, value := range transaction {
+		if key != "staging" && key != "candidateArtifacts" && key != "candidateModules" {
+			original[key] = value
+		}
+	}
+	plan["planHash"] = maintenanceJSONHash(original, true)
+	identity := state["identity"].(map[string]any)
+	identity["expectedPlanHash"], identity["architecture"] = plan["planHash"], architecture
+	state["prepareHash"] = maintenanceJSONHash([]any{identity, plan["planHash"], transaction["expectedInstalled"],
+		transaction["baseline"].(map[string]any)["artifacts"], transaction["candidateArtifacts"], transaction["candidateModules"]}, true)
+	return state
+}
+
+func TestMaintenanceStable325RestoredKernelKeepsOriginalOwner(t *testing.T) {
+	for _, architecture := range []string{"x86_64", "aarch64"} {
+		for _, phase := range []string{"activated", "rolled-back"} {
+			state := maintenanceTestKernelBranch(phase, "3.25", architecture)
+			data := maintenanceTestJSON(t, state)
+			original := append([]byte(nil), data...)
+			ownerPhase := "verified"
+			if phase == "rolled-back" {
+				ownerPhase = "rolled-back"
+			}
+			owner := maintenanceTestOwner("kernel", ownerPhase, state["prepareHash"].(string))
+			if err := maintenanceWriteAllowed(maintenanceTestJSON(t, owner), data, nil); err != nil {
+				t.Fatal("restored stable 3.25 verified journal rejected", architecture, phase, err)
+			}
+			if err := maintenanceWriteAllowed(nil, data, nil); !errors.Is(err, errMaintenanceLegacyTerminal) {
+				t.Fatal("restored journal released without its original complete hook", err)
+			}
+			owner["requestId"] = maintenanceTestNode
+			if err := maintenanceWriteAllowed(maintenanceTestJSON(t, owner), data, nil); !errors.Is(err, errMaintenanceConflict) {
+				t.Fatal("stable 3.25 accepted another recovery request", err)
+			}
+			if !bytes.Equal(data, original) {
+				t.Fatal("restored original journal bytes changed")
+			}
+			unknown := maintenanceTestKernelBranch(phase, "3.26", architecture)
+			owner = maintenanceTestOwner("kernel", ownerPhase, unknown["prepareHash"].(string))
+			if err := maintenanceWriteAllowed(maintenanceTestJSON(t, owner), maintenanceTestJSON(t, unknown), nil); !errors.Is(err, errMaintenanceUnknown) {
+				t.Fatal("unreviewed branch accepted", err)
+			}
+		}
+	}
+}
+
 func TestMaintenanceOwnerStrictSchemaAndPhases(t *testing.T) {
 	good := maintenanceTestOwner("kernel", "verified", strings.Repeat("b", 64))
 	if _, err := parseMaintenanceOwner(maintenanceTestJSON(t, good)); err != nil {

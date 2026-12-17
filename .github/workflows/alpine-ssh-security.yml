@@ -53,10 +53,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        branch: ['3.19', '3.20', '3.21', '3.22', '3.23', '3.24']
+        branch: ['3.19', '3.20', '3.21', '3.22', '3.23', '3.24', '3.25']
         runner: [ubuntu-24.04]
         include:
           - branch: '3.22'
+            runner: ubuntu-24.04-arm
+          - branch: '3.25'
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 8
@@ -74,7 +76,7 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16
@@ -82,7 +84,7 @@ jobs:
           POSTGRES_USER: ssh_test
           POSTGRES_PASSWORD: ssh_test
           POSTGRES_DB: ssh_security_pool_test
-        ports: ['55455:5432']
+        ports: ['55455:5432', '55453:5432']
         options: >-
           --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     env:
@@ -134,3 +136,19 @@ jobs:
       - name: Agent reports the actual Linux boot identity
         working-directory: agent
         run: go test ./internal/report
+      - name: Authenticated backup and actual PostgreSQL restore with mixed Alpine hosts
+        env:
+          DATABASE_URL: postgresql://ssh_test:ssh_test@127.0.0.1:55453/ssh_security_pool_test
+          HOST_IP_PG_TOOLS: /usr/lib/postgresql/16/bin
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client-16
+          pnpm --filter server test:host-ip-backup-roundtrip
+      - name: Held recovery restores the original IPv4 management route and preserves identity
+        env:
+          DATABASE_URL: postgresql://ssh_test:ssh_test@127.0.0.1:55453/ssh_compat_recovery_test
+          PGPASSWORD: ssh_test
+        run: |
+          /usr/lib/postgresql/16/bin/createdb -h 127.0.0.1 -p 55453 -U ssh_test ssh_compat_recovery_test
+          pnpm --filter server exec prisma migrate deploy
+          pnpm --filter server test:platform-recovery-gateway

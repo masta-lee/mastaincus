@@ -41,13 +41,24 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
         tuning: [automatic, explicit-daemon-settings]
+        branch: ['3.24', '3.25']
         include:
           - runner: ubuntu-24.04
             arch: x86_64
+            release: '3.24.4'
             digest: cdaa38cb8de3537967ee5b6c9b6cd00cc962da2b018e6eea48696bb274923012
           - runner: ubuntu-24.04-arm
             arch: aarch64
+            release: '3.24.4'
             digest: 4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de
+          - runner: ubuntu-24.04
+            branch: '3.25'
+            release: '3.25.1'
+            digest: b1382140c8e6c1b83d2aa7a1e2f1ea96d049110e9e75f79ea64af63ec0fa5a53
+          - runner: ubuntu-24.04-arm
+            branch: '3.25'
+            release: '3.25.1'
+            digest: ec3045bc27d4fdb0a6f4405f7f8a71058477832225c03f853f062e949d442964
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
@@ -75,7 +86,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq wireguard-tools
           root=$(mktemp -d)
-          curl -fsSLo alpine.tar.gz 'https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/${{ matrix.arch }}/alpine-minirootfs-3.24.4-${{ matrix.arch }}.tar.gz'
+          curl -fsSLo alpine.tar.gz 'https://dl-cdn.alpinelinux.org/alpine/v${{ matrix.branch }}/releases/${{ matrix.arch }}/alpine-minirootfs-${{ matrix.release }}-${{ matrix.arch }}.tar.gz'
           printf '${{ matrix.digest }}  alpine.tar.gz\n' | sha256sum -c -
           sudo tar -xzf alpine.tar.gz -C "$root"
           sudo cp /etc/resolv.conf "$root/etc/resolv.conf"
