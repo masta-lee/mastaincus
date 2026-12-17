@@ -22,16 +22,18 @@ if [[ $release == 3.25.0 ]]; then
     if [[ $1 == setup ]]; then
         original=$(uname -r)
         printf 'E04_GUEST_KERNEL release=%s original=%s target=%s\n' "$release" "$original" "$candidate_version" >&2
-        [[ $original =~ ^7\.3\.(0|[1-9][0-9]*)-0-virt$ && ${BASH_REMATCH[1]} -lt 9 ]]
+        [[ $original =~ ^7\.3\.(0|[1-9][0-9]*)-(0|[1-9][0-9]*)-virt$ && ${BASH_REMATCH[1]} -lt 9 ]]
         [[ ! -e $root/original.release ]]
         printf '%s\n' "$original" > "$root/original.release"
     else
         [[ -f $root/original.release && ! -L $root/original.release && $(stat -c %u:%a "$root/original.release") == 0:600 ]]
         original=$(cat "$root/original.release")
-        [[ $original =~ ^7\.3\.(0|[1-9][0-9]*)-0-virt$ && ${BASH_REMATCH[1]} -lt 9 ]]
+        [[ $original =~ ^7\.3\.(0|[1-9][0-9]*)-(0|[1-9][0-9]*)-virt$ && ${BASH_REMATCH[1]} -lt 9 ]]
     fi
 fi
 branch=${release%.*}
+original_version=${original%-virt}
+original_version=${original_version%-*}-r${original_version##*-}
 candidate=${candidate_version%-r0}-0-virt
 # Emit only the phase and failing line. The host prints these two safe fields.
 installed_kernel() { apk info -v | grep -Fx "linux-virt-$1" >/dev/null; }
@@ -49,7 +51,7 @@ prepare_grub() {
         lxcfs lxcfs-openrc apparmor apparmor-openrc apparmor-utils apparmor-profiles-abstractions \
         apparmor-profiles-tunables dbus dbus-openrc chrony chrony-openrc util-linux openssl \
         kmod wireguard-tools ca-certificates iproute2 nftables iputils-ping
-    installed_kernel "${original%-0-virt}-r0"
+    installed_kernel "$original_version"
     sha256sum -c "$root/original.sha256"
     cmp "$root/original-kernel" "$kernel"; cmp "$root/original-initrd" "$initrd"
     [[ -x /etc/init.d/incusd && ! -e /etc/init.d/incus ]]
