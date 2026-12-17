@@ -9,6 +9,8 @@ names = ['incudal-probe-g-' + token, 'incudal-probe-h-' + token]
 created = []
 directory = pathlib.Path(tempfile.mkdtemp(prefix='incudal-host-network-lab-', dir='/root'))
 daemon = None
+hosts = pathlib.Path('/etc/hosts')
+if 'gateway.example.com' not in hosts.read_text(): hosts.write_text(hosts.read_text().rstrip() + '\n1.1.1.1 gateway.example.com\n')
 
 
 def run(args, data=None, check=True, timeout=20):
