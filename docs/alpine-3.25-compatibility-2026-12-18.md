@@ -42,6 +42,16 @@ Alpine 3.25 内核升级使用较早的官方双架构 3.25.0 cloudinit 镜像�
 
 后续继续同来源源码 CI、Alpine 3.25 双架构签名/密码/连续 SSH-SFTP、3.24/3.25 原生内存、IPv4 WireGuard 网络、真实 VM 启动/两类回退/再次更新，以及完整候选包验证。最新原 v1.8.25/v1.8.26 面板升级和原 Agent25 首升已加入，原包 SHA、签名与 sourceCommit 保持。当前未新正式发行或生产部署。
 
+## 158d9e27 续接与原 OpenRC 清理计时
+
+158d9e274aecce3c5677c59b8d524c4d4297c900 已推。该来源 SSH/PG 的 AMD64 与 ARM64 维护任务已成功，包含新 CDN 与原 HTTP 配置的两次实际签名事务、Agent25/26 混合数据库加密恢复及原身份保护。3.25/3.24 VM 50176818511/50176826146、网络 50176841670、完整候选 50176833816 及其它源码/原生检查仍待终态。
+
+该 3.25 VM 的 AMD64 随后完整通过 setup、base、pre-rollback、activated、post-rollback、subsequent-activated 和 qualification-summary，包括最终新内核下 IPv4 WG/固定 SSH/UDP 的实际复验；最终 host 侧校验仍写死回执 branch=3.24，导致 run 失败。只改为严格匹配本轮已限制的所选分支，原 schema/架构/bootId/风格/GRUB、两类回退、再次更新与原身份布尔条件保持，并补双架构双分支及错分支/旧boot/缺回退/数字代替true拒绝控制。新来源须重新取得正式资格回执；保留这轮实际阶段通过及最终失败，不将局部成功记为整轮成功。
+
+ARM 同轮通过 setup/base，但在签名 APK 已验证后，payload 解析拒绝新增 `.dtbo`。独立下载与该原生包相同的官方 aarch64 linux-virt 7.3.9-r0：43464632 字节，SHA256 `252f96d434c05945501f4b55ede97b0160030dbd8ce9f177bfb5cf4fb1d2b8a5`。其中有 442 个 `.dtb`、1 个 `qcom/talos-evk-camera-imx577.dtbo`（2000 字节，root/root 0644，FDT v17/v16兼容）及合法带逗号的 `qcom/talos-evk-lvds-auo,g133han01.dtb`。只扩展设备树命名/后缀校验，保留 aarch64、固定 flavor 根、原签名、完整路径/父目录、属主/权限、哈希、重复/链接/边界与空间预算；不接纳其它文件或跨路径。原 ARM 包现在完整解析 1347 条 payload、450 条设备树项；正反例通过，helper131065/131072字节，上限不变。该离线格式证据不替代新来源 ARM 真启动/回退资格。
+
+另保全 4c2a3192 的 Incus runtime：13 成功/1 AMD64 empty-pool 失败。失败发生在第二次原 DNS helper 验证已全部通过之后，原 OpenRC stop 清理被一次性测试的 10 秒 context 杀死；Supervisor 仍为原 PID/启动时间、处于 `hrtimer_nanosleep`，Python 已退出。已核真实 OpenRC 0.63.2 原源码：`respawn_delay=10` 叠加每次 128ms，`TM_NO_EINTR` 会继续睡眠。因此只把该一次性测试清理 context 调整为 12 秒，原 stop 必须成功、原 PID/启动时间与 Wait4 回收、两份精确历史 helper、未知 helper/自定义 unit 拒绝与原 `-test.count=2`/外层 60 秒均保持。生产 DNS service、维护期限、回退窗口和全部签名/身份规则未变；该补验须新来源原生终态，不用旧局部成功替代。
+
 ## 4c2a3192 原生来源失败与官方 CDN 变化
 
 4c2a31925484b418687cb5a16d06ae165bd7df99 已推。9 个 SSH 原生任务成功，但两个维护任务在新加的 3.25.1 实际 Agent 软件包事务中返回 `security package repository needs reviewed update`；ed68 的 3.25 VM 已通过 setup/base，AMD64 在 pre-rollback 返回 `HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN`。完整失败日志在仓库外 ci-4c2a3192/ci-ed68dc45 保存，未将失败记为通过。

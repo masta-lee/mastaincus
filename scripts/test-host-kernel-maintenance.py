@@ -70,6 +70,26 @@ def mock_apkindex_record(flavor='linux-virt', version='6.12.118-r0', architectur
                      Path(__file__).with_name('test-host-kernel-boot-native.sh').is_file(),
                      'native test-entry diagnostics are checked from their repository sources')
 class KernelNativeDiagnosticTests(unittest.TestCase):
+    def test_host_native_receipt_requires_selected_branch_and_original_guards(self):
+        tree=ast.parse(Path(__file__).with_name('host-kernel-lab.py').read_text())
+        lab,=[node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='Lab']
+        check,=[node for node in lab.body if isinstance(node,ast.FunctionDef) and node.name=='check']
+        guard,=[node for node in ast.walk(check) if isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id=='require'
+                and any(isinstance(arg,ast.Constant) and arg.value=='Native acceptance receipt mismatch' for arg in node.args)]
+        code=compile(ast.fix_missing_locations(ast.Module(body=[ast.Expr(value=guard)],type_ignores=[])),'<native-receipt-test>','exec')
+        for branch in ['3.24','3.25']:
+            for architecture in ['x86_64','aarch64']:
+                receipt={'schema':'e04-native-qualified-boot-rollback-subsequent-patch-v1','architecture':architecture,'bootId':'subsequent',
+                         'branch':branch,'flavor':'linux-virt','bootloader':'grub','rollbackBeforeReboot':True,'rollbackAfterReboot':True,
+                         'subsequentPatchTransaction':True,'originalIdentityPreserved':True}
+                scope={'self':types.SimpleNamespace(branch=branch,arch=architecture),'receipt':receipt,'repeated':'subsequent','require':self.lab.require}
+                exec(code,scope)
+                for delta in [{'branch':'3.25' if branch=='3.24' else '3.24'},{'branch':'3.26'},{'architecture':'other'},
+                              {'bootId':'prior'},{'schema':'other'},{'flavor':'linux-lts'},{'bootloader':'extlinux'},
+                              *[{key:value} for key in ['rollbackBeforeReboot','rollbackAfterReboot','subsequentPatchTransaction','originalIdentityPreserved'] for value in [False,1]]]:
+                    with self.subTest(branch=branch,architecture=architecture,delta=delta),self.assertRaises(ValueError):
+                        exec(code,{**scope,'receipt':{**receipt,**delta}})
+
     def test_subsequent_native_receipt_requires_both_rollbacks_and_same_original_identity(self):
         import copy
         source = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
@@ -3127,6 +3147,29 @@ class KernelDeviceTreePlanTests(unittest.TestCase):
                      'boot/dtbs-virt/../outside.dtb', 'boot/dtbs-virt//board.dtb', 'etc/unrelated.dtb']:
             entries = self.entries(); entries[-1] = (path, entries[-1][1], {})
             with self.subTest(path=path), self.assertRaises(ValueError): self.parse(entries)
+
+    def test_dtb_overlay_preserves_complete_tree_and_original_proof_rules(self):
+        for flavor in ['linux-virt','linux-lts']:
+            root='boot/dtbs-'+flavor[6:]
+            overlay=(root+'/vendor/board.dtbo',b'fixture-overlay-bytes',{})
+            comma=(root+'/vendor/board,display.dtb',b'fixture-comma-device-tree',{})
+            entries=self.entries(flavor)+[overlay,comma]
+            payload=self.parse(entries,flavor)
+            proof=payload['/'+overlay[0]]
+            self.assertEqual(proof,{'sha256':module.digest(overlay[1]),'size':len(overlay[1]),'mode':0o644,'uid':0,'gid':0})
+            tree=module.expected_dtb_tree(self.transaction(payload,flavor=flavor))
+            self.assertEqual(tree['entries']['vendor/board.dtbo'],proof)
+            self.assertEqual(tree['entries']['vendor/board,display.dtb']['sha256'],module.digest(comma[1]))
+            with self.assertRaises(ValueError):self.parse(entries,flavor,'x86_64')
+            for changes in [{'uid':1},{'gid':1},{'mode':0o755},{'mode':0o666},
+                            {'type':tarfile.SYMTYPE,'linkname':'/etc/passwd'},{'type':tarfile.LNKTYPE,'linkname':'/boot/vmlinuz-virt'}]:
+                with self.subTest(flavor=flavor,changes=changes),self.assertRaises(ValueError):
+                    self.parse(self.entries(flavor)+[(overlay[0],overlay[1],changes)],flavor)
+            for changed in [entries+[overlay],entries[1:],entries[:1]+entries[2:]]:
+                with self.assertRaises(ValueError):self.parse(changed,flavor)
+            for changes in [{'gid':1},{'uid':True},{'size':True},{'sha256':'unknown'},{'symlink':True}]:
+                bad=copy.deepcopy(tree);bad['entries']['vendor/board.dtbo'].update(changes)
+                with self.assertRaises(ValueError):module.validate_dtb_tree(bad)
 
     def test_dtb_payload_requires_one_root_closed_parents_and_no_duplicate_members(self):
         entries = self.entries()

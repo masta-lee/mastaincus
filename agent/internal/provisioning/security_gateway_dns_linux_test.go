@@ -282,7 +282,10 @@ func TestNativeGatewayDNSPythonSecurityActivation(t *testing.T) {
 	ownedSupervisorStart := ""
 	ownedPython, ownedPythonStart := 0, ""
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// OpenRC 0.63.2 sleeps through signals for the original 10s respawn
+		// delay plus 128ms per restart. Keep exact stop/reaping assertions
+		// and the enclosing repeated native test's original 60s limit.
+		cleanup, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 		reaped := make(chan error, 2)
 		pending := 0

@@ -726,7 +726,7 @@ class Lab:
         receipt = json.loads(raw)
         require(receipt['schema'] == 'e04-native-qualified-boot-rollback-subsequent-patch-v1' and
                 receipt['architecture'] == self.arch and receipt['bootId'] == repeated and
-                receipt['branch'] == '3.24' and receipt['flavor'] == 'linux-virt' and receipt['bootloader'] == 'grub' and
+                receipt['branch'] == self.branch and receipt['flavor'] == 'linux-virt' and receipt['bootloader'] == 'grub' and
                 receipt['rollbackBeforeReboot'] is True and receipt['rollbackAfterReboot'] is True and
                 receipt['subsequentPatchTransaction'] is True and receipt['originalIdentityPreserved'] is True,
                 'Native acceptance receipt mismatch')

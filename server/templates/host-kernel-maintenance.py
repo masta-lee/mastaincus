@@ -804,7 +804,7 @@ def validate_dtb_tree(tree, allow_copy=False):
             not isinstance(tree['entries'], dict) or len(tree['entries']) >= MAX_TREE_FILES:
         fail()
     for name, proof in tree['entries'].items():
-        if not isinstance(name, str) or len(name) > 480 or not re.fullmatch(r'[a-zA-Z0-9_.+-]+(?:/[a-zA-Z0-9_.+-]+)*', name) or \
+        if not isinstance(name, str) or len(name) > 480 or not re.fullmatch(r'[a-zA-Z0-9_.,+-]+(?:/[a-zA-Z0-9_.,+-]+)*', name) or \
                 any(part in {'.', '..'} for part in name.split('/')):
             fail()
         parent = name.rpartition('/')[0]; parent_proof = tree['entries'].get(parent)
@@ -816,7 +816,7 @@ def validate_dtb_tree(tree, allow_copy=False):
                 fail()
         else:
             valid_proof(proof)
-            if proof['gid'] != 0 or not name.endswith('.dtb'):
+            if proof['gid'] != 0 or not name.endswith(('.dtb','.dtbo')):
                 fail()
         if any(part.startswith('.kernel-copy-') for part in name.split('/')) and \
                 (not allow_copy or proof.get('directory') is True or not Path(name).name.startswith('.kernel-copy-')):
@@ -1210,7 +1210,7 @@ def kernel_payload(path,flavor,version):
       permitted=name in{'boot/vmlinuz-'+flavor[6:],'boot/config-'+flavor[6:],'boot/System.map-'+flavor[6:]}or \
         '/'+name in metadata_names.values()or \
         name.startswith('lib/modules/'+expected_release+'/')or \
-        arch=='aarch64' and name.startswith(dtbs+'/')and name.endswith('.dtb')and entry.mode==0o644
+        arch=='aarch64' and name.startswith(dtbs+'/')and name.endswith(('.dtb','.dtbo'))and entry.mode==0o644
       if not permitted or '/'+name in result:
         fail('HARDENING_KERNEL_PACKAGE_FORMAT_UNSUPPORTED')
       if '/'+name in metadata_names.values()and entry.mode>0o777:
