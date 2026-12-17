@@ -78,7 +78,11 @@ def configuration():
 
 def effective(path=CONFIG):
     result = subprocess.run([SSHD, '-T', '-f', str(path)], capture_output=True, timeout=5, check=True)
-    return sorted(result.stdout.decode('utf-8').splitlines())
+    rows = []
+    for line in result.stdout.decode('utf-8').splitlines():
+        key, separator, value = line.partition(' ')
+        rows.append(key.lower() + separator + value)
+    return sorted(rows)
 
 
 def validate(path):

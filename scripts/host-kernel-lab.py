@@ -589,6 +589,8 @@ class Lab:
                 kind = 'APK_PROOF' if 'apkProofs' in summary else 'HELPER' if 'helper' in summary else 'PRODUCT' if 'function' in summary else 'COMMAND'
                 print('E04_NATIVE_' + kind + '_SUMMARY ' + json.dumps(summary, separators=(',', ':')), flush=True)
             codes = re.findall(rb'\b(?:HARDENING_[A-Z_]{1,90}|E04_GUEST_FAILURE phase=[a-z-]{1,30} line=[0-9]{1,5})\b', tail)
+            systems = re.findall(rb'E04_GUEST_KERNEL release=[0-9.]{1,20} original=[0-9A-Za-z.-]{1,64} target=[0-9A-Za-z._-]{1,64}', tail)
+            for system in systems[-2:]: print(system.decode(), flush=True)
             # The guest's ERR trap runs after the Python driver and can emit
             # more than once. Keep its line and the driver's original code.
             reasons = ', '.join(dict.fromkeys(code.decode() for code in codes[-6:]))

@@ -21,6 +21,7 @@ original=6.18.58-0-virt
 if [[ $release == 3.25.0 ]]; then
     if [[ $1 == setup ]]; then
         original=$(uname -r)
+        printf 'E04_GUEST_KERNEL release=%s original=%s target=%s\n' "$release" "$original" "$candidate_version" >&2
         [[ $original =~ ^7\.3\.(0|[1-9][0-9]*)-0-virt$ && ${BASH_REMATCH[1]} -lt 9 ]]
         [[ ! -e $root/original.release ]]
         printf '%s\n' "$original" > "$root/original.release"

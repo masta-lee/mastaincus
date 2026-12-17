@@ -186,7 +186,8 @@ fi
   const libraryReloaded = await connect(password); libraryReloaded.end()
   nativePhase = 'ssh-admission'
   const enrollmentId = randomUUID()
-  const policyBefore = docker(['exec', name, 'sshd', '-T']).trim().split('\n').sort()
+  const normalizedPolicy = output => output.trim().split('\n').map(line => line.replace(/^\S+/, key => key.toLowerCase())).sort()
+  const policyBefore = normalizedPolicy(docker(['exec', name, 'sshd', '-T']))
   assert.ok(policyBefore.includes('logingracetime 120') || policyBefore.includes('logingracetime 30'),
     'the native vendor default is either the old 120 seconds or the reviewed 30 seconds')
   const admission = docker(['exec', '-i', name, 'sh', '-s'], `set -eu
@@ -196,7 +197,7 @@ chmod 700 /root/.incudal-onboarding '/root/.incudal-onboarding/${enrollmentId}'
 python3 -I -B -c 'import runpy,sys; scope=runpy.run_path("/opt/host-ssh-admission.py",run_name="incudal-native-admission"); print("INCUDAL_SSH_ADMISSION:"+scope["main"](sys.argv[1]))' '${enrollmentId}'
 `)
   assert.match(admission, /^INCUDAL_SSH_ADMISSION:ready$/m)
-  const policyAfter = docker(['exec', name, 'sshd', '-T']).trim().split('\n').sort()
+  const policyAfter = normalizedPolicy(docker(['exec', name, 'sshd', '-T']))
   assert.deepEqual(policyAfter, policyBefore.map(line => line === 'logingracetime 120' ? 'logingracetime 30' : line).sort(),
     'only the unconfigured authentication waiting time may change')
   const admissionConnection = await connect(password); admissionConnection.end()

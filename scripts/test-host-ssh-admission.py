@@ -16,6 +16,11 @@ spec.loader.exec_module(module)
 
 
 class AdmissionTests(unittest.TestCase):
+    def test_new_vendor_keyword_case_preserves_effective_values(self):
+        output=b'LoginGraceTime 120\nPasswordAuthentication yes\nAuthorizedKeysFile /Root/CaseSensitive.Keys\n'
+        with patch.object(module.subprocess,'run',return_value=types.SimpleNamespace(stdout=output)):
+            self.assertEqual(self.real_effective(),['authorizedkeysfile /Root/CaseSensitive.Keys','logingracetime 120','passwordauthentication yes'])
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix='ssh-admission-fixture-')
         self.addCleanup(directory.cleanup)
@@ -32,6 +37,7 @@ class AdmissionTests(unittest.TestCase):
             p = patch.object(module.os, 'O_NOFOLLOW', 131072, create=True); p.start(); self.addCleanup(p.stop)
         self.real_reader = module.read_file
         self.real_directory = module.trusted_directory
+        self.real_effective = module.effective
         # Portable file/rollback tests do not claim native Linux ownership or
         # sshd acceptance. The native Alpine SSH/SFTP test runs the real helper.
         def read_fixture(file):
