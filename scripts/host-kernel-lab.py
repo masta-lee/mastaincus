@@ -251,6 +251,18 @@ def native_diagnostic_summary(diagnostic):
                     type(diagnostic.get('callerLine')) is int and 0 < diagnostic['callerLine'] < 100000):
                 return None
             summary.update(callerFunction=diagnostic['callerFunction'], callerLine=diagnostic['callerLine'])
+        if 'repository' in diagnostic:
+            allowed = {'reason', 'function', 'line', 'repository'}
+            row = diagnostic['repository']
+            if (set(diagnostic) not in (allowed, allowed | {'callerFunction', 'callerLine'}) or
+                    diagnostic['reason'] != 'HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN' or diagnostic['function'] != 'official_repositories' or
+                    type(row) is not dict or set(row) != {'requestedBranch', 'sourceBranch', 'component', 'duplicate'} or
+                    type(row['requestedBranch']) is not str or not re.fullmatch(r'3[.]2[2-5]', row['requestedBranch']) or
+                    type(row['sourceBranch']) is not str or not re.fullmatch(r'3[.][0-9]{1,2}|edge|unclassified', row['sourceBranch']) or
+                    type(row['component']) is not str or row['component'] not in {'main', 'community', 'testing', 'unclassified'} or
+                    type(row['duplicate']) is not bool):
+                return None
+            summary['repository'] = dict(row)
         if 'moduleMismatch' in diagnostic:
             allowed = {'reason', 'function', 'line', 'moduleMismatch'}
             if set(diagnostic) not in (allowed, allowed | {'callerFunction', 'callerLine'}):

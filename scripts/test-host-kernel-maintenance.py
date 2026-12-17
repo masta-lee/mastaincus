@@ -199,6 +199,53 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
             changed = dict(row); changed.pop(removed)
             self.assertIsNone(self.lab.native_diagnostic_summary(changed))
 
+    def test_native_repository_refusal_reports_only_fixed_branch_and_duplicate_facts(self):
+        source = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
+        body = source.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+        function, = [item for item in ast.parse(body).body if isinstance(item, ast.FunctionDef) and item.name == 'diagnose_kernel_refusal']
+        namespace = {'module': module, 'original_fail': module.fail, 'sys': sys, 're': re, 'json': json}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), '<native-repository-test>', 'exec'), namespace)
+        main = b'https://dl-cdn.alpinelinux.org/alpine/v3.25/main\n'
+        cases = [(main + main, '3.25', 'main', True),
+                 (main + b'https://dl-cdn.alpinelinux.org/alpine/edge/community\n', 'edge', 'community', False),
+                 (main + b'https://dl-cdn.alpinelinux.org/alpine/v3.24/community\n', '3.24', 'community', False),
+                 (b'https://DO_NOT_EMIT:DO_NOT_EMIT@private.invalid/alpine/v3.25/main\n', '3.25', 'main', False)]
+        for raw, branch, component, duplicate in cases:
+            stderr = io.StringIO()
+            with self.subTest(branch=branch, duplicate=duplicate), patch.object(module, 'read', return_value=raw), \
+                    patch.object(module, 'fail', namespace['diagnose_kernel_refusal']), contextlib.redirect_stderr(stderr), \
+                    self.assertRaisesRegex(ValueError, '^HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN$'):
+                module.official_repositories('3.25')
+            row = json.loads(stderr.getvalue().removeprefix('E04_NATIVE_PRODUCT_FAILURE '))
+            self.assertEqual(row['repository'], {'requestedBranch': '3.25', 'sourceBranch': branch, 'component': component, 'duplicate': duplicate})
+            self.assertEqual(self.lab.native_diagnostic_summary(row), row)
+            self.assertNotIn('DO_NOT_EMIT', stderr.getvalue()); self.assertNotIn('private.invalid', stderr.getvalue())
+            for delta in [{'sourceBranch': 'DO_NOT_EMIT'}, {'component': '/private'}, {'duplicate': 1},
+                          {'requestedBranch': 'edge'}, {'credential': 'DO_NOT_EMIT'}]:
+                self.assertIsNone(self.lab.native_diagnostic_summary({**row, 'repository': {**row['repository'], **delta}}))
+
+    def test_original_stable_325_cdn_retains_same_branch_and_alias_rejections(self):
+        current='https://cdn.alpinelinux.org/v3.25/'
+        legacy='https://dl-cdn.alpinelinux.org/alpine/v3.25/'
+        for raw in [current+'main\n'+current+'community\n', legacy+'main\n'+current+'community\n', current+'main\n'+legacy+'community\n']:
+            with patch.object(module,'read',return_value=raw.encode()):
+                self.assertEqual(module.official_repositories('3.25'),(legacy+'main\n'+legacy+'community\n').encode())
+        for branch,raw in [('3.25',current+'main\n'+legacy+'main\n'),('3.25',current+'main?untrusted=1'),
+                           ('3.25',current+'main#extra'),('3.25',current+'testing'),('3.25','http://cdn.alpinelinux.org/v3.25/main'),
+                           ('3.25','https://cdn.alpinelinux.org/v3.24/main'),('3.24','https://cdn.alpinelinux.org/v3.24/main'),
+                           ('3.25','https://cdn.alpinelinux.org/alpine/v3.25/main'),
+                           ('3.25','https://cdn.alpinelinux.org.evil.invalid/v3.25/main'),
+                           ('3.25','https://private@cdn.alpinelinux.org/v3.25/main'),('3.25','https://cdn.alpinelinux.org:443/v3.25/main')]:
+            with self.subTest(branch=branch), patch.object(module,'read',return_value=raw.encode()), \
+                    self.assertRaisesRegex(ValueError,'^HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN$'):
+                module.official_repositories(branch)
+        for branch in ['3.22','3.23','3.24']:
+            for host in ['dl-cdn.alpinelinux.org','dl-1.alpinelinux.org']:
+                for protocol in ['http','https']:
+                    raw=protocol+'://'+host+'/alpine/v'+branch+'/main\n'
+                    with patch.object(module,'read',return_value=raw.encode()):
+                        self.assertEqual(module.official_repositories(branch),('https://dl-cdn.alpinelinux.org/alpine/v'+branch+'/main\n').encode())
+
     def sha_native_namespace(self):
         source = Path(__file__).with_name('test-host-kernel-boot-native.sh').read_text()
         body = source.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
@@ -792,7 +839,7 @@ class KernelNativeDiagnosticTests(unittest.TestCase):
                 'moduleMismatch': {'relativePath': 'modules.dep', 'differences': {'sha256': {'signed': 'a'*64, 'actual': 'b'*64}}}}
         self.assertEqual(self.lab.native_diagnostic_summary(base), base)
         invalid = [{**base, 'private': 'PRIVATE'}, {**base, 'reason': 'HARDENING_REQUEST_EXPIRED'}, {**base, 'function': 'stage_boot'},
-                   {**base, 'line': 1662}, {**base, 'line': True}]
+                   {**base, 'line': base['line']+1}, {**base, 'line': True}]
         for key, values in [('size', [True, -1, 768*1024**2+1, float('nan'), 'PRIVATE']), ('mode', [True, -1, 0o1000]),
                             ('uid', [True, -1, 2**32]), ('gid', [True, -1, 2**32]), ('sha256', ['A'*64, 'a'*63, 'PRIVATE']),
                             ('type', ['PRIVATE', True, [], {}])]:

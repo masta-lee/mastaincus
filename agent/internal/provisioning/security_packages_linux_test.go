@@ -42,7 +42,8 @@ func TestNativeSecurityPackageInventoryAndUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy := strings.ReplaceAll(string(repositories), "https://dl-cdn.alpinelinux.org/", "http://dl-cdn.alpinelinux.org/")
+	legacy := strings.ReplaceAll(string(repositories), "https://cdn.alpinelinux.org/v3.25/", "https://dl-cdn.alpinelinux.org/alpine/v3.25/")
+	legacy = strings.ReplaceAll(legacy, "https://dl-cdn.alpinelinux.org/", "http://dl-cdn.alpinelinux.org/")
 	if err = os.WriteFile("/etc/apk/repositories", []byte(legacy), 0644); err != nil {
 		t.Fatal(err)
 	}

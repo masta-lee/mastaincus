@@ -196,7 +196,12 @@ case "$1" in
         ;;
     qualification-summary)
         [[ $(uname -r) == "$candidate" ]]
-        host_ready; phase summary
+        host_ready
+        if [[ $release == 3.25.0 ]]; then
+            INCUDAL_HOST_NETWORK_LAB=1 python3 -I -B "$root/test-host-management-network-live.py" > "$root/ipv4-management-network-after-subsequent-patch.out"
+            python3 -c 'import json,sys; result=json.load(open(sys.argv[1])); assert all(result.get(key) is True for key in ["passed","privateNetworkNamespaces","realWireGuard","realPinnedSsh","realUdpRoundTrip"])' "$root/ipv4-management-network-after-subsequent-patch.out"
+        fi
+        phase summary
         ;;
     *) exit 2 ;;
 esac

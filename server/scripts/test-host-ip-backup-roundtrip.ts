@@ -46,7 +46,7 @@ try {
  for(const [targetHost,branch] of [[host,'3.25'],[secondHost,'3.24']] as const) {
   const agentId=generateAgentId(),secret=generateAgentSecret();originalAgents.push({agentId,secret,hostId:targetHost.id,branch})
   await prisma.hostAgent.create({data:{hostId:targetHost.id,agentId,secretHash:hashAgentSecret(secret),secretEncrypted:encryptSensitiveData(secret),
-   status:'online',version:'v1.0.26',lastSeenAt:new Date(),lastReport:{metrics:{kernelVersion:branch==='3.25'?'7.3.9-0-virt':'6.18.68-0-virt'}}}})
+   status:'online',version:branch==='3.25'?'v1.0.26':'v1.0.25',lastSeenAt:new Date(),lastReport:{metrics:{kernelVersion:branch==='3.25'?'7.3.9-0-virt':'6.18.68-0-virt'}}}})
   await prisma.instance.create({data:{userId:actor.id,hostId:targetHost.id,
   name:prefix+'-customer-'+branch.replace('.','-'),incusId:prefix+'-customer-'+branch.replace('.','-'),image:'images:alpine/'+branch+'/cloud',status:'running',cpu:200,memory:768,disk:30720,
   ipv4:'10.10.0.2',ipv6:branch==='3.25'?'2001:db8:1::25':'2001:db8:1::24',billingPrice:9.5,expiresAt:new Date('2030-01-01T00:00:00Z'),
@@ -125,7 +125,7 @@ try {
  await target.query('DELETE FROM instances WHERE user_id=$1',[actor.id])
  await target.query('DELETE FROM hosts WHERE id=$1',[host.id])
  assert.equal((await nodeRows()).find(n=>n.id===host.onboardingNode!.id).active_public_ip,null)
- await writeFile(join(dir,'verified.json'),JSON.stringify({verifiedAt:new Date().toISOString(),encryptedDumpHash:await hashFile(encrypted),restoredCustomDump:true,mixedAlpine324325:true,originalManagementIdentity:true,restoredOriginalAgentSignaturesInNewProcess:true,customerIdentityNetworkBilling:true,ipv6RetryPreserved:true,oldMigrationBackfill:true,conflictingMigrationAtomicRollback:true,activeUnique:true,hiddenAttachedReserved:true,deletedReleased:true,productionAccess:false},null,2))
+ await writeFile(join(dir,'verified.json'),JSON.stringify({verifiedAt:new Date().toISOString(),encryptedDumpHash:await hashFile(encrypted),restoredCustomDump:true,mixedAlpine324325:true,mixedAgent2526:true,originalManagementIdentity:true,restoredOriginalAgentSignaturesInNewProcess:true,customerIdentityNetworkBilling:true,ipv6RetryPreserved:true,oldMigrationBackfill:true,conflictingMigrationAtomicRollback:true,activeUnique:true,hiddenAttachedReserved:true,deletedReleased:true,productionAccess:false},null,2))
  console.log('PASS real pg_dump -> authenticated archive -> decrypt -> pg_restore: current/history effective index, hidden attached task, duplicate rejection, future update and deletion; old 239 schema migration backfill. Local isolated database; OSS transport not exercised.')
 }finally{
  await target?.end();if(created)await admin.query('DROP DATABASE "'+database+'"');await admin.end()

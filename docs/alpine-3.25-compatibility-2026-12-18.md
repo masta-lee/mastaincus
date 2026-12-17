@@ -24,7 +24,7 @@ Alpine SSH security: stable 3.25 requires its own signed branch baseline
 
 已读取 v3.25 的 x86_64/aarch64 官方 main/community 索引及 aports 3.25-stable 的 OpenSSH APKBUILD。两架构均为 OpenSSH 10.6_p2-r0、AppArmor 4.1.8-r0、linux-virt 7.3.9-r0、Incus 7.0.2-r0。原始索引含 Alpine RSA 签名成员；这一步是 HTTPS 来源/元数据观察，实际 APK 验签由原生 Alpine 测试完成。六份新分支原始 APK 已封存并记录 SHA256/大小，不替换旧分支基线。
 
-Alpine 3.25.1 官方双架构 cloudinit 镜像以公开 SHA512 和完整大小固定；原 3.24.3 镜像/SHA256/升级回退输入保持。
+Alpine 3.25 内核升级使用较早的官方双架构 3.25.0 cloudinit 镜像，以公开 SHA512 和完整大小固定；3.25.1 继续用于 SSH/内存原生回归。原 3.24.3 镜像/SHA256/升级回退输入保持。
 
 当前主控类型检查已通过。新守卫首轮发现三个测试夹具问题：Windows 多行参数没有完整进入 shell；回退回执误配 verified owner；事后实例变化误要求之前的写入为零。修正为完整 stdin 引用、匹配原 rolled-back owner，以及分别核前置零写/事后身份拒绝；产品身份与回退条件未放宽。复验及其余本地、原生 CI、完整双架构候选、源码/main 交付仍待完成。
 
@@ -41,6 +41,14 @@ Alpine 3.25.1 官方双架构 cloudinit 镜像以公开 SHA512 和完整大小�
 - 后端仓库没有 ESLint 配置，原 lint 命令无法执行；类型/守卫/构建证据单列，不新增配置掩盖该边界。
 
 后续继续同来源源码 CI、Alpine 3.25 双架构签名/密码/连续 SSH-SFTP、3.24/3.25 原生内存、IPv4 WireGuard 网络、真实 VM 启动/两类回退/再次更新，以及完整候选包验证。最新原 v1.8.25/v1.8.26 面板升级和原 Agent25 首升已加入，原包 SHA、签名与 sourceCommit 保持。当前未新正式发行或生产部署。
+
+## 4c2a3192 原生来源失败与官方 CDN 变化
+
+4c2a31925484b418687cb5a16d06ae165bd7df99 已推。9 个 SSH 原生任务成功，但两个维护任务在新加的 3.25.1 实际 Agent 软件包事务中返回 `security package repository needs reviewed update`；ed68 的 3.25 VM 已通过 setup/base，AMD64 在 pre-rollback 返回 `HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN`。完整失败日志在仓库外 ci-4c2a3192/ci-ed68dc45 保存，未将失败记为通过。
+
+已独立读取公开 3.25.1 x86_64 minirootfs，核 SHA256 `b1382140c8e6c1b83d2aa7a1e2f1ea96d049110e9e75f79ea64af63ec0fa5a53` 后只读取原 `/etc/apk/repositories` 成员。它使用 `https://cdn.alpinelinux.org/v3.25/main` 与同路径 community；旧 Agent/内核只接受 `dl-cdn.alpinelinux.org/alpine/v...`，因此两个真实事务同时拒绝官方新来源。修复精确 3.25 HTTPS CDN 路径，并在事务私有文件中规范为已核的官方同分支旧 CDN；原宿主文件不重写。签名、root、SHA、原计划、客户及维护预算不变；新旧来源混用同一组件、HTTP 新 CDN、跨分支、query/fragment、凭据/端口与伪装域名继续拒绝。3.24/旧镜像仍按原历史来源规则验证。
+
+原生诊断只增加固定分支/组件/重复标志，不输出原 URL 或凭据；新增真实来源拒绝与诊断负控通过。内核 helper 为 131043/131072 字节，AppArmor 65533/65536 字节；仅在仓库函数内压缩重复文本和格式以保留原上限。362 内核控制、主控维护计划/原屏障、Go 完整 provisioning/vet/双 Linux 编译及加固守卫通过；错位源码行负控改用真实 AST 行号+1，拒绝条件保持。主控类型/后端构建及两份恢复夹具完整类型通过；独立原数据目录/55453 的真实 PG 认证加密回归再次通过，旧 3.24/Agent25 与新 3.25/Agent26 混用的版本、原凭据和新进程 HMAC 均保留。原生包测试明确将新 CDN 仅在一次性容器中转成原 HTTP 端点，确保两次实际事务覆盖新/旧配置，生产规范与期限保持。3.25 VM 在初始启动和两类回退后的再次更新成功后均要求真实 IPv4 WireGuard/固定 SSH/UDP 复验，最终资格回执在该复验之后才产生。新来源双架构原生/完整候选继续验收，尚未 main/发行或生产操作。
 
 ## ed68dc45 续接与额外 Agent 仓库缺口
 

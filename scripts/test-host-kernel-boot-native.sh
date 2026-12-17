@@ -133,6 +133,16 @@ def diagnose_kernel_refusal(reason):
             if caller is not None and caller.f_code.co_filename == module.__file__ and \
                     re.fullmatch(r'[a-z_]{1,64}', caller.f_code.co_name) and 0 < caller.f_lineno < 100000:
                 diagnostic.update(callerFunction=caller.f_code.co_name, callerLine=caller.f_lineno)
+            if frame.f_code.co_name == 'official_repositories' and reason == 'HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN':
+                branch = frame.f_locals.get('branch')
+                url = frame.f_locals.get('url')
+                path = getattr(url, 'path', '')
+                repository = re.fullmatch(r'/(?:alpine/)?(v3[.][0-9]{1,2}|edge)/(main|community|testing)/?', path)
+                if isinstance(branch, str) and re.fullmatch(r'3[.]2[2-5]', branch):
+                    diagnostic['repository'] = {'requestedBranch': branch,
+                        'sourceBranch': repository[1].removeprefix('v') if repository else 'unclassified',
+                        'component': repository[2] if repository else 'unclassified',
+                        'duplicate': repository is not None and repository[2] in frame.f_locals.get('seen', set())}
             print('E04_NATIVE_PRODUCT_FAILURE ' + json.dumps(diagnostic, separators=(',', ':')), file=sys.stderr, flush=True)
     except Exception:
         pass

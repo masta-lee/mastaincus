@@ -412,26 +412,21 @@ def package_context():
 
 
 def official_repositories(branch):
-    text = read(Path('/etc/apk/repositories'), limit=65536).decode()
-    if '\x00' in text or '\r' in text:
-        fail('HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN')
-    seen = set()
+    text=read(Path('/etc/apk/repositories'),limit=65536).decode()
+    if '\x00' in text or '\r' in text:fail('HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN')
+    seen=set()
     for line in text.splitlines():
-        if not line.strip() or line.lstrip().startswith('#'):
-            continue
-        if line != line.strip() or len(line) > 256:
-            fail('HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN')
-        url = urlsplit(line)
-        if url.scheme not in {'http', 'https'} or not re.fullmatch(r'dl-(?:cdn|[1-9][0-9]?)\.alpinelinux\.org', url.netloc) or url.query or url.fragment:
-            fail('HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN')
-        match = re.fullmatch(r'/alpine/v' + re.escape(branch) + r'/(main|community)/?', url.path)
-        if not match or match[1] in seen:
-            fail('HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN')
+        if not line.strip() or line.lstrip().startswith('#'):continue
+        if line != line.strip() or len(line)>256:fail('HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN')
+        url=urlsplit(line)
+        cdn=branch=='3.25' and url.scheme=='https' and url.netloc=='cdn.alpinelinux.org'
+        if url.scheme not in {'http','https'} or not (cdn or re.fullmatch(r'dl-(?:cdn|[1-9][0-9]?)\.alpinelinux\.org',url.netloc)) or url.query or url.fragment:fail('HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN')
+        match=re.fullmatch(('/v' if cdn else '/alpine/v')+re.escape(branch)+r'/(main|community)/?',url.path)
+        if not match or match[1] in seen:fail('HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN')
         seen.add(match[1])
-    if 'main' not in seen:
-        fail('HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN')
-    return ('https://dl-cdn.alpinelinux.org/alpine/v' + branch + '/main\n' +
-            ('https://dl-cdn.alpinelinux.org/alpine/v' + branch + '/community\n' if 'community' in seen else '')).encode()
+    if 'main' not in seen:fail('HARDENING_KERNEL_PACKAGE_SOURCE_UNKNOWN')
+    base='https://dl-cdn.alpinelinux.org/alpine/v'+branch+'/'
+    return (base+'main\n'+(base+'community\n' if 'community' in seen else '')).encode()
 
 
 def kernel_metadata_paths(flavor, release):

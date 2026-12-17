@@ -27,6 +27,25 @@ func TestSecurityRepositoriesRetainLegacySettingsWithIndependentHTTPS(t *testing
 	}
 }
 
+func TestSecurityRepositoriesStable325OfficialCDNAndAliasProtection(t *testing.T) {
+	const current = "https://cdn.alpinelinux.org/v3.25/"
+	const legacy = "https://dl-cdn.alpinelinux.org/alpine/v3.25/"
+	for _, source := range []string{current + "main\n" + current + "community\n", legacy + "main\n" + current + "community\n", current + "main\n" + legacy + "community\n"} {
+		output, err := reviewedSecurityRepositories("3.25.1\n", source)
+		if err != nil || output != legacy+"main\n"+legacy+"community\n" {
+			t.Fatal("original signed stable CDN configuration rejected", output, err)
+		}
+	}
+	for _, source := range []string{current + "main\n" + legacy + "main\n", current + "main?untrusted=1", current + "main#extra", current + "testing", "http://cdn.alpinelinux.org/v3.25/main", "https://cdn.alpinelinux.org/v3.24/main", "https://cdn.alpinelinux.org/alpine/v3.25/main", "https://cdn.alpinelinux.org.evil.invalid/v3.25/main", "https://private@cdn.alpinelinux.org/v3.25/main", "https://cdn.alpinelinux.org:443/v3.25/main"} {
+		if _, err := reviewedSecurityRepositories("3.25.1", source); err == nil {
+			t.Fatal("duplicate or unreviewed CDN source accepted", source)
+		}
+	}
+	if _, err := reviewedSecurityRepositories("3.24.4", "https://cdn.alpinelinux.org/v3.24/main\n"); err == nil {
+		t.Fatal("stable 3.25 CDN support changed the historical branch policy")
+	}
+}
+
 func TestSecurityRepositoriesStable325RejectsDevelopmentAndCrossBranch(t *testing.T) {
 	const official = "https://dl-cdn.alpinelinux.org/alpine/v3.25/main\n"
 	for _, release := range []string{"3.25", "3.25.0_alpha1", "3.25.0_rc1", "3.25.01", "3.25.1.0", "3.25.1\nedge", "3.25.1;exit 0", "3.26.1"} {

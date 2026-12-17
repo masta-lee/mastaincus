@@ -26,7 +26,13 @@ func reviewedSecurityRepositories(release, original string) (string, error) {
 			continue
 		}
 		path := strings.TrimPrefix(strings.TrimPrefix(line, "https://"), "http://")
-		if line != "https://"+path && line != "http://"+path || path != base+"main" && path != base+"community" || seen[path] {
+		const stableCDN = "https://cdn.alpinelinux.org/v3.25/"
+		if parts[1] == "25" && (line == stableCDN+"main" || line == stableCDN+"community") {
+			path = base + strings.TrimPrefix(line, stableCDN)
+		} else if line != "https://"+path && line != "http://"+path {
+			return "", fmt.Errorf("security package repository needs reviewed update")
+		}
+		if path != base+"main" && path != base+"community" || seen[path] {
 			return "", fmt.Errorf("security package repository needs reviewed update")
 		}
 		seen[path] = true

@@ -20,11 +20,12 @@ async function main() {
   const client = new Client({ connectionString:url.href })
   try {
     await client.connect()
-    const rows = (await client.query('SELECT a.agent_id,a.host_id,a.secret_encrypted,a.secret_hash,h.security_hardening FROM host_agents a JOIN hosts h ON h.id=a.host_id WHERE a.agent_id=ANY($1::text[])', [requests.map(row=>row.agentId)])).rows
+    const rows = (await client.query('SELECT a.agent_id,a.host_id,a.version,a.secret_encrypted,a.secret_hash,h.security_hardening FROM host_agents a JOIN hosts h ON h.id=a.host_id WHERE a.agent_id=ANY($1::text[])', [requests.map(row=>row.agentId)])).rows
     if (rows.length !== requests.length) throw Error('RESTORED_AGENT_IDENTITY_MISSING')
     for (const request of requests) {
       const row = rows.find(row=>row.agent_id===request.agentId)
       if (!row || row.host_id!==request.hostId || !isValidAgentId(row.agent_id)) throw Error('RESTORED_AGENT_IDENTITY_CHANGED')
+      if (row.version!==(request.branch==='3.25'?'v1.0.26':'v1.0.25')) throw Error('RESTORED_AGENT_VERSION_CHANGED')
       const plan = readHostKernelInspection(row.security_hardening.kernel.plan)
       if (plan.branch!==request.branch) throw Error('RESTORED_AGENT_BRANCH_CHANGED')
       const secret = decryptSensitiveDataStrict(row.secret_encrypted)
