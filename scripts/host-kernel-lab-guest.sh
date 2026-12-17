@@ -6,6 +6,8 @@ root=/root/incudal-kernel-lab
 state=/var/lib/incudal-kernel-native-evidence
 kernel=/boot/vmlinuz-virt
 initrd=/boot/initramfs-virt
+requested_phase=${1:-unknown}
+trap 'printf "E04_GUEST_FAILURE phase=%s line=%s\n" "$requested_phase" "$LINENO" >&2' ERR
 cd "$root"
 [[ $EUID == 0 && $# == 1 && $(cat /var/lib/cloud/data/instance-id) == "kernel-$(cat "$root/id")" ]]
 [[ $(cat /sys/class/block/vda/serial) == "e04-$(cut -c1-12 "$root/id")" ]]
@@ -31,8 +33,6 @@ fi
 branch=${release%.*}
 candidate=${candidate_version%-r0}-0-virt
 # Emit only the phase and failing line. The host prints these two safe fields.
-requested_phase=$1
-trap 'printf "E04_GUEST_FAILURE phase=%s line=%s\n" "$requested_phase" "$LINENO" >&2' ERR
 installed_kernel() { apk info -v | grep -Fx "linux-virt-$1" >/dev/null; }
 phase() { bash "$root/test-host-kernel-boot-native.sh" "$1" > "$root/phase-$1.out"; }
 prepare_grub() {

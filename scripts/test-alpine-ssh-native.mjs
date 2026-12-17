@@ -158,9 +158,10 @@ fi
   // Run package update asynchronously so real SSH/SFTP traffic continues.
   nativePhase = 'patch'
   const { execFile } = await import('node:child_process')
+  const firstUpdateMarker = oldRevision === fixedRevision ? 'INCUDAL_ALPINE_SSH_ALREADY_FIXED' : 'INCUDAL_ALPINE_SSH_PATCH_INSTALLED'
   await new Promise((resolve, reject) => execFile('docker', ['exec', name, 'sh', '-c', '. /opt/alpine-ssh-security.sh; alpine_ssh_security_update update'], { timeout: 90000 }, (error, stdout) => {
     if (error) { reject(error); return }
-    try { assert.match(stdout, /^INCUDAL_ALPINE_SSH_PATCH_INSTALLED$/m); resolve() } catch (error) { reject(error) }
+    try { assert.match(stdout, new RegExp('^' + firstUpdateMarker + '$', 'm')); resolve() } catch (error) { reject(error) }
   }))
   const fixed = docker(['exec', name, 'apk', 'info', '-v']).split('\n').find(x => /^openssh-server-[0-9]/.test(x))
   assert.match(fixed, /^openssh-server-[0-9][0-9A-Za-z._]*-r[0-9]+$/)

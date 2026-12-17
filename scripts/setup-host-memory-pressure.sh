@@ -18,9 +18,10 @@ old='unified) printf "/sys/fs/cgroup" ;;'
 assert s.count(old)==1
 p.write_text(s.replace(old, 'unified) printf "/sys/fs/cgroup/incudal-memory-fixture" ;;'))
 s=p.read_text()
-old='mountinfo -q "${cgroup_path}"|| return 0'
-assert s.count(old)==1
-p.write_text(s.replace(old, '[ -f "${cgroup_path}/cgroup.controllers" ] || return 0'))
+guards=['mountinfo -q "${cgroup_path}"|| return 0', 'mountinfo -q -f \'^cgroup2$\' "${cgroup_path}" || return 0']
+matches=[guard for guard in guards if s.count(guard)==1]
+assert len(matches)==1 and sum(s.count(guard) for guard in guards)==1
+p.write_text(s.replace(matches[0], '[ -f "${cgroup_path}/cgroup.controllers" ] || return 0'))
 PY
 mkdir -p /etc/network /run/openrc/started /run/dbus /run/incus
 # The fixture already mounted and delegated cgroups; record this actual setup

@@ -93,7 +93,7 @@ assert.ok(workflow.includes('  legacy-agent-upgrade:') && workflow.includes('   
   workflow.includes("native_agent_source='${{ github.sha }}'") &&
   workflow.includes('require(\'./preview-agent/manifest.json\').sourceCommit') &&
   workflow.includes('--source-commit "$native_agent_source"') &&
-  workflow.includes('baseline_version: [v1.0.17, v1.0.18, v1.0.19, v1.0.20, v1.0.21, v1.0.22, v1.0.23, v1.0.24]') &&
+  workflow.includes('baseline_version: [v1.0.17, v1.0.18, v1.0.19, v1.0.20, v1.0.21, v1.0.22, v1.0.23, v1.0.24, v1.0.25]') &&
   workflow.includes('arch: [amd64, arm64]') &&
   workflow.includes('scenario: [normal, empty-lock, bad-response-mac]') &&
   workflow.includes('- baseline_version: v1.0.18\n            scenario: empty-lock') &&
@@ -102,9 +102,9 @@ assert.ok(workflow.includes('  legacy-agent-upgrade:') && workflow.includes('   
   workflow.includes('- baseline_version: v1.0.21\n            scenario: empty-lock') &&
   workflow.includes('- baseline_version: v1.0.22\n            scenario: empty-lock') &&
   workflow.includes('- baseline_version: v1.0.23\n            scenario: empty-lock') &&
-  workflow.includes('case "$baseline_version" in v1.0.17|v1.0.18|v1.0.19|v1.0.20|v1.0.21|v1.0.22|v1.0.23|v1.0.24)') &&
+  workflow.includes('case "$baseline_version" in v1.0.17|v1.0.18|v1.0.19|v1.0.20|v1.0.21|v1.0.22|v1.0.23|v1.0.24|v1.0.25)') &&
   workflow.includes('gh release download "agent-${baseline_version}"'),
-  'native Agent proof preserves the verified published target source, current candidate source, eight original releases, Agent17-only empty-lock migration and Agent24 empty-lock refusal')
+  'native Agent proof preserves the verified published target source, current candidate source, nine original releases and Agent17-only empty-lock migration with newer-Agent empty-lock refusal')
 const retainedAgentSource = '272580cb85ee18bad8dec424eb56adf5322d6023'
 const panelValidationSource = 'a'.repeat(40)
 function formalAgentGit(options = {}) {
@@ -174,11 +174,11 @@ console.log('Formal Agent provenance passed: immutable tag, unchanged Go/compati
 const nativeAgentMatrix = workflow.slice(workflow.indexOf('  legacy-agent-upgrade:'), workflow.indexOf('  fresh-install:'))
 const excludedEmptyLockVersions = [...nativeAgentMatrix.matchAll(/- baseline_version: (v1\.0\.\d+)\r?\n            scenario: empty-lock/g)].map(match => match[1])
 assert.deepEqual(excludedEmptyLockVersions, ['v1.0.18', 'v1.0.19', 'v1.0.20', 'v1.0.21', 'v1.0.22', 'v1.0.23'])
-assert.equal(8 * 2 * 3 - excludedEmptyLockVersions.length * 2, 36, 'retain thirty original Agent cases and add six current-release cases including empty-lock refusal')
+assert.equal(9 * 2 * 3 - excludedEmptyLockVersions.length * 2, 42, 'retain every original Agent case and add Agent25 cases including empty-lock refusal')
 const nativeAgent = read('scripts/smoke-legacy-agent-supervised-upgrade.py')
 const nativeInputs = read('scripts/verify-legacy-agent-upgrade-input.mjs')
-assert.ok(nativeAgent.includes("verified['oldVersion'] == 'v1.0.24'") && nativeAgent.includes('EMPTY_LOCK_PROOF_UNSUPPORTED_VERSION') &&
-  nativeAgent.includes('rejected-unverified-empty-lock') && nativeAgent.includes("assert not new_seen.is_set()"), 'Agent24 unknown empty-lock fixture proves refusal, original runtime and zero candidate launch')
+assert.ok(nativeAgent.includes("verified['oldVersion'] in ['v1.0.24','v1.0.25']") && nativeAgent.includes('EMPTY_LOCK_PROOF_UNSUPPORTED_VERSION') &&
+  nativeAgent.includes('rejected-unverified-empty-lock') && nativeAgent.includes("assert not new_seen.is_set()"), 'Agent24/25 unknown empty-lock fixture proves refusal, original runtime and zero candidate launch')
 assert.ok(nativeInputs.includes("'v1.0.17': 'f2e0f1837e774164d6ec031ab9709d109d87a127'") &&
   nativeInputs.includes("'v1.0.18': 'fbe4d68acccea5b2ab9494de313a47b2385345ea'") &&
   nativeInputs.includes("'v1.0.19': 'a34594709d38a5f7d24f10c462bd4ac2d3bd06ef'") &&
@@ -187,12 +187,13 @@ assert.ok(nativeInputs.includes("'v1.0.17': 'f2e0f1837e774164d6ec031ab9709d109d8
   nativeInputs.includes("'v1.0.22': '3e1f45f9644e0850b347bb7539e4791575304043'") &&
   nativeInputs.includes("'v1.0.23': '771fbbca85f76ebe1ad390aee1e419ad2f1a2ee4'") &&
   nativeInputs.includes("'v1.0.24': '272580cb85ee18bad8dec424eb56adf5322d6023'") &&
+  nativeInputs.includes("'v1.0.25': '34d55aee1485eb8506df378fa32c1f5d33b430d4'") &&
   nativeInputs.includes('oldPublisher.sourceCommit, originalSources[oldPublisher.version]') &&
   nativeInputs.includes('verifyAgentPackage(oldBinary') && nativeInputs.includes('verifyAgentUpgradeSupervisor') &&
   nativeInputs.includes('preview.sourceCommit, sourceCommit'), 'old and candidate ELF must use retained publisher/source identity')
 const bootstrapInput = { targetVersion: read('agent/VERSION').trim(), url: 'https://panel.example/api/agent/binary/verified',
   architecture: 'amd64', expectedCurrentSha256: '1'.repeat(64), targetSha256: '2'.repeat(64), targetSignature: 'A'.repeat(86) + '==', size: 1024 }
-for (const currentVersion of ['v1.0.17', 'v1.0.18', 'v1.0.19', 'v1.0.20', 'v1.0.21', 'v1.0.22', 'v1.0.23', 'v1.0.24']) {
+for (const currentVersion of ['v1.0.17', 'v1.0.18', 'v1.0.19', 'v1.0.20', 'v1.0.21', 'v1.0.22', 'v1.0.23', 'v1.0.24', 'v1.0.25']) {
   const payload = buildBootstrapPreparePayload({ ...bootstrapInput, currentVersion })
   assert.equal(payload.currentVersion, currentVersion)
   assert.equal(payload.expectedCurrentSha256, bootstrapInput.expectedCurrentSha256)
@@ -200,11 +201,11 @@ for (const currentVersion of ['v1.0.17', 'v1.0.18', 'v1.0.19', 'v1.0.20', 'v1.0.
   assert.equal(payload.instruction.signature, bootstrapInput.targetSignature)
   if (currentVersion !== 'v1.0.17') assert.throws(() => buildBootstrapPreparePayload({ ...bootstrapInput, currentVersion, emptyLockProof: {} }), /EMPTY_LOCK_PROOF_UNSUPPORTED_VERSION/)
 }
-for (const currentVersion of ['v1.0.16', 'v1.0.25', 'v1.0.22\n', '1.0.22']) {
+for (const currentVersion of ['v1.0.16', 'v1.0.26', 'v1.0.22\n', '1.0.22']) {
   assert.throws(() => buildBootstrapPreparePayload({ ...bootstrapInput, currentVersion }), /BOOTSTRAP_REQUEST_INVALID/)
 }
 assert.throws(() => buildBootstrapPreparePayload({ ...bootstrapInput, currentVersion: 'v1.0.17', emptyLockProof: {} }), /EMPTY_LOCK_PROOF_INVALID/)
-console.log('Agent bootstrap passed: eight exact supported releases, unknown version rejection and Agent17-only empty-lock migration')
+console.log('Agent bootstrap passed: nine exact supported releases, unknown version rejection and Agent17-only empty-lock migration')
 assert.ok(nativeAgent.includes("phase = 'disposable-parent-preparation'") &&
   nativeAgent.includes('stat.S_ISDIR(before.st_mode) and before.st_uid == 0 and before.st_gid == 0') &&
   nativeAgent.includes('protected_mode = mode & ~0o022') && nativeAgent.includes('after.st_ino == before.st_ino'),
@@ -219,14 +220,14 @@ const legacyJob = workflow.slice(workflow.indexOf('  legacy-upgrade:'), workflow
 const legacyMatrix = legacyJob.slice(0, legacyJob.indexOf('    permissions:'))
 const upgradeCases = legacyMatrix.split(/^          - arch: /m).slice(1).map(block => ({
   arch: block.split('\n')[0].trim(),
-  baseline: block.match(/^            baseline_version: (v1\.8\.(?:14|15|16|17|18|19|20|21|22|23|24))$/m)?.[1],
+  baseline: block.match(/^            baseline_version: (v1\.8\.(?:14|15|16|17|18|19|20|21|22|23|24|25|26))$/m)?.[1],
   scenario: block.match(/^            scenario: (clean|migrated-atomic|rollback)$/m)?.[1],
   installer: block.includes('            installer_source: current') ? 'current' : 'legacy'
 }))
-assert.equal(upgradeCases.length, 70, 'retain sixty-four original cases and add six current-release worker cases')
-for (const baseline of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17', 'v1.8.18', 'v1.8.19', 'v1.8.20', 'v1.8.21', 'v1.8.22', 'v1.8.23', 'v1.8.24']) for (const arch of ['amd64', 'arm64']) {
+assert.equal(upgradeCases.length, 84, 'retain every original case and add v25/v26 workers plus current v26 installation')
+for (const baseline of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17', 'v1.8.18', 'v1.8.19', 'v1.8.20', 'v1.8.21', 'v1.8.22', 'v1.8.23', 'v1.8.24', 'v1.8.25', 'v1.8.26']) for (const arch of ['amd64', 'arm64']) {
   const actual = upgradeCases.filter(item => item.baseline === baseline && item.arch === arch).map(item => item.scenario + ':' + item.installer).sort()
-  const expected = ['clean:legacy', 'migrated-atomic:legacy', 'rollback:legacy', ...(baseline === 'v1.8.14' ? ['clean:current', 'rollback:current'] : [])].sort()
+  const expected = ['clean:legacy', 'migrated-atomic:legacy', 'rollback:legacy', ...(baseline === 'v1.8.14' ? ['clean:current', 'rollback:current'] : baseline === 'v1.8.26' ? ['clean:current'] : [])].sort()
   assert.deepEqual(actual, expected, baseline + '/' + arch + ': original worker, committed migration and late rollback remain mandatory')
 }
 assert.ok(read('scripts/smoke-legacy-online-upgrade.sh').includes('stage=actual-installed-cli-update') &&
@@ -248,7 +249,9 @@ assert.deepEqual(JSON.parse(JSON.stringify(runInNewContext(cliSourcesDeclaration
   'v1.8.21': '272580cb85ee18bad8dec424eb56adf5322d6023',
   'v1.8.22': '81d8b275d87796224ebbd33c4c9a249ce9e53d49',
   'v1.8.23': '3e2d714108b669428d46250abe4b4714466e0de6',
-  'v1.8.24': '34d55aee1485eb8506df378fa32c1f5d33b430d4'
+  'v1.8.24': '34d55aee1485eb8506df378fa32c1f5d33b430d4',
+  'v1.8.25': '254f5d8c950c9f6cf13313d53c7025aa23c3afdc',
+  'v1.8.26': 'c8e15ecae3c77fe206f444621542b9548b68dc44'
 })
 // Execute the actual origins fixture in a private directory. A runner token is
 // opaque HTTP Bearer data, including long JWT/base64 forms; never truncate it
