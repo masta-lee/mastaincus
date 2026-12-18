@@ -85,4 +85,14 @@ e353两个实际包已独立核每份327仓库原源码、29受影响TypeScript�
 
 已补已审完整源码SHA cbc20386cf04e17a2655281ca213b11016ca2af4031b731d75e44668d1c4e9d8，原五份诊断来源保持；native worker固定False规范化438193B/300df5abeebd600fe7b926b7cb373ae6028131cb8ecc1d586532bf2c776147a7，当前True438192B，adapter固定worker caeebbd2dbf4b04ce70d7bfe9020ce47dd35cbd5cb868060084a0ed2ec92d695。仅同一已审源码的单布尔编译变化可用，原模块/函数/闭包/时钟绑定、12请求预算、其余代码/非布尔/未知来源与原始错误保护保持。完整controller/原生163项自然0，9 Windows原生条件skip，完整仓库来源/原Agent输入守卫0。此前本地159项还剩1失败/1错误的日志保留，补齐精确来源后才全过，不隐藏旧失败。
 
+## 9ad完整演练与基线权限修复
+
+源码CI50340234224在北京跨日后真实CSV测试失败：按UTC today选择固定Asia/Shanghai业务日，创建的调整记录被正常日筛选排除。现按记录本身createdAt的业务日查询，原业务日期/金额/导出权限不变；真实PG/HTTP安全、四工单及原客户/钱包完整流程通过。
+
+候选50340602075最终109成功/32失败/1预期发布skip。整份原日志ZIP4171846B保存在仓库外；逐job恰为30基线权限、2恢复名单，未分类0。首次检查已登记zzzz-host-credentials，恢复路径仍用独立旧白名单，PG停止后恢复被拒；现检查和恢复共享原五个精确受保护文件名册，未知文件仍拒，实际配置内容/哈希、原角色/排空/单进程及原DB身份保护保留。310系统守卫通过/79 Windows原生skip、163控制器守卫通过/9skip；加原激活后恢复用新配置的root回归，由新Linux候选核验。
+
+旧SDK的root读取夹具重复初始化将财务baseline替换为root独有0600，原后端incudal重启EACCES。已修新Host初始化：已存在有效Host基线仍核全部seal，保持原文件字节、inode/UID/GID/权限/时间；首次原子写入跟随原财务目录属主并保持0600。未知/缺seal/错key继续拒绝。原安装SDK按实际incudal身份、原应用目录及受限环境验证，从环境仅接收合成Host夹具而不读取root私有状态文件。新增Linux hosted root恢复缺标记的属主/权限/原字节控制，未代执行生产文件修复。
+
+实际PG一千宿主8并发创建20886ms/更新26358ms、客户FK/钱包、重复基线metadata及原鉴权/OAuth/安装会话通过，server类型/构建与原来源守卫通过。原v1认证/财务格式、原密钥/票据/期限/管理身份均不改。精确库存SHA334e654bb4d95db6814db7af64db3d987a64989b5ee4699a7b41bab071c6cf8c；False规范化ac37b6930fe5059d866cce0b657ce467992ea9b5c29bbe3bc14fee24f0008a74/438067B；native worker0030c40b6ab9e57585aebe458dbf04e4d4e9fdd3b3285f4d65d9a64057213087。指纹仅随已审内容同步，预算、闭包/函数/模块/时钟及单布尔AST变化和未知代码拒绝保留。
+
 本机数据和原日志：C:/Users/adminuser/.codex/private/payincus/security-audit-20261218。该独立PG收尾必须核PID/目录/端口后正常停止。没有生产OTA、DNS、数据库迁移/恢复、客户/宿主写操作，也没有单独热改网关。正式发行和生产实际生效分别记录。

@@ -222,13 +222,14 @@ class Plans(unittest.TestCase):
         real_path=pathlib.Path
         with tempfile.TemporaryDirectory()as folder:
             root=real_path(folder);root.chmod(0o700);path=root/'runtime-maintenance.json'
-            backend={'pid':12,'start':'123','app':'/opt/incudal','environmentHash':'a'*64,'codeHash':'b'*64,'serviceHash':'d'*64,'unitHashes':{'/etc/systemd/system/incudal-backend.service':'c'*64}}
+            backend={'pid':12,'start':'123','app':'/opt/incudal','environmentHash':'a'*64,'codeHash':'b'*64,'serviceHash':'d'*64,'unitHashes':{'/etc/systemd/system/incudal-backend.service':'c'*64,
+                '/etc/systemd/system/incudal-backend.service.d/zzzz-host-credentials.conf':'f'*64}}
             packages={'nodejs:amd64':'24.22.3-1'}
             journal={'version':1,'phase':'stopping-backend','activationOnly':True,'drainConfirmed':True,'backend':backend,'database':None,'backup':'runtime-backup-'+'e'*32,'packages':[], 'baselinePackages':packages,'expectedPackages':packages}
             def fixture_path(*parts):
                 if parts in [('/usr/bin/node',),('/proc','12','exe')]:return types.SimpleNamespace(stat=lambda:types.SimpleNamespace(st_dev=1,st_ino=2))
                 return real_path(*parts)
-            def protected(value,*_,**__):return {str(path):'journal','/opt/incudal/.env':'a'*64,'/opt/incudal/server/dist/app.js':'b'*64,'/etc/systemd/system/incudal-backend.service':'c'*64}[str(value)]
+            def protected(value,*_,**__):return {str(path):'journal','/opt/incudal/.env':'a'*64,'/opt/incudal/server/dist/app.js':'b'*64,**backend['unitHashes']}[str(value)]
             def run(args,*_):return 'success'if '--property=Result'in args else ''
             for old_maps,actual_packages in [(False,packages),(True,packages),(False,{**packages,'extra:all':'1'})]:
                 module.write_runtime_maintenance(journal,root)

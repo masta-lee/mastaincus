@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { getDateStringInTimezone } from '../src/lib/timezone.js'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -90,8 +91,8 @@ try{
  const audit=await request('/api/logs/audit/export',admin.id)
  assert.equal(audit.statusCode,200);assert.ok(parseCsv(audit.body.replace(/^\ufeff/,'')).some(row=>row.at(-1)==="'"+formula))
  assert.equal((await request('/api/logs/audit/export',buyer.id)).statusCode,403)
- await prisma.balanceAdjustmentRequest.create({data:{userId:buyer.id,requestedByUserId:admin.id,amount:-5,reason:formula}})
- const exported=await request('/api/admin/billing/reconciliation/export?date='+new Date().toISOString().slice(0,10)+'&type=adjustments',admin.id)
+ const adjustment=await prisma.balanceAdjustmentRequest.create({data:{userId:buyer.id,requestedByUserId:admin.id,amount:-5,reason:formula}})
+ const exported=await request('/api/admin/billing/reconciliation/export?date='+getDateStringInTimezone(adjustment.createdAt,'Asia/Shanghai')+'&type=adjustments',admin.id)
  assert.equal(exported.statusCode,200,exported.body)
  const rows=parseCsv(exported.body.replace(/^\ufeff/,''));assert.equal(rows[1][3],'-5');assert.equal(rows[1][11],"'"+formula)
  for(const actor of [admin.id,buyer.id]){

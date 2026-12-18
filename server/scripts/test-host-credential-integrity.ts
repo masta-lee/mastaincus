@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm, readFile } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Pool } from 'pg'
@@ -28,6 +28,20 @@ try {
   const digest=caddyCredentialDigest(host)
   const legacy=await prepareLegacy(raw,user.id)
   await initializeFinancialDatabaseIntegrity()
+  const baselinePath=join(state,'baseline.json'),baselineBefore=await readFile(baselinePath),metadataBefore=await stat(baselinePath)
+  await initializeFinancialDatabaseIntegrity()
+  const metadataAfter=await stat(baselinePath)
+  assert.deepEqual(await readFile(baselinePath),baselineBefore)
+  for(const field of ['ino','uid','gid','mode','mtimeMs'] as const)assert.equal(metadataAfter[field],metadataBefore[field],'repeat validation never replaces the original private baseline')
+  if(process.platform==='linux'&&process.env.GITHUB_ACTIONS==='true'&&process.env.RUNNER_ENVIRONMENT==='github-hosted'){
+    const interrupted=JSON.parse(baselineBefore.toString());delete interrupted.hostCredentialSignature
+    await writeFile(baselinePath,JSON.stringify(interrupted))
+    const rootInit="const {initializeFinancialDatabaseIntegrity,closePrismaDatabase}=await import("+JSON.stringify(new URL('../src/db/prisma.js',import.meta.url).href)+");await initializeFinancialDatabaseIntegrity();await closePrismaDatabase();process.exit(0)"
+    execFileSync('sudo',['--preserve-env=DATABASE_URL,NODE_ENV,JWT_SECRET,ENCRYPTION_KEY,FINANCIAL_INTEGRITY_STATE_DIR',process.execPath,'--import','tsx','--input-type=module','-'],{input:rootInit,env:process.env,stdio:'pipe',timeout:30000})
+    const recovered=await stat(baselinePath)
+    assert.equal(recovered.uid,metadataBefore.uid);assert.equal(recovered.gid,metadataBefore.gid);assert.equal(recovered.mode&0o777,metadataBefore.mode&0o777)
+    assert.deepEqual(await readFile(baselinePath),baselineBefore,'root recovery preserves the service-owned private marker and original signed values')
+  }
   const stored=(await raw.query('SELECT caddy_password,install_token,install_token_hash,credential_seal FROM hosts WHERE id=$1',[host.id])).rows[0]
   assert.notEqual(stored.caddy_password,originalPassword);assert.notEqual(stored.install_token,token)
   assert.match(stored.credential_seal,/^[a-f0-9]{64}$/);assert.match(stored.install_token_hash,/^[a-f0-9]{64}$/)

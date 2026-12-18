@@ -3585,6 +3585,12 @@ def protected_hash(path,owners=(0,),private=False):
     if not stat.S_ISREG(info.st_mode)or info.st_uid not in owners or info.st_nlink!=1 or info.st_mode&(0o077 if private else 0o022)or info.st_size>1048576:raise ValueError('SYSTEM_SECURITY_UNTRUSTED_PATH')
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
+_BACKEND_UNIT_FILES=('/etc/systemd/system/incudal-backend.service',
+    '/etc/systemd/system/incudal-backend.service.d/platform-backup.conf',
+    '/etc/systemd/system/incudal-backend.service.d/zz-database-security.conf',
+    '/etc/systemd/system/incudal-backend.service.d/local-gateway.conf',
+    '/etc/systemd/system/incudal-backend.service.d/zzzz-host-credentials.conf')
+
 def backend_service_policy():
     values=dict(line.split('=',1)for line in command(['systemctl','show','incudal-backend.service','--property=ActiveState,MainPID,User,Group,WorkingDirectory,TimeoutStartUSec,TimeoutStopUSec,ExecStart,ExecStartPre,ExecStartPost,ExecStop,Environment,EnvironmentFiles,DropInPaths'],20).splitlines()if '='in line)
     if values.get('User')!='incudal'or values.get('Group')!='incudal'or values.get('WorkingDirectory')not in ['/opt/incudal','/opt/incudal/current']:raise ValueError('SYSTEM_SECURITY_BACKEND_UNREVIEWED')
@@ -3595,8 +3601,8 @@ def backend_service_policy():
     unit_data=command(['systemctl','show','incudal-backend.service','--property=FragmentPath,DropInPaths'],20)
     unit_fields=dict(line.split('=',1)for line in unit_data.splitlines()if '='in line)
     if unit_fields.get('FragmentPath')!='/etc/systemd/system/incudal-backend.service':raise ValueError('SYSTEM_SECURITY_BACKEND_UNREVIEWED')
-    host_credentials_dropin='/etc/systemd/system/incudal-backend.service.d/zzzz-host-credentials.conf'
-    allowed_dropins=['/etc/systemd/system/incudal-backend.service.d/platform-backup.conf','/etc/systemd/system/incudal-backend.service.d/zz-database-security.conf','/etc/systemd/system/incudal-backend.service.d/local-gateway.conf',host_credentials_dropin]
+    host_credentials_dropin=_BACKEND_UNIT_FILES[-1]
+    allowed_dropins=_BACKEND_UNIT_FILES[1:]
     if any(path not in allowed_dropins for path in unit_fields.get('DropInPaths','').split()):raise ValueError('SYSTEM_SECURITY_BACKEND_UNREVIEWED')
     units=[unit_fields['FragmentPath'],*unit_fields.get('DropInPaths','').split()]
     unit_hashes={path:protected_hash(path)for path in units}
@@ -4478,7 +4484,7 @@ def recover_runtime_maintenance(path=pathlib.Path('/var/lib/incudal-system-secur
     if protected_hash('/opt/incudal/.env')!=backend.get('environmentHash')or protected_hash(pathlib.Path(backend['app'])/'server/dist/app.js')!=backend.get('codeHash'):raise ValueError('SYSTEM_SECURITY_BACKEND_CONFIGURATION_CHANGED')
     if not isinstance(backend.get('unitHashes'),dict)or not backend['unitHashes']:raise ValueError('SYSTEM_SECURITY_RUNTIME_JOURNAL_INVALID')
     for unit_path,digest in backend['unitHashes'].items():
-        if unit_path not in ['/etc/systemd/system/incudal-backend.service','/etc/systemd/system/incudal-backend.service.d/platform-backup.conf','/etc/systemd/system/incudal-backend.service.d/zz-database-security.conf','/etc/systemd/system/incudal-backend.service.d/local-gateway.conf']or protected_hash(unit_path)!=digest:raise ValueError('SYSTEM_SECURITY_BACKEND_CONFIGURATION_CHANGED')
+        if unit_path not in _BACKEND_UNIT_FILES or protected_hash(unit_path)!=digest:raise ValueError('SYSTEM_SECURITY_BACKEND_CONFIGURATION_CHANGED')
     _,app_path,units,service_hash=backend_service_policy()
     if str(app_path)!=app or units!=backend['unitHashes']or service_hash!=backend.get('serviceHash'):raise ValueError('SYSTEM_SECURITY_BACKEND_CONFIGURATION_CHANGED')
     if command(['systemctl','show','incudal-backend.service','--property=SubState','--value'],20)in ['stop','stop-sigterm','stop-sigkill','stop-post']:raise ValueError('SYSTEM_SECURITY_BACKEND_DRAIN_PENDING')

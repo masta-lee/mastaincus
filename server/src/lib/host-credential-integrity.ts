@@ -92,8 +92,13 @@ export function rewriteHostInstallTokenWhere(where: any): any {
   return result
 }
 async function atomicJson(path: string, value: unknown) {
+  const owner = lstatSync(dirname(path))
+  if (!owner.isDirectory() || owner.isSymbolicLink()) throw new HostCredentialIntegrityError()
   const temporary = path+'.'+randomUUID(), file = await open(temporary,'wx',0o600)
-  try { await file.writeFile(JSON.stringify(value));await file.sync() } finally { await file.close() }
+  try {
+    if (process.platform !== 'win32' && process.getuid?.() === 0) await file.chown(owner.uid,owner.gid)
+    await file.writeFile(JSON.stringify(value));await file.sync()
+  } finally { await file.close() }
   try { await rename(temporary,path) } finally { await unlink(temporary).catch(()=>{}) }
   if (process.platform !== 'win32') { const directory = await open(dirname(path),'r');try { await directory.sync() } finally { await directory.close() } }
 }
@@ -145,7 +150,7 @@ export async function initializeHostCredentialIntegrity(raw: PrismaClient) {
     } else { await mkdir(dirname(path),{recursive:true,mode:0o700});await atomicJson(pendingPath(),{version:1,count,inventory:hash}) }
     for await (const rows of prismaIntegrityBatches(tx.host,['id'],HOST_CREDENTIAL_FIELDS)) for (const row of rows) await tx.host.update({where:{id:row.id},data:legacyRow(row,encryptionKey)})
   },{maxWait:30000,timeout:120000,isolationLevel:Prisma.TransactionIsolationLevel.Serializable})
-  await atomicJson(path,{...marker,hostCredentialSignature:hostCredentialBaselineSignature(encryptionKey)})
+  if (marker.hostCredentialSignature === undefined) await atomicJson(path,{...marker,hostCredentialSignature:hostCredentialBaselineSignature(encryptionKey)})
   await unlink(pendingPath()).catch(()=>{})
   enabled = true
 }
