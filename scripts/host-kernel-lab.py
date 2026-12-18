@@ -699,6 +699,9 @@ class Lab:
         for rel in PRODUCTS:
             result = self.ssh_output('sha256sum ' + str(ROOT / Path(rel).name)).split()
             require(len(result) == 2 and result[0].decode() == digest(self.repo / rel), 'Guest test source mismatch')
+        limit = self.ssh_output('ulimit -n', 10).decode()
+        require(re.fullmatch(r'[0-9]{1,7}', limit) is not None, 'Invalid native descriptor limit')
+        print('E04_NATIVE_NOFILE ' + limit, flush=True)
         self.phase('setup')
         self.poweroff()
         self.start()

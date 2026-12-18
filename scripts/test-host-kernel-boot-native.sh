@@ -75,6 +75,7 @@ module.APPARMOR_JOURNAL_GUARD = apparmor.assert_apparmor_idle
 apparmor.KERNEL_JOURNAL_GUARD = module.assert_kernel_idle
 module.SOURCE_PLANNER = lambda *args: apparmor.kernel_prefix_sources(module.__dict__, *args)
 apparmor.kernel_prefix_bind(module.__dict__)
+print('E04_NATIVE_RUNTIME_NOFILE '+str(resource.getrlimit(resource.RLIMIT_NOFILE)[0])+' STAGE '+module.stage_boot.__name__,file=sys.stderr,flush=True)
 
 # Publish only the class and fixed product frame of an uncaught binding error.
 original_exception_hook = sys.excepthook
