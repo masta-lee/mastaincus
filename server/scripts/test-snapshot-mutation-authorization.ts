@@ -20,6 +20,7 @@ const { clearTransporterCache } = await import('../src/lib/mailer.js')
 const {sealNotificationConfig}=await import('../src/lib/notification-config.js')
 const tag = 'snapshot-auth-' + randomUUID(), sid = randomUUID(), iat = Math.floor(Date.now() / 1000) + 10
 const root = await mkdtemp(join(tmpdir(), tag)), keyPath = join(root, 'key.pem'), certPath = join(root, 'cert.pem')
+Object.assign(process.env,{PANEL_CRT_PATH:certPath,PANEL_KEY_PATH:keyPath})
 execFileSync(process.env.REVIEW_OPENSSL || 'openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=snapshot-fixture', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', keyPath, '-out', certPath], { stdio: 'pipe', windowsHide: true })
 const certificate = await readFile(certPath, 'utf8'), writes: Array<{ method: string; path: string }> = []
 const isolationReads: string[] = []

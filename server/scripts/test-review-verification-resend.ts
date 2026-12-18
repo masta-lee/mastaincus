@@ -433,6 +433,7 @@ try {
     if (taskType === 'rebuild') {
       materialTemp = await mkdtemp(join(tmpdir(), 'verification-materials-'))
       const certificatePath = join(materialTemp, 'cert.pem'), keyPath = join(materialTemp, 'key.pem')
+      Object.assign(process.env,{PANEL_CRT_PATH:certificatePath,PANEL_KEY_PATH:keyPath})
       execFileSync(process.env.REVIEW_OPENSSL || 'openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
         '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', keyPath, '-out', certificatePath], { stdio: 'pipe', windowsHide: true })
       const certificate = await readFile(certificatePath, 'utf8')

@@ -40,6 +40,7 @@ if (process.argv.includes('--mtls')) {
   const { IncusClient: RealClient } = await import('../src/lib/incus/incus-client.js')
   const folder = await mkdtemp(join(tmpdir(), 'payincus-vm-macs-'))
   const keyPath = join(folder, 'key.pem'), certPath = join(folder, 'cert.pem')
+  Object.assign(process.env,{PANEL_CRT_PATH:certPath,PANEL_KEY_PATH:keyPath})
   execFileSync(process.env.REVIEW_OPENSSL || 'openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
     '-subj', '/CN=vm-macs-fixture', '-keyout', keyPath, '-out', certPath], { stdio: 'pipe', windowsHide: true })
   const certificate = await readFile(certPath, 'utf8')

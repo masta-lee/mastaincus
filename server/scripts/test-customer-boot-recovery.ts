@@ -29,6 +29,7 @@ const key=join(root,'key.pem'),cert=join(root,'cert.pem')
 execFileSync(process.env.REVIEW_OPENSSL||'openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
   '-subj','/CN=customer-boot','-addext','subjectAltName=IP:127.0.0.1','-keyout',key,'-out',cert],{stdio:'pipe',windowsHide:true})
 const certificate=await readFile(cert,'utf8'),name='customer-'+randomUUID().slice(0,8),uuid=randomUUID(),attempt=randomUUID()
+Object.assign(process.env,{PANEL_CRT_PATH:cert,PANEL_KEY_PATH:key})
 let remoteState='Running',remoteUuid=uuid,privileged='false',autostart='false',diskPool='original',networkIp='10.44.0.2'
 let remoteType='container',loseStart=false,denyStart=false,startCalls=0,stopCalls=0,logins=0
 let ephemeral:unknown=false

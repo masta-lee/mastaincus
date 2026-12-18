@@ -23,6 +23,7 @@ const { generateTerminalAccessTicket } = await import('../src/lib/action-ticket.
 const { default: routes } = await import('../src/routes/terminal.js')
 const root = await mkdtemp(join(tmpdir(), 'terminal-authorization-'))
 const keyPath = join(root, 'fixture.key'), certPath = join(root, 'fixture.crt')
+Object.assign(process.env,{PANEL_CRT_PATH:certPath,PANEL_KEY_PATH:keyPath})
 execFileSync(process.env.REVIEW_OPENSSL || 'openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
   '-subj', '/CN=terminal-fixture', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', keyPath, '-out', certPath], { stdio: 'pipe', windowsHide: true })
 const key = await readFile(keyPath), cert = await readFile(certPath)

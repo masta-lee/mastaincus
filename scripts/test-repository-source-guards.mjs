@@ -220,14 +220,14 @@ const legacyJob = workflow.slice(workflow.indexOf('  legacy-upgrade:'), workflow
 const legacyMatrix = legacyJob.slice(0, legacyJob.indexOf('    permissions:'))
 const upgradeCases = legacyMatrix.split(/^          - arch: /m).slice(1).map(block => ({
   arch: block.split('\n')[0].trim(),
-  baseline: block.match(/^            baseline_version: (v1\.8\.(?:14|15|16|17|18|19|20|21|22|23|24|25|26))$/m)?.[1],
+  baseline: block.match(/^            baseline_version: (v1\.8\.(?:14|15|16|17|18|19|20|21|22|23|24|25|26|27))$/m)?.[1],
   scenario: block.match(/^            scenario: (clean|migrated-atomic|rollback)$/m)?.[1],
   installer: block.includes('            installer_source: current') ? 'current' : 'legacy'
 }))
-assert.equal(upgradeCases.length, 84, 'retain every original case and add v25/v26 workers plus current v26 installation')
-for (const baseline of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17', 'v1.8.18', 'v1.8.19', 'v1.8.20', 'v1.8.21', 'v1.8.22', 'v1.8.23', 'v1.8.24', 'v1.8.25', 'v1.8.26']) for (const arch of ['amd64', 'arm64']) {
+assert.equal(upgradeCases.length, 92, 'retain every original case and add current v27 workers and installation')
+for (const baseline of ['v1.8.14', 'v1.8.15', 'v1.8.16', 'v1.8.17', 'v1.8.18', 'v1.8.19', 'v1.8.20', 'v1.8.21', 'v1.8.22', 'v1.8.23', 'v1.8.24', 'v1.8.25', 'v1.8.26', 'v1.8.27']) for (const arch of ['amd64', 'arm64']) {
   const actual = upgradeCases.filter(item => item.baseline === baseline && item.arch === arch).map(item => item.scenario + ':' + item.installer).sort()
-  const expected = ['clean:legacy', 'migrated-atomic:legacy', 'rollback:legacy', ...(baseline === 'v1.8.14' ? ['clean:current', 'rollback:current'] : baseline === 'v1.8.26' ? ['clean:current'] : [])].sort()
+  const expected = ['clean:legacy', 'migrated-atomic:legacy', 'rollback:legacy', ...(baseline === 'v1.8.14' ? ['clean:current', 'rollback:current'] : ['v1.8.26','v1.8.27'].includes(baseline) ? ['clean:current'] : [])].sort()
   assert.deepEqual(actual, expected, baseline + '/' + arch + ': original worker, committed migration and late rollback remain mandatory')
 }
 assert.ok(read('scripts/smoke-legacy-online-upgrade.sh').includes('stage=actual-installed-cli-update') &&
@@ -251,7 +251,8 @@ assert.deepEqual(JSON.parse(JSON.stringify(runInNewContext(cliSourcesDeclaration
   'v1.8.23': '3e2d714108b669428d46250abe4b4714466e0de6',
   'v1.8.24': '34d55aee1485eb8506df378fa32c1f5d33b430d4',
   'v1.8.25': '254f5d8c950c9f6cf13313d53c7025aa23c3afdc',
-  'v1.8.26': 'c8e15ecae3c77fe206f444621542b9548b68dc44'
+  'v1.8.26': 'c8e15ecae3c77fe206f444621542b9548b68dc44',
+  'v1.8.27': '36703efd2be965226f2045c159ff614a8a434880'
 })
 // Execute the actual origins fixture in a private directory. A runner token is
 // opaque HTTP Bearer data, including long JWT/base64 forms; never truncate it

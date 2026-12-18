@@ -18,6 +18,7 @@ const {closeAllClients}=await import('../src/lib/incus/incus-pool.js')
 const {closeCaddyClients}=await import('../src/lib/caddy-client.js')
 const {stopSessionCleanup,closeAllSessions,getActiveSessionStats}=await import('../src/lib/terminal-proxy.js')
 assert.equal(await prisma.user.count(),0)
+Object.assign(process.env,{PANEL_CRT_PATH:join(root,'tls.crt'),PANEL_KEY_PATH:join(root,'tls.key')})
 execFileSync(process.env.REVIEW_OPENSSL||'openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1,DNS:localhost','-keyout',join(root,'tls.key'),'-out',join(root,'tls.crt')],{stdio:'pipe',windowsHide:true})
 const cert=await readFile(join(root,'tls.crt'),'utf8'),guests=new Map<string,any>();let requests:string[]=[],execTarget:string|null=null,failDiscovery=false,loseStop=false,loseDelete=false,noStop=false,busyStopTarget:string|null=null
 const server=createServer({key:await readFile(join(root,'tls.key')),cert,ca:cert,requestCert:true,rejectUnauthorized:true},(req,res)=>{void(async()=>{

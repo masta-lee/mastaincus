@@ -9,6 +9,7 @@ const url=new URL(process.env.DATABASE_URL||'')
 assert.ok(url.hostname==='127.0.0.1' && url.port==='55449' && url.pathname.endsWith('_recovery_test'))
 process.env.NODE_ENV='test';process.env.JWT_SECRET='isolated-recovery-auto-test-secret'
 const folder=await mkdtemp(join(tmpdir(),'incudal-recovery-auto-'));process.env.PLATFORM_BACKUP_STATE_DIR=folder
+process.env.FINANCIAL_INTEGRITY_STATE_DIR=join(folder,'finance')
 const {prisma,closePrismaDatabase}=await import('../src/db/prisma.js')
 const core=await import('../src/services/platform-backup-core.js')
 const state=await import('../src/services/platform-recovery-state.js')

@@ -17,6 +17,7 @@ async function certificate(name: string) {
   return { keyPath, certPath, key: await readFile(keyPath), cert: await readFile(certPath, 'utf8') }
 }
 const original = await certificate('original'), replacement = await certificate('replacement')
+Object.assign(process.env,{PANEL_CRT_PATH:original.certPath,PANEL_KEY_PATH:original.keyPath})
 const name = 'fixture-pool'
 let pool = { name, driver: 'lvm', description: 'Keep this description', config: { size: '10GiB', source: `/var/lib/incus/disks/${name}.img`, 'user.keep': 'unchanged' } }
 let revision = 1, mode = 'normal', reads = 0, writes = 0, applied = 0

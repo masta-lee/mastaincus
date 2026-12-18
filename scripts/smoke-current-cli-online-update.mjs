@@ -19,7 +19,8 @@ const originalCliSources = Object.freeze({
   'v1.8.23': '3e2d714108b669428d46250abe4b4714466e0de6',
   'v1.8.24': '34d55aee1485eb8506df378fa32c1f5d33b430d4',
   'v1.8.25': '254f5d8c950c9f6cf13313d53c7025aa23c3afdc',
-  'v1.8.26': 'c8e15ecae3c77fe206f444621542b9548b68dc44'
+  'v1.8.26': 'c8e15ecae3c77fe206f444621542b9548b68dc44',
+  'v1.8.27': '36703efd2be965226f2045c159ff614a8a434880'
 })
 const baselineVersion = process.env.UPGRADE_DRILL_BASELINE_VERSION
 assert.ok(Object.hasOwn(originalCliSources, baselineVersion))

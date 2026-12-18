@@ -20,6 +20,7 @@ const {stopSessionCleanup,closeAllSessions,getActiveSessionStats}=await import('
 assert.equal(await prisma.user.count(),0)
 execFileSync(process.env.REVIEW_OPENSSL||'openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1,DNS:localhost','-keyout',join(root,'tls.key'),'-out',join(root,'tls.crt')],{stdio:'pipe',windowsHide:true})
 const cert=await readFile(join(root,'tls.crt'),'utf8'),guests=new Map<string,any>();let requests:string[]=[],execTarget:string|null=null,failDiscovery=false,loseStop=false,loseDelete=false,noStop=false
+Object.assign(process.env,{PANEL_CRT_PATH:join(root,'tls.crt'),PANEL_KEY_PATH:join(root,'tls.key')})
 const server=createServer({key:await readFile(join(root,'tls.key')),cert,ca:cert,requestCert:true,rejectUnauthorized:true},(req,res)=>{void(async()=>{
  const u=new URL(req.url!,'https://fixture');requests.push(req.method+' '+u.pathname)
  const json=(code:number,metadata:unknown)=>{res.writeHead(code,{'content-type':'application/json'});res.end(JSON.stringify(code<400?{type:'sync',metadata}:{type:'error',error:'fixture absence',error_code:code}))}

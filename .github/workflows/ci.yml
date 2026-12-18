@@ -352,6 +352,7 @@ jobs:
           command -v createdb >/dev/null || { sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update -qq; sudo apt-get install -y -qq postgresql-client; }
           for pair in 'auto-resume:auto_recovery_test' 'state:state_recovery_test' 'final-check:final_recovery_test' 'instance:instance_recovery_test' 'helper:helper_recovery_test' 'gateway:gateway_recovery_test' 'replacement:replacement_recovery_test'; do
             guard="${pair%%:*}"; database="${pair##*:}"
+            export FINANCIAL_INTEGRITY_STATE_DIR="$RUNNER_TEMP/finance-$database"
             createdb -h 127.0.0.1 -p 55449 -U recovery_test "$database"
             export DATABASE_URL="postgresql://recovery_test:recovery_test@127.0.0.1:55449/$database"
             pnpm --filter server exec prisma migrate deploy

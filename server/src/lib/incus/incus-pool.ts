@@ -9,6 +9,8 @@
  */
 
 import { prisma } from '../../db/prisma.js'
+import { isIP } from 'node:net'
+import { isIpPrivateOrReserved } from '../outbound-security.js'
 import type { Prisma } from '@prisma/client'
 import type { IncusClient } from './incus-client.js'
 import { IncusClient as Client } from './incus-client.js'
@@ -126,7 +128,13 @@ export async function getIncusClient(host: Host, database: Pick<Prisma.Transacti
       const target = new URL(Client.normalizeUrl(options.url))
       const managementTarget = options.onboardingNode?.status === 'succeeded' && !options.onboardingNode.deletedAt &&
         target.protocol === 'https:' && target.hostname === options.onboardingNode.managementIp && target.port === '8443'
-      client = new Client({ ...options, id: host.id, enforcePublicTarget: Boolean(options.user && options.user.role !== 'admin' && !managementTarget) })
+      const hostname = target.hostname.replace(/^\[|\]$/g, '')
+      // Private literal endpoints were registered by an administrator or the
+      // management installer; retain their existing exact TLS identity. User
+      // create/update APIs reject private targets, and DNS still revalidates.
+      const registeredPrivateLiteral = isIP(hostname) !== 0 && isIpPrivateOrReserved(hostname) &&
+        Boolean(options.serverCertificate && options.serverFingerprint)
+      client = new Client({ ...options, id: host.id, enforcePublicTarget: Boolean(options.user && options.user.role !== 'admin' && !managementTarget && !registeredPrivateLiteral) })
       await client.connect(connectTimeout)
       if (!current()) throw new Error('Incus connection invalidated while connecting')
       const confirmed = await database.host.findUnique({ where: { id: host.id }, select: {

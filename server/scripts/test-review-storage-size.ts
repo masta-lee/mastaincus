@@ -17,6 +17,7 @@ const { closeAllClients } = await import('../src/lib/incus/incus-pool.js')
 const prefix = `storage-size-${randomUUID().slice(0, 8)}`
 const directory = await mkdtemp(join(tmpdir(), prefix))
 const keyPath = join(directory, 'key.pem'), certPath = join(directory, 'cert.pem')
+Object.assign(process.env,{PANEL_CRT_PATH:certPath,PANEL_KEY_PATH:keyPath})
 execFileSync(process.env.REVIEW_OPENSSL || 'openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=storage-size-fixture',
   '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', keyPath, '-out', certPath], { stdio: 'pipe', windowsHide: true })
 const certificate = await readFile(certPath, 'utf8')

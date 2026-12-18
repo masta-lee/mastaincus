@@ -18,6 +18,7 @@ const { closeAllClients } = await import('../src/lib/incus/incus-pool.js')
 const tag = `batch-pool-${randomUUID()}`
 const folder = await mkdtemp(join(tmpdir(), tag))
 const keyPath = join(folder, 'key.pem'), certPath = join(folder, 'cert.pem')
+Object.assign(process.env,{PANEL_CRT_PATH:certPath,PANEL_KEY_PATH:keyPath})
 execFileSync(process.env.REVIEW_OPENSSL || 'openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
   '-subj', '/CN=batch-pool-fixture', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', keyPath, '-out', certPath],
   { stdio: 'pipe', windowsHide: true })

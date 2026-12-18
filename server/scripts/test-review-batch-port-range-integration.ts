@@ -18,6 +18,7 @@ const { closeAllClients } = await import('../src/lib/incus/incus-pool.js')
 const tag = `port-range-${randomUUID().slice(0, 12)}`
 const root = await mkdtemp(join(tmpdir(), 'payincus-batch-port-range-'))
 const certificatePath = join(root, 'cert.pem'), keyPath = join(root, 'key.pem')
+Object.assign(process.env,{PANEL_CRT_PATH:certificatePath,PANEL_KEY_PATH:keyPath})
 execFileSync(process.env.REVIEW_OPENSSL || 'openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
   '-subj', '/CN=localhost', '-keyout', keyPath, '-out', certificatePath], { stdio: 'pipe', windowsHide: true })
 const certificate = await readFile(certificatePath, 'utf8')

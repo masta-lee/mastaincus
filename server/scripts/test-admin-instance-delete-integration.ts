@@ -120,6 +120,7 @@ try {
   // Real HTTP/TLS and PostgreSQL, with only the Incus process/disk boundary simulated.
   const tlsRoot = await mkdtemp(join(tmpdir(), 'payincus-delete-https-'))
   const certificatePath = join(tlsRoot, 'client.crt'), keyPath = join(tlsRoot, 'client.key')
+  Object.assign(process.env,{PANEL_CRT_PATH:certificatePath,PANEL_KEY_PATH:keyPath})
   execFileSync(process.env.REVIEW_OPENSSL || 'openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
     '-keyout', keyPath, '-out', certificatePath], { stdio: 'pipe', windowsHide: true })
   const certificate = await readFile(certificatePath, 'utf8')

@@ -20,6 +20,7 @@ const originalInterval = globalThis.setInterval
 globalThis.setInterval = (...args) => { const timer = originalInterval(...args); timer.unref(); return timer }
 execFileSync(process.env.REVIEW_OPENSSL || 'openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-keyout', join(root, 'tls.key'), '-out', join(root, 'tls.crt')], { stdio: 'pipe' })
 await chmod(join(root, 'tls.key'), 0o600)
+Object.assign(process.env,{PANEL_CRT_PATH:join(root,'tls.crt'),PANEL_KEY_PATH:join(root,'tls.key')})
 const { prisma, closePrismaDatabase } = await import('../src/db/prisma.js')
 assert.equal(await prisma.user.count(), 0, 'test database must contain no users')
 assert.equal(await prisma.host.count(), 0, 'test database must contain no hosts')

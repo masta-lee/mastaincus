@@ -20,6 +20,7 @@ const root = await mkdtemp(join(tmpdir(), tag))
 const previousState = process.env.PLATFORM_BACKUP_STATE_DIR
 process.env.PLATFORM_BACKUP_STATE_DIR = root
 const certPath = join(root, 'cert.pem'), keyPath = join(root, 'key.pem')
+Object.assign(process.env,{PANEL_CRT_PATH:certPath,PANEL_KEY_PATH:keyPath})
 execFileSync(process.env.REVIEW_OPENSSL || 'openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
   '-subj', '/CN=incus-fixture', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', keyPath, '-out', certPath], { stdio: 'pipe', windowsHide: true })
 const cert = await readFile(certPath, 'utf8')

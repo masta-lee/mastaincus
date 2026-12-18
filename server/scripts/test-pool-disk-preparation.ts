@@ -16,6 +16,7 @@ const {closeAllClients}=await import('../src/lib/incus/incus-pool.js')
 const tag='disk-isolation-'+randomUUID(),dir=await mkdtemp(join(tmpdir(),tag)),certPath=join(dir,'cert.pem'),keyPath=join(dir,'key.pem')
 execFileSync(process.env.REVIEW_OPENSSL||'openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=fixture','-addext','subjectAltName=IP:127.0.0.1','-keyout',keyPath,'-out',certPath],{stdio:'pipe',windowsHide:true})
 const cert=await readFile(certPath),writes:string[]=[]
+Object.assign(process.env,{PANEL_CRT_PATH:certPath,PANEL_KEY_PATH:keyPath})
 let mode='',remotePool:any=null,failed=false,cachePresent=true
 const server=createServer({key:await readFile(keyPath),cert,ca:cert,requestCert:true,rejectUnauthorized:true},async(req,res)=>{
  res.setHeader('content-type','application/json')
@@ -68,5 +69,5 @@ try{
   await prisma.instanceTask.deleteMany({where:{instanceId:i.id}});await prisma.instance.delete({where:{id:i.id}})
  }
  console.log('PASS pinned cache pruning preserves the customer row and waits for tasks/creating/remote operations')
-}finally{await closeAllClients();await prisma.host.delete({where:{id:host.id}});await prisma.user.delete({where:{id:user.id}});await closePrismaDatabase();await new Promise<void>(r=>server.close(()=>r()));await rm(dir,{recursive:true,force:true})}
+}finally{await closeAllClients();await prisma.instanceTask.deleteMany({where:{hostId:host.id}});await prisma.instance.deleteMany({where:{hostId:host.id}});await prisma.host.delete({where:{id:host.id}});await prisma.user.delete({where:{id:user.id}});await closePrismaDatabase();await new Promise<void>(r=>server.close(()=>r()));await rm(dir,{recursive:true,force:true})}
 process.exit(0)

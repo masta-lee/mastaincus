@@ -13,6 +13,7 @@ const{requestUserCleanup,processUserCleanup}=await import('../src/services/admin
 const{closeAllClients}=await import('../src/lib/incus/incus-pool.js')
 const{transferHostIdentity}=await import('../src/lib/transfer-host-identity.js')
 const tag='cleanup-incus-'+randomUUID(),key=join(dir,'key'),cert=join(dir,'cert')
+Object.assign(process.env,{PANEL_CRT_PATH:cert,PANEL_KEY_PATH:key})
 execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=fixture','-keyout',key,'-out',cert],{stdio:'pipe',windowsHide:true})
 const certificate=await readFile(cert),guests=new Map<string,any>(),calls:string[]=[];let rejectDelete=false
 const server=createServer({key:await readFile(key),cert:certificate,ca:certificate,requestCert:true,rejectUnauthorized:true},async(req,res)=>{

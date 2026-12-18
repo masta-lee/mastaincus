@@ -335,6 +335,18 @@ function wrappedTransaction(db: Db, state: State): Db {
       }
       if (!writes.has(op)) return method.bind(object)
       return async (args: any) => {
+        if (model === 'host' && ['createMany','createManyAndReturn'].includes(op)) {
+          const input = Array.isArray(args.data) ? args.data : [args.data]
+          for (const data of input) assertNoNestedWrites(model,{data})
+          const query = queryFacts(model,{...args,data:input.map(protectHostCredentialWrite),
+            ...(op === 'createMany' ? {select:{id:true}} : {})})
+          // Only inserted rows are returned/sealed. skipDuplicates must never
+          // adopt or re-sign an existing database-controlled host.
+          const inserted = await object.createManyAndReturn(query)
+          for (const row of inserted) state.set('host:'+row.id,{model:'host',id:row.id})
+          await verifyResult(db,state,model,inserted)
+          return op === 'createMany' ? {count:inserted.length} : project(model,args,inserted)
+        }
         if (op === 'createMany' || op === 'createManyAndReturn') throw new AuthenticationIntegrityError()
         assertNoNestedWrites(model,args)
         if (model === 'host') args = {...args,where:rewriteHostInstallTokenWhere(args.where),

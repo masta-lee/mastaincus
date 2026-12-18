@@ -44,6 +44,7 @@ export async function checkRecoveryInstance(folder:string,batchId:string,actorId
     ['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=recovery-test','-addext','subjectAltName=IP:127.0.0.1','-keyout',keyPath,'-out',certPath],
     {stdio:'pipe',windowsHide:true})
   const cert=await readFile(certPath,'utf8'),sshKey=ssh2.utils.generateKeyPairSync('rsa',{bits:2048})
+  Object.assign(process.env,{PANEL_CRT_PATH:certPath,PANEL_KEY_PATH:keyPath})
   const parsed=ssh2.utils.parseKey(sshKey.private);assert.ok(!(parsed instanceof Error))
   const sshKeyPath=join(folder,'gateway-test.key');await writeFile(sshKeyPath,sshKey.private)
   const connections=new Set<import('ssh2').Connection>(),sockets=new Set<import('node:stream').Duplex>()

@@ -26,6 +26,7 @@ const tag='pool-provision-'+randomUUID(), root=await mkdtemp(join(tmpdir(),tag))
 const keyPath=join(root,'key.pem'),certPath=join(root,'cert.pem')
 execFileSync(process.env.REVIEW_OPENSSL || 'openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=incus-fixture','-addext','subjectAltName=IP:127.0.0.1','-keyout',keyPath,'-out',certPath],{stdio:'pipe',windowsHide:true})
 const certificate=await readFile(certPath,'utf8'), actions:string[]=[]
+Object.assign(process.env,{PANEL_CRT_PATH:certPath,PANEL_KEY_PATH:keyPath})
 let mode='existing', name='', currentId=0, remote: {name:string;status:string;type?:string;created_at?:string;project?:string;devices?:Record<string,any>;profiles?:string[];config:Record<string,string>}|null=null
 let cacheOperations:unknown={}, cacheOperationReplies:unknown[]=[]
 const storagePending = ['storage-refused','storage-unknown','disk-residue','snapshot-residue']

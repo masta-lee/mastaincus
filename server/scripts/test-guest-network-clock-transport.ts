@@ -23,6 +23,7 @@ const remote=createServer({cert,key,ca:cert,requestCert:true,rejectUnauthorized:
 })
 await new Promise<void>(resolve=>remote.listen(0,'127.0.0.1',resolve))
 const url=`https://127.0.0.1:${(remote.address() as import('node:net').AddressInfo).port}`
+Object.assign(process.env,{PANEL_CRT_PATH:certPath,PANEL_KEY_PATH:keyPath})
 const pinned=new IncusClient({url,certPath,keyPath,serverCertificate:cert,serverFingerprint:new X509Certificate(cert).fingerprint256})
 const legacy=new IncusClient({url,certPath,keyPath})
 try {

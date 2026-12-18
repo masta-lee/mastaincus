@@ -19,6 +19,7 @@ import { RENEWAL_RESUME_ENTRY } from '../src/services/renewal-resume.js'
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
 const serverCertificate = readFileSync('/var/lib/incus/server.crt', 'utf8')
+Object.assign(process.env,{PANEL_CRT_PATH:process.env.INCUDAL_CLEANUP_CLIENT_CERT,PANEL_KEY_PATH:process.env.INCUDAL_CLEANUP_CLIENT_KEY})
 const client = new IncusClient({ url: 'https://127.0.0.1:18443', certPath: process.env.INCUDAL_CLEANUP_CLIENT_CERT!, keyPath: process.env.INCUDAL_CLEANUP_CLIENT_KEY!,
   serverCertificate, serverFingerprint: new X509Certificate(serverCertificate).fingerprint256 })
 try {

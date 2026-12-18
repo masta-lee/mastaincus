@@ -20,6 +20,7 @@ async function certificate(name: string) {
   return { keyPath, certPath, key: await readFile(keyPath), cert: await readFile(certPath, 'utf8') }
 }
 const original = await certificate('original'), replacement = await certificate('replacement')
+Object.assign(process.env,{PANEL_CRT_PATH:original.certPath,PANEL_KEY_PATH:original.keyPath})
 const operation = '/1.0/operations/' + randomUUID()
 let mode = 'sync', uploads = 0, polls = 0, bytes = 0
 let stopReads = 0, stops = 0, operationReads = 0
