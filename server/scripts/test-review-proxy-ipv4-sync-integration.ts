@@ -22,6 +22,7 @@ const tag = `proxy-sync-${randomUUID().slice(0, 12)}`
 const trigger = `proxy_sync_${randomUUID().replaceAll('-', '')}`
 const root = await mkdtemp(join(tmpdir(), 'payincus-proxy-ipv4-sync-'))
 const caPath = join(root, 'cert.pem'), keyPath = join(root, 'key.pem')
+Object.assign(process.env,{PANEL_CRT_PATH:caPath,PANEL_KEY_PATH:keyPath})
 execFileSync(process.env.REVIEW_OPENSSL || 'openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
   '-subj', '/CN=caddy-admin', '-addext', 'subjectAltName=DNS:caddy-admin', '-keyout', keyPath, '-out', caPath],
 { stdio: 'pipe', windowsHide: true })

@@ -16,6 +16,7 @@ process.env.NODE_ENV = 'test'
 process.env.DB_POOL_MAX = '2'
 const root = await mkdtemp(join(tmpdir(), 'renew-start-'))
 process.env.PLATFORM_BACKUP_STATE_DIR = root
+Object.assign(process.env,{PANEL_CRT_PATH:join(root,'cert.pem'),PANEL_KEY_PATH:join(root,'key.pem')})
 execFileSync(process.env.REVIEW_OPENSSL || 'openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
   '-subj', '/CN=localhost', '-keyout', join(root, 'key.pem'), '-out', join(root, 'cert.pem')], { stdio: 'pipe', windowsHide: true })
 const interval = globalThis.setInterval

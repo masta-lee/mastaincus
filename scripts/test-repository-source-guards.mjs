@@ -13,6 +13,8 @@ import { createRequire } from 'node:module'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const read = path => readFileSync(resolve(root, path), 'utf8')
+assert.ok(Buffer.byteLength(read('server/package.json')) <= 65536,
+  'server package metadata must fit the original protected server-version reader used by fresh installs and old workers')
 const repository = 'masta-lee/mastaincus'
 const retiredRepository = 'mastalee928/payincus'
 for (const path of ['README.md', 'scripts/install-panel.sh', 'scripts/init-env.sh', 'deploy/incudal-online-task.sh.example', 'server/src/lib/system-version.ts', 'server/src/routes/agent.ts', 'docs/fork-release.md']) {
