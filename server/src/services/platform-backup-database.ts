@@ -580,7 +580,11 @@ export async function verifyDatabaseBackup(source: string, expected: DatabaseInt
     const authentication=expected.tables.find(table=>table.schema==='public'&&table.name==='authentication_integrity_seals')
     // Historical unsealed archives retain their exact signed row fingerprints.
     // Never treat a nonempty authenticated seal table as a legacy archive.
-    const hostMarker = await readFile(financialIntegrityStatePath(),'utf8').catch((error:NodeJS.ErrnoException)=>{if(error.code==='ENOENT')return '{}';throw error})
+    // Current-source backup verification uses this controller's signed marker.
+    // Explicit historical archives carry their own version/seal requirements;
+    // a live marker cannot require a table that never existed in that archive.
+    // Any existing host seals still verify even when legacy format is allowed.
+    const hostMarker = allowLegacy ? '{}' : await readFile(financialIntegrityStatePath(),'utf8').catch((error:NodeJS.ErrnoException)=>{if(error.code==='ENOENT')return '{}';throw error})
     await verifyFinancialDatabaseSeals(staging, process.env.ENCRYPTION_KEY || '', allowLegacy, !allowLegacy||!!authentication&&authentication.rows!=='0',Boolean(JSON.parse(hostMarker).hostCredentialSignature))
   }
   finally { await localDatabaseAdmin(`DROP DATABASE ${quoteIdentifier(staging)} WITH (FORCE);`) }

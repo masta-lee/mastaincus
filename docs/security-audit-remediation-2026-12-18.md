@@ -95,4 +95,12 @@ e353两个实际包已独立核每份327仓库原源码、29受影响TypeScript�
 
 实际PG一千宿主8并发创建20886ms/更新26358ms、客户FK/钱包、重复基线metadata及原鉴权/OAuth/安装会话通过，server类型/构建与原来源守卫通过。原v1认证/财务格式、原密钥/票据/期限/管理身份均不改。精确库存SHA334e654bb4d95db6814db7af64db3d987a64989b5ee4699a7b41bab071c6cf8c；False规范化ac37b6930fe5059d866cce0b657ce467992ea9b5c29bbe3bc14fee24f0008a74/438067B；native worker0030c40b6ab9e57585aebe458dbf04e4d4e9fdd3b3285f4d65d9a64057213087。指纹仅随已审内容同步，预算、闭包/函数/模块/时钟及单布尔AST变化和未知代码拒绝保留。
 
+## 441源码交付与显式旧归档验证边界
+
+44128886618ac0a343f69691681edf39fa07a231工作分支CI50355229012为30/30成功，原生SSH成功，PR #6于2026-12-18T18:26:33Z合并；main安全非强制快进同SHA，远端完整来源一致，main CI50360448575进行中。两实际候选包各327原源码、29受影响运行文件、8双架构ELF、3183有界包内链接、root属主权限及完整gzip/tar、原面板和网关签名及负控独核通过。AMD64222146703B/b23fd0fe9bdd2994d0f15e853731d70f04a8ece8e1e19433245eb5419fc2216e，ARM64221320005B/d082209096c3d740049d6dbf00dcf8b765970933a6b8b59772941685066cdd8f。
+
+候选50355280521现107成功/2首装失败/其余在途；两首装正常安装、数据库准入、真实runtime自然定时/完整激活、shared PG不重启、持有恢复不启动、坏完成回执拒绝及配置/身份/财务保持均通过。之后旧格式完整数据库/可读SQL/大对象归档演练在verifyDatabaseBackup失败：显式allowLegacy的独立旧归档没有hosts表，却继承了现场新主控Host marker要求。源码原调用者仅内部旧格式演练使用true，正常备份默认false，恢复原档由已认证manifest/finance marker决定。
+
+仅对显式旧格式验证不读取/套用现场新Host marker；归档内已有Host seal仍逐行验证，非空Auth seal不能当作未认证旧档，完整原表/行/金额/大对象指纹先比较，正常当前版本备份继续按现场marker强制Host seal。新增执行真实verifyDatabaseBackup函数的8组合守卫，核当前/旧格式、非空Auth保护、create→restore→compare→seals→drop顺序与完整清理；原备份守卫、server类型/构建通过。原两首装失败及在途旧worker结果继续保留，以后续新SHA重新完整核，不把runtime成功或资产通过当作首装/正式发行通过。
+
 本机数据和原日志：C:/Users/adminuser/.codex/private/payincus/security-audit-20261218。该独立PG收尾必须核PID/目录/端口后正常停止。没有生产OTA、DNS、数据库迁移/恢复、客户/宿主写操作，也没有单独热改网关。正式发行和生产实际生效分别记录。

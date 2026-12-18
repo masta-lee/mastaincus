@@ -29,6 +29,31 @@ import { assertBackupVersion, assertMigrationHistory, normalizedReleaseSchema, r
 import { verifyAppWorkerLifecycle } from './fixtures/app-worker-lifecycle.js'
 import { verifyRecoveryStateMode } from './fixtures/recovery-state-mode.js'
 import { verifyRecoveryServiceStart } from './fixtures/recovery-service-start.js'
+import { runInNewContext } from 'node:vm'
+
+async function verifyArchiveSealScope(source: string) {
+  const parsed=ts.createSourceFile('platform-backup-database.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS)
+  const fn=parsed.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='verifyDatabaseBackup')
+  assert.ok(fn)
+  const code=ts.transpileModule(fn.getText(parsed).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
+  for(const legacy of [false,true])for(const authenticatedRows of ['0','1'])for(const marker of [{},{hostCredentialSignature:'a'.repeat(64)}]){
+    const events:string[]=[],checks:any[]=[],id=randomUUID(),expected={tables:[{schema:'public',name:'authentication_integrity_seals',rows:authenticatedRows}]}
+    const verify=runInNewContext(code+';verifyDatabaseBackup',{ensure,JSON,process:{env:{ENCRYPTION_KEY:'isolated-archive-fixture'}},
+      createBackupRestoreDatabase:async()=>events.push('create'),restoreDatabase:async()=>events.push('restore'),
+      verifyRestoredDatabase:async()=>events.push('compare'),financialIntegrityStatePath:()=>'/private/current-marker',
+      readFile:async()=>{events.push('current-marker');return JSON.stringify(marker)},
+      verifyFinancialDatabaseSeals:async(...args:any[])=>{events.push('seals');checks.push(args)},
+      quoteIdentifier:(value:string)=>value,localDatabaseAdmin:async()=>events.push('drop')})
+    await verify('/private/original.dump',expected,'/private/verification',id,legacy)
+    assert.equal(checks.length,1)
+    assert.equal(checks[0][0],'incudal_verify_'+id.replace(/-/g,''));assert.equal(checks[0][2],legacy)
+    assert.equal(checks[0][3],!legacy||authenticatedRows!=='0','legacy cannot turn nonempty authentication seals into unsealed data')
+    assert.equal(checks[0][4],!legacy&&Object.hasOwn(marker,'hostCredentialSignature'),'legacy archive never inherits a newer controller marker')
+    assert.equal(events.includes('current-marker'),!legacy)
+    assert.deepEqual(events.filter(event=>event!=='current-marker'),['create','restore','compare','seals','drop'])
+  }
+  console.log('PASS current backups keep strict host seals; explicit legacy archives keep original format and nonempty authentication protection')
+}
 
 async function verifyPgToolProcessIdentity(source: string) {
   // Execute the current private functions without exporting a production test
@@ -797,6 +822,7 @@ try {
   assert.ok(source.indexOf("await client.upload(") < source.indexOf('await client.retain('), 'retention must follow verified upload')
   assert.ok(source.indexOf('await verifyDatabaseBackup(') < source.indexOf('await encryptBackup('), 'a backup must restore and match every source table before encryption or publication')
   const databaseSource = await readFile(resolve(import.meta.dirname, '../src/services/platform-backup-database.ts'), 'utf8')
+  await verifyArchiveSealScope(databaseSource)
   const loTarget='incudal_restore_'+'a'.repeat(32),loSql=restoredLargeObjectOwnershipSql(loTarget,'incudal')
   assert.ok(loSql.startsWith(`\\connect "${loTarget}"\nBEGIN;\nSET LOCAL search_path = pg_catalog;`),'LO authorization runs only in the exact staging database, under one local-peer transaction')
   for(const target of ['incudal','postgres','incudal_restore_'+'a'.repeat(31),'incudal_restore_'+'a'.repeat(32)+'\n','incudal_restore_'+'a'.repeat(32)+';DROP DATABASE incudal'])
