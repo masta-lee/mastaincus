@@ -6578,6 +6578,27 @@ class KernelCopyDescriptorFilesystemTests(KernelModuleBackupDirectoryFilesystemT
         apparmor_module.kernel_copy_bind(module.__dict__)
         return result
 
+    def test_private_apk_reuses_only_same_current_descriptor_and_rehashes_changed_bytes(self):
+        stack,root,source,target,manifest=self.fixture()
+        with stack:
+            path=source/'original.apk';path.write_bytes(b'original private package');path.chmod(0o600)
+            reader,close=apparmor_module.kernel_copy_file_reader(module.__dict__,module.file_proof)
+            reading=os.read;reads=[]
+            def observed(fd,size):
+                result=reading(fd,size)
+                if os.fstat(fd).st_ino==path.stat().st_ino:reads.append(len(result))
+                return result
+            try:
+                with patch.object(module.os,'read',side_effect=observed):
+                    first=reader(path,private=True);initial_reads=len(reads)
+                    self.assertGreater(initial_reads,0)
+                    self.assertEqual(reader(path,private=True),first);self.assertEqual(len(reads),initial_reads)
+                    before=path.stat();path.write_bytes(b'x'*before.st_size);os.utime(path,ns=(before.st_atime_ns,before.st_mtime_ns))
+                    changed=reader(path,private=True)
+                    self.assertGreater(len(reads),initial_reads);self.assertNotEqual(changed,first)
+                    self.assertEqual(changed,module.file_proof(path,private=True))
+            finally:close()
+
     def test_directory_cache_remains_bounded_without_permanent_slow_fallback(self):
         stack,root,source,target,manifest=self.fixture()
         with stack:

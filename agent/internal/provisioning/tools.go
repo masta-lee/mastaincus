@@ -167,10 +167,11 @@ func (e *Engine) InvalidateMaintenancePermits() {
 func (e *Engine) SetMaintenanceCoordination(value bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	previous := e.maintenanceCoordinated
 	e.maintenanceCoordinated = value
 	if !value {
 		e.compatPermit = nil
-		if e.activeMaintenanceCancel != nil {
+		if previous && e.activeMaintenanceCancel != nil {
 			e.activeMaintenanceCancel()
 		}
 	}

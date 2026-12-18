@@ -955,18 +955,17 @@ def kernel_copy_file_reader(k,original):
   held=directory(path.parent)
   if held is None:return original(path,private,limit)
   parent,chain=held;v=[];leaf=path
-  # Recheck named paths and FDs; proofs remain local to this bound call.
   for path,a,df in chain:
    i=path.lstat()if a is None else o.stat(path.name,dir_fd=a,follow_symlinks=False);t(i)
    if h(o.fstat(df))!=h(i):x()
    v.append((path,a,df,i))
   i=o.stat(leaf.name,dir_fd=parent,follow_symlinks=False)
-  result=kernel_fd_file(k,parent,leaf.name,i,private,limit)
+  r=kernel_fd_file(k,parent,leaf.name,i,private,limit,cached=proof.verified.get(str(leaf))if private and leaf.suffix=='.apk'else None)
   for path,a,df,row in v:
    named=path.lstat()if a is None else o.stat(path.name,dir_fd=a,follow_symlinks=False);t(named)
    if h(named)!=h(row)or h(o.fstat(df))!=h(row):x()
-  if len(proof.verified)<k['MAX_TREE_FILES']:proof.verified[str(leaf)]=(dict(result),h(i))
-  return result
+  if len(proof.verified)<k['MAX_TREE_FILES']:proof.verified[str(leaf)]=(dict(r),h(i))
+  return r
  proof.verified={}
  return proof,close
 

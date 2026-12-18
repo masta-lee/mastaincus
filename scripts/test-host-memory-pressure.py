@@ -174,6 +174,7 @@ try:
     else:
         print('FIXTURE_RECEIPTS:'+json.dumps(receipts), flush=True)
         print('FIXTURE_AGENT_LOG:'+ (root / 'agent.log').read_text(), flush=True)
+        subprocess.run(['/out/provisioning-test','-test.run','^TestNativeMemoryReadinessDiagnostics$','-test.v'],timeout=30)
         subprocess.run(['rc-service', 'lxcfs', 'status'], timeout=10)
         print('FIXTURE_LXCFS:'+str(P('/var/lib/lxcfs/proc/meminfo').exists()), flush=True)
         for name in ['aa-exec','tar','gzip','xz','unsquashfs','rsync','nsenter','lvm','btrfs','btrfstune','mkfs.btrfs']:

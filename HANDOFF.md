@@ -1,5 +1,7 @@
 # MastaIncus 当前交接
 
+2026-12-18源码继续收口：fd128951的SSH11/11、Agent8成功+skip、网络2/2、Incus14/14及3.24双VM成功；3.25AMD64已取得资格，ARM新格式与pre-rollback后原59秒内staging未完成，失败保留。只为受锁当前调用内已验证私有APK复用原完整FD/路径/stat证明，变化重读，原签名/模块/DTB/启动/期限保持；helper65525/65536和131065/131072。独立内存只读诊断53b71d34/50186239209排除早期身份猜测，原Go守卫复现旧主控每次同false状态取消只读检查；已改只在真实撤权取消，认证/TLS/MAC/解码失败仍原失效。365内核、Go新旧心跳/撤权负控通过，新来源原生/内存/全候选/main/发行仍待。两FD实际包各323原源码/8ELF/31k条权限链接/完整tar-gzip/原签名及拒绝控制独核通过；自建PG55453/5732已核身份正常停止，不删原件，不动5432/生产。C:/payincus旧财务/清理保持，原OSS/A失联/公网/B1/ARM/hold/72h/OCIWorker未验不变，见兼容文档。
+
 2026-12-18继续细查至原生终态：158d9e27 的SSH11/11、Agent和IPv4网络2/2已成功，3.25 AMD64完整真启动/两类回退/再次更新/最终WG复验通过但host回执仍写死3.24，整run保留失败；ARM在签名APK通过后拒绝新增DTBO。已补严格所选分支回执及ARM设备树.dtbo/合法逗号名，原包43464632B/SHA252f96d4…完整离线解析、FDT元数据和原负控通过；helper131065/131072与AppArmor65533/65536。另核原OpenRC0.63.2的10秒+128ms不可中断重生延迟，只调一次性测试清理为12秒，原service stop/PID/Wait4、两份历史helper、count2/外层60秒与全部产品期限保持。相关守卫/新来源CI与双架构资格/完整候选继续，未main/新发行/生产操作。旧失败原件、真实OSS/A失联/公网/原B1/ARM/hold/72h/OCIWorker边界不改；详情见docs/alpine-3.25-compatibility-2026-12-18.md。
 
 2026-12-18官方CDN缺口：已推4c2a31925484b418687cb5a16d06ae165bd7df99的9项SSH原生成功，但2项真实3.25 Agent事务拒绝源；ed68的3.25 VM通过setup/base后在pre-rollback同样拒绝源。独核官方3.25.1 minirootfs固定SHA后读原仓库成员，确认新版改为https://cdn.alpinelinux.org/v3.25/main与community。Agent与内核现补该精确稳定版HTTPS来源，事务规范到已核同分支旧CDN，不改宿主原配置；HTTP新CDN、跨支、重复别名、凭据/端口/query/fragment/假域名继续拒绝。新增固定无敏感数据原生诊断、362内核与主控原屏障、Go/vet/双Linux、加固守卫通过；helper131043/131072与AppArmor65533/65536，不提高上限。3.25真实VM最终新内核下另要求IPv4WG/固定SSH/UDP复验后才产资格回执。失败日志保留，下一新来源须核全部CI/双架构启动两回退再更新与完整候选，未main/发行/生产操作；以下为此前时点。
