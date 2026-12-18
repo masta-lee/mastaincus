@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Pool } from 'pg'
 import { execFileSync } from 'node:child_process'
+import { runInNewContext } from 'node:vm'
 const url = new URL(process.env.DATABASE_URL || '')
 assert.equal(url.hostname,'127.0.0.1');assert.ok(url.pathname.endsWith('_pool_test'));assert.notEqual(process.env.NODE_ENV,'production')
 const state=await mkdtemp(join(tmpdir(),'host-credential-integrity-'))
@@ -15,12 +16,17 @@ const {prisma,closePrismaDatabase,initializeFinancialDatabaseIntegrity}=await im
 const {HostCredentialIntegrityError,verifyHostCredentialDatabaseSeals,verifyHostCredentials,projectHostCredentials,protectRestoredHostCredentials}=await import('../src/lib/host-credential-integrity.js')
 const {caddyCredentialDigest}=await import('../src/lib/caddy-script-token.js')
 const tag='host-credential-'+randomUUID(),token=randomUUID(),originalPassword='synthetic-original-caddy'
+const legacySource=await readFile(new URL('../../scripts/smoke-legacy-online-upgrade.mjs',import.meta.url),'utf8')
+const legacyDeclaration=legacySource.match(/^async function prepareLegacyHostCredentials[\s\S]*?^}/m)?.[0]
+assert.ok(legacyDeclaration)
+const prepareLegacy=runInNewContext('('+legacyDeclaration+')',{assert,randomUUID})
 const taskId=randomUUID(),staging='incudal_restore_'+taskId.replace(/-/g,'')
 let restored:Pool|undefined
 try {
   const user=await prisma.user.create({data:{username:tag,passwordHash:'unusable-local-fixture',role:'admin',balance:123}})
   const host=await prisma.host.create({data:{userId:user.id,name:tag,url:'https://8.8.8.8:8443',caddyEnabled:true,caddyUsername:'synthetic-caddy-user',caddyPassword:originalPassword,caddyPort:8444,installToken:token,installTokenExpire:new Date('2027-01-01T00:00:00Z')}})
   const digest=caddyCredentialDigest(host)
+  const legacy=await prepareLegacy(raw,user.id)
   await initializeFinancialDatabaseIntegrity()
   const stored=(await raw.query('SELECT caddy_password,install_token,install_token_hash,credential_seal FROM hosts WHERE id=$1',[host.id])).rows[0]
   assert.notEqual(stored.caddy_password,originalPassword);assert.notEqual(stored.install_token,token)
@@ -30,6 +36,17 @@ try {
   assert.equal((await prisma.host.findUniqueOrThrow({where:{installToken:token},select:{id:true}})).id,host.id)
   assert.equal(await prisma.host.findUnique({where:{installToken:stored.install_token}}),null)
   assert.equal(await prisma.host.findUnique({where:{installToken:stored.install_token_hash}}),null)
+  const legacyBefore=(await raw.query('SELECT caddy_password,install_token,install_token_hash,credential_seal,install_token_expire FROM hosts WHERE id=$1',[legacy.id])).rows[0]
+  assert.notEqual(legacyBefore.caddy_password,legacy.password)
+  assert.equal(await prepareLegacy(raw,user.id,legacy),legacy)
+  assert.equal(await prepareLegacy(raw,user.id,legacy),legacy)
+  assert.deepEqual((await raw.query('SELECT caddy_password,install_token,install_token_hash,credential_seal,install_token_expire FROM hosts WHERE id=$1',[legacy.id])).rows[0],legacyBefore,'late rollback/retry never inserts or re-signs its already encrypted fixture')
+  const legacyView=await prisma.host.findUniqueOrThrow({where:{id:legacy.id}})
+  assert.equal(legacyView.caddyPassword,legacy.password);assert.equal(legacyView.installToken,legacy.token);assert.equal(legacyView.installTokenExpire?.toISOString(),legacy.expiresAt)
+  await assert.rejects(prepareLegacy(raw,user.id),/unrecorded fixture/)
+  await assert.rejects(prepareLegacy(raw,user.id,{...legacy,ownerId:user.id+1}),/original host owner/)
+  await assert.rejects(prepareLegacy(raw,user.id,{...legacy,id:2147483647}),/original host record/)
+  await prisma.host.delete({where:{id:legacy.id}})
   const bulk=await prisma.host.createManyAndReturn({data:[{userId:user.id,name:tag+'-bulk',url:'https://8.8.8.8:8443',caddyPassword:'synthetic-bulk'}],include:{user:{select:{id:true,role:true}}}})
   assert.equal(bulk.length,1);assert.equal(bulk[0].caddyPassword,'synthetic-bulk')
   assert.deepEqual(bulk[0].user,{id:user.id,role:'admin'})

@@ -29,6 +29,7 @@ case "$(basename "$old"):$(sha256sum "$old" | awk '{print $1}')" in
   incudal-v1.8.24-linux-amd64.tar.gz:f52c47643dd5cf8abb6e451b878144506034df8a129f0b6671d5953b55ceb52b|incudal-v1.8.24-linux-arm64.tar.gz:a6164061b2673758cf5359f522c50229d18f2bca26530c7fcf86eab157d3ccaa) ;;
   incudal-v1.8.25-linux-amd64.tar.gz:5169386fd6cf3c97b38d284c9d991cdea21259c5a461247128555649ccb83577|incudal-v1.8.25-linux-arm64.tar.gz:ec9364038b90c7acb2235bf74f4bfa2c46d6131842d0a560baf95a002efeaff7) ;;
   incudal-v1.8.26-linux-amd64.tar.gz:5274df8da1b5aefb0b1f36ff0f4ea540e086a25093238b20335184d262efbf81|incudal-v1.8.26-linux-arm64.tar.gz:e39d022919c1a500feae800475b47ef567710d6eb03b98d2c8a03e3d806fbf2a) ;;
+  incudal-v1.8.27-linux-amd64.tar.gz:09f39446bce62a5f94ef42091d934e63d60da37368b5dc4ca8a92262af87ca81|incudal-v1.8.27-linux-arm64.tar.gz:dcdfb77ca71b2ae466c1e6a70a17e1c8acfe499d3e5428e871ce8d79c539feaa) ;;
   *) printf '%s\n' 'Original upgrade baseline identity mismatch.' >&2; exit 1 ;;
 esac
 UPGRADE_DRILL_BASELINE_VERSION=$(tar -xOf "$old" ./version.json | python3 -c 'import json,sys,re; version=json.load(sys.stdin)["version"]; assert re.fullmatch(r"v\d+\.\d+\.\d+", version); print(version)')
@@ -154,7 +155,7 @@ chmod go-w /opt
 install -d -m 755 /tmp/incudal
 cp "$old" "$old.sha256" /tmp/incudal/
 case "$(basename "$old")" in
-  incudal-v1.8.15-linux-*.tar.gz|incudal-v1.8.16-linux-*.tar.gz|incudal-v1.8.17-linux-*.tar.gz|incudal-v1.8.18-linux-*.tar.gz|incudal-v1.8.19-linux-*.tar.gz|incudal-v1.8.20-linux-*.tar.gz|incudal-v1.8.21-linux-*.tar.gz|incudal-v1.8.22-linux-*.tar.gz|incudal-v1.8.23-linux-*.tar.gz|incudal-v1.8.24-linux-*.tar.gz|incudal-v1.8.25-linux-*.tar.gz|incudal-v1.8.26-linux-*.tar.gz) test -s "$old.sig"; cp "$old.sig" /tmp/incudal/ ;;
+  incudal-v1.8.15-linux-*.tar.gz|incudal-v1.8.16-linux-*.tar.gz|incudal-v1.8.17-linux-*.tar.gz|incudal-v1.8.18-linux-*.tar.gz|incudal-v1.8.19-linux-*.tar.gz|incudal-v1.8.20-linux-*.tar.gz|incudal-v1.8.21-linux-*.tar.gz|incudal-v1.8.22-linux-*.tar.gz|incudal-v1.8.23-linux-*.tar.gz|incudal-v1.8.24-linux-*.tar.gz|incudal-v1.8.25-linux-*.tar.gz|incudal-v1.8.26-linux-*.tar.gz|incudal-v1.8.27-linux-*.tar.gz) test -s "$old.sig"; cp "$old.sig" /tmp/incudal/ ;;
 esac
 if [[ "$installer_source" == current ]]; then
   # Bind the new installer to the actual signed candidate, while installing the
@@ -361,7 +362,7 @@ fi
   fi
   /usr/local/libexec/incudal/incudal-online-task seal
 )
-if [[ ( $UPGRADE_DRILL_BASELINE_VERSION == v1.8.18 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.19 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.20 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.21 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.22 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.23 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.24 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.25 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.26 ) && ( $scenario == clean || $scenario == migrated-atomic ) && $installer_source == legacy ]]; then
+if [[ ( $UPGRADE_DRILL_BASELINE_VERSION == v1.8.18 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.19 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.20 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.21 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.22 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.23 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.24 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.25 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.26 || $UPGRADE_DRILL_BASELINE_VERSION == v1.8.27 ) && ( $scenario == clean || $scenario == migrated-atomic ) && $installer_source == legacy ]]; then
   stage=actual-installed-cli-update
   # Deliberately use the ordinary root PATH. The CLI must select the fixed
   # systemd launcher itself; the previous direct-spawn/chown failure cannot be

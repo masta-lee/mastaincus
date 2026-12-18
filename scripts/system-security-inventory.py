@@ -3595,10 +3595,15 @@ def backend_service_policy():
     unit_data=command(['systemctl','show','incudal-backend.service','--property=FragmentPath,DropInPaths'],20)
     unit_fields=dict(line.split('=',1)for line in unit_data.splitlines()if '='in line)
     if unit_fields.get('FragmentPath')!='/etc/systemd/system/incudal-backend.service':raise ValueError('SYSTEM_SECURITY_BACKEND_UNREVIEWED')
-    allowed_dropins=['/etc/systemd/system/incudal-backend.service.d/platform-backup.conf','/etc/systemd/system/incudal-backend.service.d/zz-database-security.conf','/etc/systemd/system/incudal-backend.service.d/local-gateway.conf']
+    host_credentials_dropin='/etc/systemd/system/incudal-backend.service.d/zzzz-host-credentials.conf'
+    allowed_dropins=['/etc/systemd/system/incudal-backend.service.d/platform-backup.conf','/etc/systemd/system/incudal-backend.service.d/zz-database-security.conf','/etc/systemd/system/incudal-backend.service.d/local-gateway.conf',host_credentials_dropin]
     if any(path not in allowed_dropins for path in unit_fields.get('DropInPaths','').split()):raise ValueError('SYSTEM_SECURITY_BACKEND_UNREVIEWED')
     units=[unit_fields['FragmentPath'],*unit_fields.get('DropInPaths','').split()]
     unit_hashes={path:protected_hash(path)for path in units}
+    if host_credentials_dropin in units:
+        expected='[Service]\nEnvironment="NODE_OPTIONS=--import=/usr/local/libexec/incudal/legacy-database-startup.mjs --import=/usr/local/libexec/incudal/host-credentials-runtime/host-credentials-startup.mjs"\n'
+        content=pathlib.Path(host_credentials_dropin).read_text(encoding='utf-8')
+        if content!=expected or hashlib.sha256(content.encode()).hexdigest()!=unit_hashes[host_credentials_dropin]:raise ValueError('SYSTEM_SECURITY_BACKEND_UNREVIEWED')
     expected_start='argv[]=/usr/bin/node '+str(app/'server/dist/app.js')+' ;'
     if expected_start not in values.get('ExecStart','')and 'argv[]=/usr/bin/node /opt/incudal/current/server/dist/app.js ;'not in values.get('ExecStart',''):raise ValueError('SYSTEM_SECURITY_BACKEND_UNREVIEWED')
     if values.get('EnvironmentFiles')not in ['/opt/incudal/.env (ignore_errors=no)','/opt/incudal/.env (ignore_errors=yes)']:raise ValueError('SYSTEM_SECURITY_BACKEND_UNREVIEWED')

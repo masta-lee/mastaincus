@@ -34,9 +34,23 @@ const { Client } = require('pg')
 const baseline = process.env.UPGRADE_DRILL_BASELINE_VERSION
 assert.match(baseline || '', /^v\d+\.\d+\.\d+$/)
 
+async function prepareLegacyHostCredentials(client, ownerId, previous) {
+  if (previous) {
+    assert.equal(previous.ownerId,ownerId,'retry keeps the original host owner')
+    const rows=(await client.query('SELECT id,user_id AS "ownerId",name FROM hosts WHERE id=$1',[previous.id])).rows
+    assert.equal(rows.length,1,'retry requires the original host record')
+    assert.equal(rows[0].ownerId,ownerId);assert.equal(rows[0].name,'legacy-credential-fixture')
+    return previous // Preserve the existing ciphertext, seal, token and expiry; never insert/re-sign it on retry.
+  }
+  assert.equal((await client.query("SELECT 1 FROM hosts WHERE user_id=$1 AND name='legacy-credential-fixture'",[ownerId])).rows.length,0,'cannot adopt an existing unrecorded fixture')
+  const originalPassword=['synthetic','legacy','caddy'].join('-'),originalToken=randomUUID()
+  const row=(await client.query("INSERT INTO hosts(user_id,name,url,caddy_enabled,caddy_username,caddy_password,caddy_port,install_token,install_token_expire,updated_at) VALUES($1,'legacy-credential-fixture','https://8.8.8.8:8443',true,'legacy-caddy-user',$2,8444,$3,NOW()+INTERVAL '1 day',NOW()) RETURNING id,install_token_expire AT TIME ZONE 'UTC' AS expiry",[ownerId,originalPassword,originalToken])).rows[0]
+  return {id:row.id,ownerId,password:originalPassword,token:originalToken,expiresAt:row.expiry.toISOString()}
+}
+
 async function verifyLegacyHostCredentials(state, encryptedAtRest = false) {
   if (!state.hostCredentials) throw Error('LEGACY_HOST_CREDENTIAL_FIXTURE_MISSING')
-  const code = "import {readFileSync,existsSync} from 'node:fs';import {pathToFileURL} from 'node:url';const state=JSON.parse(readFileSync('/root/incudal-legacy-upgrade.json'));const app=process.env.LEGACY_CREDENTIAL_APP;process.argv[1]=app+'/server/dist/app.js';for(const file of ['/usr/local/libexec/incudal/legacy-database-startup.mjs','/usr/local/libexec/incudal/host-credentials-runtime/host-credentials-startup.mjs'])if(existsSync(file))await import(pathToFileURL(file).href+'?credential-read-fixture');const db=await import(pathToFileURL(app+'/server/dist/db/prisma.js').href);const h=await db.prisma.host.findUnique({where:{id:state.hostCredentials.id}});if(h?.caddyPassword!==state.hostCredentials.password||h?.installToken!==state.hostCredentials.token||h?.userId!==state.hostCredentials.ownerId)throw Error('LEGACY_HOST_CREDENTIAL_READ_MISMATCH');const hosts=await import(pathToFileURL(app+'/server/dist/db/hosts.js').href);if(hosts.getHostByIdInternal){const v=await hosts.getHostByIdInternal(h.id);if(v.caddy_password!==state.hostCredentials.password)throw Error('LEGACY_CADDY_CONSUMER_MISMATCH')}if(db.closePrismaDatabase)await db.closePrismaDatabase();else await db.prisma.$disconnect();console.log('PASS original installed DB/Caddy reader retained original credentials');process.exit(0)"
+  const code = "import {readFileSync,existsSync} from 'node:fs';import {pathToFileURL} from 'node:url';const state=JSON.parse(readFileSync('/root/incudal-legacy-upgrade.json'));const app=process.env.LEGACY_CREDENTIAL_APP;process.argv[1]=app+'/server/dist/app.js';for(const file of ['/usr/local/libexec/incudal/legacy-database-startup.mjs','/usr/local/libexec/incudal/host-credentials-runtime/host-credentials-startup.mjs'])if(existsSync(file))await import(pathToFileURL(file).href+'?credential-read-fixture');const db=await import(pathToFileURL(app+'/server/dist/db/prisma.js').href);const h=await db.prisma.host.findUnique({where:{id:state.hostCredentials.id}});if(h?.caddyPassword!==state.hostCredentials.password||h?.installToken!==state.hostCredentials.token||h?.userId!==state.hostCredentials.ownerId||h?.installTokenExpire?.toISOString()!==state.hostCredentials.expiresAt)throw Error('LEGACY_HOST_CREDENTIAL_READ_MISMATCH');const hosts=await import(pathToFileURL(app+'/server/dist/db/hosts.js').href);if(hosts.getHostByIdInternal){const v=await hosts.getHostByIdInternal(h.id);if(v.caddy_password!==state.hostCredentials.password)throw Error('LEGACY_CADDY_CONSUMER_MISMATCH')}if(db.closePrismaDatabase)await db.closePrismaDatabase();else await db.prisma.$disconnect();console.log('PASS original installed DB/Caddy reader retained original credentials');process.exit(0)"
   const output = execFileSync('/usr/bin/node',['--input-type=module','-'],{input:code,env:{...process.env,...env,NODE_ENV:'production',LEGACY_CREDENTIAL_APP:app},encoding:'utf8',maxBuffer:1024*1024,timeout:180000})
   assert.ok(output.includes('PASS original installed DB/Caddy reader'))
   if (encryptedAtRest) {
@@ -245,11 +259,12 @@ if (mode === 'root-rollback-prepare') {
     }
     const applied = (await client.query("SELECT count(*)::int AS n FROM _prisma_migrations WHERE migration_name='20261111170000_instance_renewal_price' AND finished_at IS NOT NULL AND rolled_back_at IS NULL")).rows[0].n
     assert.equal(applied, 1)
-    const originalPassword = ['synthetic','legacy','caddy'].join('-'), originalToken = randomUUID()
-    const credentialHost = (await client.query("INSERT INTO hosts(user_id,name,url,caddy_enabled,caddy_username,caddy_password,caddy_port,install_token,install_token_expire,updated_at) VALUES($1,'legacy-credential-fixture','https://8.8.8.8:8443',true,'legacy-caddy-user',$2,8444,$3,NOW()+INTERVAL '1 day',NOW()) RETURNING id",[admin.id,originalPassword,originalToken])).rows[0]
-    const hostCredentials = {id:credentialHost.id,ownerId:admin.id,password:originalPassword,token:originalToken}
-    await writeFile(stateFile, JSON.stringify({ taskId: task.id, target, applicationVersion, candidateVersion, baseline, original, atomic, oldApp: app, oldComponents: enrollment.components,hostCredentials }), { mode: 0o600 })
-    await verifyLegacyHostCredentials(JSON.parse(await readFile(stateFile)),false)
+    const retry=process.env.UPGRADE_DRILL_RETRY==='true'
+    const previous=retry?JSON.parse(await readFile(stateFile)):undefined
+    if(retry){assert.equal(previous.baseline,baseline);assert.deepEqual(original,previous.original);assert.ok(previous.hostCredentials)}
+    const hostCredentials=await prepareLegacyHostCredentials(client,admin.id,previous?.hostCredentials)
+    await writeFile(stateFile, JSON.stringify({ taskId: task.id, target, applicationVersion, candidateVersion, baseline, original, atomic, oldApp: app, oldComponents: previous?.oldComponents||enrollment.components,hostCredentials }), { mode: 0o600 })
+    await verifyLegacyHostCredentials(JSON.parse(await readFile(stateFile)),retry)
     console.log(`PASS legacy baseline: genuine ${baseline} installed, original 21-file components and controller/network identity recorded`)
   } finally { await client.end() }
 } else if (mode === 'worker') {

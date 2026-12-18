@@ -241,6 +241,12 @@ assert.ok(read('scripts/smoke-legacy-online-upgrade.sh').includes('stage=actual-
   'v18, v19, v20, v21, v22 and v23 baselines must exercise the installed candidate CLI against a real signed release with ordinary PATH and preserved identity')
 
 const cliDrill = read('scripts/smoke-current-cli-online-update.mjs')
+const originalPanelDrill = read('scripts/smoke-legacy-online-upgrade.sh')
+for (const binding of ['incudal-v1.8.27-linux-amd64.tar.gz:09f39446bce62a5f94ef42091d934e63d60da37368b5dc4ca8a92262af87ca81',
+  'incudal-v1.8.27-linux-arm64.tar.gz:dcdfb77ca71b2ae466c1e6a70a17e1c8acfe499d3e5428e871ce8d79c539feaa',
+  'incudal-v1.8.27-linux-*.tar.gz) test -s "$old.sig"', '$UPGRADE_DRILL_BASELINE_VERSION == v1.8.27']) {
+  assert.ok(originalPanelDrill.includes(binding), 'v27 original baseline keeps exact published digest, signature and actual installed CLI: '+binding)
+}
 const cliSourcesDeclaration = cliDrill.match(/^const originalCliSources = Object\.freeze\(\{[\s\S]*?^\}\)/m)?.[0]
 assert.ok(cliSourcesDeclaration && cliDrill.includes('Object.hasOwn(originalCliSources, baselineVersion)') &&
   cliDrill.includes('[baselineSource.slice(0, 12), baselineSource].includes(published.gitCommit)'), 'actual CLI targets must retain exact published versions and source commits')

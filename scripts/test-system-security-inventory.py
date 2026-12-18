@@ -5173,4 +5173,72 @@ class BeforeProposedUpdates(unittest.TestCase):
         with self.assertRaises(ValueError):module.snapshot_redirect_target(source,target,0,None)
 
 
+class HostCredentialBackendPolicy(unittest.TestCase):
+    dropin='/etc/systemd/system/incudal-backend.service.d/zzzz-host-credentials.conf'
+    body='[Service]\nEnvironment="NODE_OPTIONS=--import=/usr/local/libexec/incudal/legacy-database-startup.mjs --import=/usr/local/libexec/incudal/host-credentials-runtime/host-credentials-startup.mjs"\n'
+
+    @contextlib.contextmanager
+    def fixture(self,body=None,dropin=None,overrides=None,changed_hash=False,untrusted=False):
+        import hashlib
+        fragment='/etc/systemd/system/incudal-backend.service'
+        dropin=self.dropin if dropin is None else dropin
+        contents={fragment:'[Service]\n',dropin:self.body if body is None else body}
+        values={'User':'incudal','Group':'incudal','WorkingDirectory':'/opt/incudal',
+            'TimeoutStopUSec':'35min','TimeoutStartUSec':'10min','ExecStop':'',
+            'ExecStart':'argv[]=/usr/bin/node /opt/incudal/server/dist/app.js ;',
+            'EnvironmentFiles':'/opt/incudal/.env (ignore_errors=no)',
+            'Environment':'NODE_ENV=production','DropInPaths':dropin,**(overrides or{})}
+        class FixturePath(pathlib.PurePosixPath):
+            def resolve(self):return self
+            def read_text(self,*args,**kwargs):return contents[str(self)]
+        def command(args,*_):
+            data={'FragmentPath':fragment,'DropInPaths':dropin}if '--property=FragmentPath,DropInPaths'in args else values
+            return '\n'.join(key+'='+value for key,value in data.items())
+        def protected(path,*_):
+            if str(path)==dropin and untrusted:raise ValueError('SYSTEM_SECURITY_UNTRUSTED_PATH')
+            if str(path)==dropin and changed_hash:return 'f'*64
+            return hashlib.sha256(contents[str(path)].encode()).hexdigest()
+        with patch.object(module.pathlib,'Path',FixturePath),patch.object(module,'command',side_effect=command),patch.object(module,'protected_hash',side_effect=protected)as hashes:
+            yield hashes
+
+    def test_exact_root_credential_override_is_part_of_the_original_single_backend_policy(self):
+        import hashlib
+        with self.fixture()as hashes:
+            values,app,units,service_hash=module.backend_service_policy()
+            self.assertEqual(str(app),'/opt/incudal')
+            self.assertEqual(values['User'],'incudal')
+            self.assertEqual(units[self.dropin],hashlib.sha256(self.body.encode()).hexdigest())
+            self.assertEqual(len(service_hash),64)
+            self.assertEqual(hashes.call_count,2)
+
+    def test_actual_installer_dropin_is_accepted_without_rewriting_its_preloads(self):
+        installer=pathlib.Path(__file__).with_name('install-host-credentials-runtime.sh').read_text(encoding='utf-8')
+        marker="cat > /etc/systemd/system/incudal-backend.service.d/zzzz-host-credentials.conf <<'EOF'\n"
+        body=installer.split(marker,1)[1].split('\nEOF',1)[0]+'\n'
+        self.assertEqual(body,self.body)
+        with self.fixture(body=body):self.assertIn(self.dropin,module.backend_service_policy()[2])
+
+    def test_extra_or_reordered_preloads_and_service_commands_are_rejected(self):
+        for body in [self.body+'ExecStartPre=/bin/sh\n',self.body+'Environment=NODE_OPTIONS=--import=/tmp/extra.mjs\n',
+            self.body.replace('legacy-database-startup.mjs','unreviewed-startup.mjs'),
+            self.body.replace('--import=/usr/local/libexec/incudal/legacy-database-startup.mjs ',''),
+            self.body.replace(' --import=/usr/local/libexec/incudal/host-credentials-runtime/host-credentials-startup.mjs',' --import=/tmp/extra.mjs'),
+            self.body.replace('legacy-database-startup.mjs --import=/usr/local/libexec/incudal/host-credentials-runtime/host-credentials-startup.mjs','host-credentials-runtime/host-credentials-startup.mjs --import=/usr/local/libexec/incudal/legacy-database-startup.mjs')]:
+            with self.subTest(body=body),self.fixture(body=body),self.assertRaisesRegex(ValueError,'BACKEND_UNREVIEWED'):module.backend_service_policy()
+
+    def test_unregistered_dropin_is_rejected_before_reading_its_file(self):
+        with self.fixture(dropin='/etc/systemd/system/incudal-backend.service.d/unknown.conf')as hashes:
+            with self.assertRaisesRegex(ValueError,'BACKEND_UNREVIEWED'):module.backend_service_policy()
+            hashes.assert_not_called()
+
+    def test_changed_or_untrusted_file_cannot_be_approved_from_its_text(self):
+        for overrides,error in [({'changed_hash':True},'BACKEND_UNREVIEWED'),({'untrusted':True},'UNTRUSTED_PATH')]:
+            with self.subTest(overrides=overrides),self.fixture(**overrides),self.assertRaisesRegex(ValueError,error):module.backend_service_policy()
+
+    def test_original_backend_role_entry_environment_and_drain_limits_remain_required(self):
+        for values in [{'User':'root'},{'Group':'root'},{'WorkingDirectory':'/tmp/unreviewed'},
+            {'ExecStart':'argv[]=/usr/bin/node /tmp/app.js ;'},{'ExecStop':'argv[]=/bin/sh ;'},
+            {'EnvironmentFiles':'/tmp/unknown.env (ignore_errors=yes)'},{'TimeoutStopUSec':'5s'}]:
+            with self.subTest(values=values),self.fixture(overrides=values),self.assertRaisesRegex(ValueError,'BACKEND_UNREVIEWED|DRAIN_POLICY_REQUIRED'):module.backend_service_policy()
+
 if __name__=='__main__':unittest.main()
