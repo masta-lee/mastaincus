@@ -15,7 +15,7 @@ spec = importlib.util.spec_from_file_location('e03_automatic_worker',
     Path(__file__).with_name('test-runtime-automatic-worker.py'))
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
-WORKER_SHA256 = 'eb29f08aca2388cfb60e77371d0243fdb4c249d150bb8d83ad0a79ab20e220ec'
+WORKER_SHA256 = 'caeebbd2dbf4b04ce70d7bfe9020ce47dd35cbd5cb868060084a0ed2ec92d695'
 LAST_DIAGNOSTIC = {'phase': 'prepare', 'unitBefore': None, 'unitLatest': None}
 
 

@@ -81,4 +81,8 @@ c182候选50307255713最终47成功/8失败/86取消；两个首装及v14 ARM cl
 
 e353两个实际包已独立核每份327仓库原源码、29受影响TypeScript输出、8双架构ELF、root属主/权限、3183实际包内链接及间接解析、完整gzip CRC/tar尾块和原面板/网关签名；错hash/版本/架构/签名负控通过。AMD64为221925726B/dd6013feb1c95de85c43d3d340080548d3d91cdb6b53aa3822114722b403c8fd，ARM64为221320945B/038bef631d60ff0bd56f1e055005fd904cf81530832b280bf34d1372d9211630。资产本身合格不等于38失败已通过，新SHA完整CI/候选/main及正式发行继续核验，旧失败不改绿。
 
+2026-12-19续修：87044f01503d7479b8e7dced3541e833c15c49c9的源码CI50331615743为28成功/1固定诊断来源失败/1构建skip；完整候选50332366452为3成功/1 AMD全套守卫失败/5skip。270原全量仅controller-runtime-lab失败，全部原日志保留。库存源码的精确后端策略更新后，诊断budget名册及test-only native worker/adapter仍固定旧来源。
+
+已补已审完整源码SHA cbc20386cf04e17a2655281ca213b11016ca2af4031b731d75e44668d1c4e9d8，原五份诊断来源保持；native worker固定False规范化438193B/300df5abeebd600fe7b926b7cb373ae6028131cb8ecc1d586532bf2c776147a7，当前True438192B，adapter固定worker caeebbd2dbf4b04ce70d7bfe9020ce47dd35cbd5cb868060084a0ed2ec92d695。仅同一已审源码的单布尔编译变化可用，原模块/函数/闭包/时钟绑定、12请求预算、其余代码/非布尔/未知来源与原始错误保护保持。完整controller/原生163项自然0，9 Windows原生条件skip，完整仓库来源/原Agent输入守卫0。此前本地159项还剩1失败/1错误的日志保留，补齐精确来源后才全过，不隐藏旧失败。
+
 本机数据和原日志：C:/Users/adminuser/.codex/private/payincus/security-audit-20261218。该独立PG收尾必须核PID/目录/端口后正常停止。没有生产OTA、DNS、数据库迁移/恢复、客户/宿主写操作，也没有单独热改网关。正式发行和生产实际生效分别记录。

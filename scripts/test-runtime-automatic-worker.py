@@ -15,8 +15,8 @@ import types
 _DIAGNOSTIC_MODULE_CODE = sys._getframe().f_code
 
 SOURCE = Path('/usr/local/libexec/incudal/system-security-inventory.py')
-BASE_SHA256 = '77d25503fb421ec960a27532af4a66499bf9e8b4a198c62e6c44b74604ba87de'
-BASE_BYTES = 437560
+BASE_SHA256 = '300df5abeebd600fe7b926b7cb373ae6028131cb8ecc1d586532bf2c776147a7'
+BASE_BYTES = 438193
 FLAG = 'AUTOMATIC_RUNTIME_MAINTENANCE_ENABLED'
 SERVICE = 'incudal-system-security.service'
 UNIT = Path('/etc/systemd/system') / SERVICE
