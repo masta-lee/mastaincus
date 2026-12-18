@@ -11,7 +11,8 @@ const repositoryRoot = fileURLToPath(new URL('../', import.meta.url))
 const git = args => execFileSync('git', args, { cwd: repositoryRoot, encoding: 'utf8',
   timeout: 60000, maxBuffer: 8 * 1024 * 1024 }).trim()
 const retainedSources = Object.freeze({ 'v1.0.24': '272580cb85ee18bad8dec424eb56adf5322d6023',
-  'v1.0.25': '34d55aee1485eb8506df378fa32c1f5d33b430d4' })
+  'v1.0.25': '34d55aee1485eb8506df378fa32c1f5d33b430d4',
+  'v1.0.26': '36703efd2be965226f2045c159ff614a8a434880' })
 export const formalAgentBuildInputs = Object.freeze(['agent', 'scripts/agent-package-signature.mjs',
   'scripts/prepare-incus-compat.mjs', 'scripts/download-ci-artifact.mjs',
   'scripts/build-incus-sysinfo-compat.py', 'scripts/incus-security-modules.py',

@@ -1,6 +1,6 @@
 # 2026-12-18 安全审计与换址修复
 
-本批在独立分支 codex/security-audit-20261218 完成源码修改，面板目标 v1.8.28，Agent维持原v1.0.26。起点为main 1c0514852e66f7b20e35e13340dcec8e3b01baeb / 正式v1.8.27。Owner明确要求修好换IP问题、检查安全修复后一起发行，由owner自行在主控更新。本地验证已完成；源码Git/同SHA CI/main、双架构完整候选、正式发行及公开资产尚待，后续在本文件追加真实终态。
+本批在独立分支 codex/security-audit-20261218 完成源码修改，面板目标 v1.8.29，Agent维持原v1.0.26。起点为main 1c0514852e66f7b20e35e13340dcec8e3b01baeb / 正式v1.8.27。Owner明确要求修好换IP问题、检查安全修复后一起发行，由owner自行在主控更新。本地验证已完成；源码Git/同SHA CI/main、双架构完整候选、正式发行及公开资产尚待，后续在本文件追加真实终态。
 
 原报告 C:/payincus/SECURITY-AUDIT-2026-12-18.md 审计的是旧v1.8.17财务工作区。原材料、旧工作区修改及历史发行证据保留，本批逐项对照最新main。
 
@@ -102,5 +102,13 @@ e353两个实际包已独立核每份327仓库原源码、29受影响TypeScript�
 候选50355280521现107成功/2首装失败/其余在途；两首装正常安装、数据库准入、真实runtime自然定时/完整激活、shared PG不重启、持有恢复不启动、坏完成回执拒绝及配置/身份/财务保持均通过。之后旧格式完整数据库/可读SQL/大对象归档演练在verifyDatabaseBackup失败：显式allowLegacy的独立旧归档没有hosts表，却继承了现场新主控Host marker要求。源码原调用者仅内部旧格式演练使用true，正常备份默认false，恢复原档由已认证manifest/finance marker决定。
 
 仅对显式旧格式验证不读取/套用现场新Host marker；归档内已有Host seal仍逐行验证，非空Auth seal不能当作未认证旧档，完整原表/行/金额/大对象指纹先比较，正常当前版本备份继续按现场marker强制Host seal。新增执行真实verifyDatabaseBackup函数的8组合守卫，核当前/旧格式、非空Auth保护、create→restore→compare→seals→drop顺序与完整清理；原备份守卫、server类型/构建通过。原两首装失败及在途旧worker结果继续保留，以后续新SHA重新完整核，不把runtime成功或资产通过当作首装/正式发行通过。
+
+## 正式v28来源拒绝与v29顺延
+
+f77f6fb0的分支CI50366042483与mainCI50373716481最终各30/30成功，原生SSH50366042349为11/11。完整候选50366019746 attempt2为141成功/1预期skip，独立30条分页核142唯一job终态，92原面板/42原Agent/双首装全部通过；原两个候选和一个main检出github.com:443三次失败的完整job日志及首轮全部状态保留，同SHA仅重跑失败项后成功。整体ZIP读取的HTTP2 stream CANCEL单列，不影响已保全的失败job与终态。
+
+正式v1.8.28标签297cd08efe97d0d7814792f2f2f8ec39b39e483e固定f77f6fb0，源main与实际候选已核。正式50381137518在正式Agent目标校验阶段拒绝：本轮只更新面板、原Agent26来源为36703efd2be965226f2045c159ff614a8a434880，但retainedSources仅登记24/25；同来源初次发行26未经过此复用分支，普通候选也没有调用正式目标分支。原Agent17正式失败完整日志及全部job快照保留，取消旧来源余量。v28没有创建公开Release、没有生产OTA，原tag保持，不移动或覆盖。
+
+仅补原Agent26的精确公开来源，继续强制真实远端不可变tag、publisher source、11个Go/兼容构建输入逐项相同、签名/大小/普通文件和实际ELF/监督器校验。增加26的正常/annotated/原对象缺失回读及11输入变化、错tag/移动tag负控，未知将来producer的原分支保留。实际Git原26标签/11输入复用核验通过。面板版本顺延v1.8.29，Agent仍v1.0.26；原28失败与原正式资产不覆盖。v29双端/后端构建、两端类型、路由/三语/dist边界、来源名册及正负控全部通过。用原公开26四ELF和publisher完整运行prepareFormalAgentPreview，原远端tag/原签名、真实11构建输入及监督器校验通过。新SHA CI/main、完整候选、正式v29和公开资产继续核验。
 
 本机数据和原日志：C:/Users/adminuser/.codex/private/payincus/security-audit-20261218。该独立PG收尾必须核PID/目录/端口后正常停止。没有生产OTA、DNS、数据库迁移/恢复、客户/宿主写操作，也没有单独热改网关。正式发行和生产实际生效分别记录。

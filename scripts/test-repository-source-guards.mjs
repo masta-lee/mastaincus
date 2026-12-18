@@ -148,13 +148,13 @@ assert.throws(() => verifyFormalAgentPublisherSource('v1.0.24', retainedAgentSou
   formalAgentGit({ tagSource: 'b'.repeat(40) }).execute), /immutable Agent tag/)
 assert.throws(() => verifyFormalAgentPublisherSource('v1.0.24', panelValidationSource, panelValidationSource,
   formalAgentGit({ tagSource: panelValidationSource }).execute), /retained Agent tag must not move/)
-assert.throws(() => verifyFormalAgentPublisherSource('v1.0.26', retainedAgentSource, panelValidationSource,
+assert.throws(() => verifyFormalAgentPublisherSource('v1.0.27', retainedAgentSource, panelValidationSource,
   formalAgentGit().execute), /explicitly retained/)
 assert.throws(() => verifyFormalAgentPublisherSource('v1.0.24', retainedAgentSource, panelValidationSource,
   formalAgentGit({ invalidHash: true }).execute))
 assert.throws(() => verifyFormalAgentPublisherSource('v1.0.24', retainedAgentSource, panelValidationSource,
   formalAgentGit({ missingObject: true, failedFetch: true }).execute), /read failed/)
-assert.equal(verifyFormalAgentPublisherSource('v1.0.26', panelValidationSource, panelValidationSource,
+assert.equal(verifyFormalAgentPublisherSource('v1.0.27', panelValidationSource, panelValidationSource,
   formalAgentGit({ tagSource: panelValidationSource }).execute).reusedPublishedAgent, false)
 const retainedAgent25Source = '34d55aee1485eb8506df378fa32c1f5d33b430d4'
 for (const options of [{}, { annotated: true }, { missingObject: true }]) {
@@ -172,6 +172,20 @@ assert.throws(() => verifyFormalAgentPublisherSource('v1.0.25', retainedAgent25S
   formalAgentGit({ tagSource: 'b'.repeat(40) }).execute), /immutable Agent tag/)
 assert.throws(() => verifyFormalAgentPublisherSource('v1.0.25', panelValidationSource, panelValidationSource,
   formalAgentGit({ tagSource: panelValidationSource }).execute), /retained Agent tag must not move/)
+const retainedAgent26Source = '36703efd2be965226f2045c159ff614a8a434880'
+for (const options of [{}, { annotated: true }, { missingObject: true }]) {
+  const fake=formalAgentGit({...options,publisherSource:retainedAgent26Source})
+  const proof=verifyFormalAgentPublisherSource('v1.0.26',retainedAgent26Source,panelValidationSource,fake.execute)
+  assert.equal(proof.sourceCommit,retainedAgent26Source);assert.equal(proof.validationSourceCommit,panelValidationSource)
+  assert.equal(proof.reusedPublishedAgent,true);assert.equal(proof.unchangedBuildInputs,formalAgentBuildInputs.length)
+}
+for (const path of formalAgentBuildInputs) assert.throws(() =>
+  verifyFormalAgentPublisherSource('v1.0.26',retainedAgent26Source,panelValidationSource,
+    formalAgentGit({publisherSource:retainedAgent26Source,changedInput:path}).execute),/published Agent build input changed/)
+assert.throws(()=>verifyFormalAgentPublisherSource('v1.0.26',retainedAgent26Source,panelValidationSource,
+  formalAgentGit({tagSource:'b'.repeat(40)}).execute),/immutable Agent tag/)
+assert.throws(()=>verifyFormalAgentPublisherSource('v1.0.26',panelValidationSource,panelValidationSource,
+  formalAgentGit({tagSource:panelValidationSource}).execute),/retained Agent tag must not move/)
 console.log('Formal Agent provenance passed: immutable tag, unchanged Go/compatibility inputs, truthful source and rejection controls')
 const nativeAgentMatrix = workflow.slice(workflow.indexOf('  legacy-agent-upgrade:'), workflow.indexOf('  fresh-install:'))
 const excludedEmptyLockVersions = [...nativeAgentMatrix.matchAll(/- baseline_version: (v1\.0\.\d+)\r?\n            scenario: empty-lock/g)].map(match => match[1])
