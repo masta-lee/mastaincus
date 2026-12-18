@@ -58,8 +58,9 @@ export async function recordHostAddressObservation(event: Omit<Event, 'retryAt' 
     if (automaticIpv4) {
       if (observation.ipv4State === 'unconfirmed') { state.observedIp = null; state.candidateIp = null; state.status = 'pending'; state.error = 'IP_ADDRESS_UNCONFIRMED' }
       else if (observation.ipv4) {
+        const newCandidate = state.observedIp !== observation.ipv4 || state.candidateIp !== observation.ipv4
         state.observedIp = observation.ipv4; state.candidateIp = observation.ipv4
-        if (ipv4Changed || state.error === 'IP_ADDRESS_UNCONFIRMED') { state.nextCheckAt = new Date(0).toISOString(); state.status = 'pending'; state.error = null; state.retryAttempts = 0 }
+        if ((ipv4Changed && newCandidate) || state.error === 'IP_ADDRESS_UNCONFIRMED') { state.nextCheckAt = new Date(0).toISOString(); state.status = 'pending'; state.error = null; state.retryAttempts = 0 }
       }
     }
     const automaticIpv6 = host.ipv6Mode === 3 && !host.ipv6Subnet

@@ -65,6 +65,8 @@ const EXCLUDED_FROM_SUITE = new Map([
   ['test:storage-security-dns', 'requires disposable HTTP listener; actual DNS rebinding rejection and zero private-target credentials'],
   ['test:host-alerts-integration', 'requires empty disposable local PostgreSQL; real durable outage events/cursors, batch/recovery/reminder/failure and destination authorization with intercepted Telegram transport'],
   ['test:authentication-integrity', 'requires empty disposable local PostgreSQL; real authenticated source, tampering, concurrency, ciphertext migration and cascade regression'],
+  ['test:host-credential-integrity', 'requires empty disposable local *_pool_test PostgreSQL; original Caddy/install tokens, ciphertext and keyed lookup, host seals, tamper/restart and guarded staging conversion'],
+  ['test:security-audit-http', 'requires empty disposable local *_pool_test PostgreSQL and loopback HTTP; real config/export/plan/certificate/four ticket routes with isolated provider and no external messaging'],
   ['test:oauth-integrity', 'requires empty disposable local PostgreSQL; real authenticated source, tampering, concurrency, ciphertext migration and cascade regression'],
   ['test:authentication-functional', 'requires empty disposable local PostgreSQL; real authenticated source, tampering, concurrency, ciphertext migration and cascade regression'],
 

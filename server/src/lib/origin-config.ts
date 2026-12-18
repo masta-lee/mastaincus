@@ -7,7 +7,9 @@ function parseOriginList(value: string | undefined): string[] {
 
 export function normalizeOrigin(origin: string): string | null {
   try {
-    return new URL(origin).origin
+    const url = new URL(origin)
+    if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password || url.origin === 'null') return null
+    return url.origin
   } catch {
     return null
   }

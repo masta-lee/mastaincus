@@ -179,6 +179,8 @@ ExecStartPre=+/usr/bin/bash -lc 'if [ ! -e /var/lib/incudal-backup/recovery-hold
 Environment=NODE_OPTIONS=--import=/usr/local/libexec/incudal/legacy-database-startup.mjs
 EOF
   chmod 0644 /etc/systemd/system/incudal-backend.service.d/zz-database-security.conf
+  [[ -f "$root/scripts/install-host-credentials-runtime.sh" && ! -L "$root/scripts/install-host-credentials-runtime.sh" && $(stat -c '%u:%h' "$root/scripts/install-host-credentials-runtime.sh") == 0:1 && -z $(find "$root/scripts/install-host-credentials-runtime.sh" -perm /022 -print -quit) ]] || exit 1
+  /usr/bin/bash "$root/scripts/install-host-credentials-runtime.sh"
 fi
 cat > /etc/systemd/system/incudal-recovery-supervisor.service <<'EOF'
 [Unit]

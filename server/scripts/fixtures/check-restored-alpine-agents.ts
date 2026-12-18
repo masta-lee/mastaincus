@@ -7,7 +7,7 @@ import { closePrismaDatabase } from '../../src/db/prisma.js'
 
 async function main() {
   const url = new URL(process.env.DATABASE_URL || '')
-  if (url.hostname !== '127.0.0.1' || url.port !== '55453' || !new RegExp('^/ip_roundtrip_[a-f0-9]{32}$').test(url.pathname))
+  if (url.hostname !== '127.0.0.1' || !['55453','55454'].includes(url.port) || !new RegExp('^/ip_roundtrip_[a-f0-9]{32}$').test(url.pathname))
     throw Error('RESTORED_AGENT_DATABASE_NOT_ISOLATED')
   let input = ''
   for await (const chunk of process.stdin) {

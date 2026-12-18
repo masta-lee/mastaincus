@@ -771,6 +771,8 @@ model Host {
   sysctlConfig        String?      @map("sysctl_config") // 自定义内核参数
   // 安装流程
   installToken        String?      @unique @map("install_token")
+  installTokenHash    String?      @unique @map("install_token_hash")
+  credentialSeal      String?      @map("credential_seal")
   installTokenExpire  DateTime?    @map("install_token_expire")
   isInstalled         Boolean      @default(false) @map("is_installed")
   installPending      Boolean      @default(false) @map("install_pending")

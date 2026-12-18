@@ -1,6 +1,7 @@
 import { getSystemConfig } from '../db/system-config.js'
 import { sanitizeTokensInString } from './log-sanitizer.js'
 import { assertSafeHttpUrl, safeFetch } from './outbound-security.js'
+import { readBoundedResponse } from './bounded-response.js'
 
 export type LskyApiVersion = 'v1' | 'v2'
 const LSKY_UPLOAD_TIMEOUT_MS = 60_000
@@ -8,6 +9,16 @@ const LSKY_DELETE_TIMEOUT_MS = 15_000
 const LSKY_GROUP_TIMEOUT_MS = 15_000
 const LSKY_STORAGE_CACHE_TTL_MS = 5 * 60_000
 const lskyStorageIdCache = new Map<string, { storageId: string; fetchedAt: number }>()
+async function readLskyResponse(response: Response): Promise<string> {
+  const limit = 1024 * 1024
+  if (Number(response.headers.get('content-length') || '0') > limit) {
+    await response.body?.cancel().catch(() => undefined)
+    throw new Error('Lsky response is too large')
+  }
+  if (!response.body) return ''
+  try { return await readBoundedResponse(response.body as any, limit) }
+  catch { await response.body.cancel().catch(() => undefined); throw new Error('Lsky response could not be read within its size and time limits') }
+}
 const ALLOWED_LSKY_IMAGE_MIME_TYPES = new Set([
   'image/jpeg',
   'image/png',
@@ -214,7 +225,7 @@ async function fetchLskyDefaultStorageId(config: TicketImageLskyConfig): Promise
     headers: buildLskyAuthHeaders(config.token)
   }, 'Lsky API URL')
 
-  const responseText = await response.text()
+  const responseText = await readLskyResponse(response)
   const payload: any = parseJsonResponse(responseText)
 
   if (!response.ok || payload?.status === false) {
@@ -304,7 +315,7 @@ export async function uploadTicketImageToLsky(
     body: formData
   }, 'Lsky API URL')
 
-  const responseText = await response.text()
+  const responseText = await readLskyResponse(response)
   const payload: any = parseJsonResponse(responseText)
 
   if (!payload) {
@@ -421,7 +432,7 @@ export async function deleteTicketImageFromLsky(providerVersion: string, provide
         : buildLskyAuthHeaders(config.token),
       body: apiVersion === 'v2' ? JSON.stringify([numericId]) : undefined
     }, 'Lsky API URL')
-    const responseText = await response.text()
+    const responseText = await readLskyResponse(response)
     const payload: any = parseJsonResponse(responseText)
 
     if (!response.ok || payload?.status === false) {

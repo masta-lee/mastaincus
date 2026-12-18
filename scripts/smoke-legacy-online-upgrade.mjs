@@ -2,7 +2,7 @@
 // filesystem, systemd, migration, helper installation and health checks.
 // Only the not-yet-published candidate Release HTTP response is local.
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { readFile, writeFile, realpath, lstat, open } from 'node:fs/promises'
 import { constants as fileFlags } from 'node:fs'
@@ -33,6 +33,24 @@ const identities = ['/var/lib/incudal-gateway-controller/signing.pem', '/var/lib
 const { Client } = require('pg')
 const baseline = process.env.UPGRADE_DRILL_BASELINE_VERSION
 assert.match(baseline || '', /^v\d+\.\d+\.\d+$/)
+
+async function verifyLegacyHostCredentials(state, encryptedAtRest = false) {
+  if (!state.hostCredentials) throw Error('LEGACY_HOST_CREDENTIAL_FIXTURE_MISSING')
+  const code = "import {readFileSync,existsSync} from 'node:fs';import {pathToFileURL} from 'node:url';const state=JSON.parse(readFileSync('/root/incudal-legacy-upgrade.json'));const app=process.env.LEGACY_CREDENTIAL_APP;process.argv[1]=app+'/server/dist/app.js';for(const file of ['/usr/local/libexec/incudal/legacy-database-startup.mjs','/usr/local/libexec/incudal/host-credentials-runtime/host-credentials-startup.mjs'])if(existsSync(file))await import(pathToFileURL(file).href+'?credential-read-fixture');const db=await import(pathToFileURL(app+'/server/dist/db/prisma.js').href);const h=await db.prisma.host.findUnique({where:{id:state.hostCredentials.id}});if(h?.caddyPassword!==state.hostCredentials.password||h?.installToken!==state.hostCredentials.token||h?.userId!==state.hostCredentials.ownerId)throw Error('LEGACY_HOST_CREDENTIAL_READ_MISMATCH');const hosts=await import(pathToFileURL(app+'/server/dist/db/hosts.js').href);if(hosts.getHostByIdInternal){const v=await hosts.getHostByIdInternal(h.id);if(v.caddy_password!==state.hostCredentials.password)throw Error('LEGACY_CADDY_CONSUMER_MISMATCH')}if(db.closePrismaDatabase)await db.closePrismaDatabase();else await db.prisma.$disconnect();console.log('PASS original installed DB/Caddy reader retained original credentials');process.exit(0)"
+  const output = execFileSync('/usr/bin/node',['--input-type=module','-'],{input:code,env:{...process.env,...env,NODE_ENV:'production',LEGACY_CREDENTIAL_APP:app},encoding:'utf8',maxBuffer:1024*1024,timeout:180000})
+  assert.ok(output.includes('PASS original installed DB/Caddy reader'))
+  if (encryptedAtRest) {
+    const unit = execFileSync('/usr/bin/systemctl',['show','incudal-backend.service','-p','Environment','--value'],{encoding:'utf8'})
+    assert.ok(unit.includes('host-credentials-runtime/host-credentials-startup.mjs'),'actual backend unit retains the protected preload')
+    const client=new Client({connectionString:env.DATABASE_URL});await client.connect()
+    try {
+      const row=(await client.query('SELECT caddy_password,install_token,install_token_hash,credential_seal FROM hosts WHERE id=$1',[state.hostCredentials.id])).rows[0]
+      assert.notEqual(row.caddy_password,state.hostCredentials.password);assert.notEqual(row.install_token,state.hostCredentials.token)
+      assert.match(row.credential_seal,/^[a-f0-9]{64}$/);assert.match(row.install_token_hash,/^[a-f0-9]{64}$/)
+    } finally { await client.end() }
+  }
+  console.log('PASS original installed credential/Caddy reader and '+(encryptedAtRest?'protected storage after genuine upgrade/rollback':'legacy plaintext fixture before the original worker'))
+}
 
 async function verifyRootLauncherGitGate() {
   const sourcePath=app+'/deploy/incudal-online-task.sh.example',helperPath='/usr/local/libexec/incudal/incudal-online-task'
@@ -227,7 +245,11 @@ if (mode === 'root-rollback-prepare') {
     }
     const applied = (await client.query("SELECT count(*)::int AS n FROM _prisma_migrations WHERE migration_name='20261111170000_instance_renewal_price' AND finished_at IS NOT NULL AND rolled_back_at IS NULL")).rows[0].n
     assert.equal(applied, 1)
-    await writeFile(stateFile, JSON.stringify({ taskId: task.id, target, applicationVersion, candidateVersion, baseline, original, atomic, oldApp: app, oldComponents: enrollment.components }), { mode: 0o600 })
+    const originalPassword = ['synthetic','legacy','caddy'].join('-'), originalToken = randomUUID()
+    const credentialHost = (await client.query("INSERT INTO hosts(user_id,name,url,caddy_enabled,caddy_username,caddy_password,caddy_port,install_token,install_token_expire,updated_at) VALUES($1,'legacy-credential-fixture','https://8.8.8.8:8443',true,'legacy-caddy-user',$2,8444,$3,NOW()+INTERVAL '1 day',NOW()) RETURNING id",[admin.id,originalPassword,originalToken])).rows[0]
+    const hostCredentials = {id:credentialHost.id,ownerId:admin.id,password:originalPassword,token:originalToken}
+    await writeFile(stateFile, JSON.stringify({ taskId: task.id, target, applicationVersion, candidateVersion, baseline, original, atomic, oldApp: app, oldComponents: enrollment.components,hostCredentials }), { mode: 0o600 })
+    await verifyLegacyHostCredentials(JSON.parse(await readFile(stateFile)),false)
     console.log(`PASS legacy baseline: genuine ${baseline} installed, original 21-file components and controller/network identity recorded`)
   } finally { await client.end() }
 } else if (mode === 'worker') {
@@ -276,6 +298,7 @@ if (mode === 'root-rollback-prepare') {
     assert.ok(Object.values(enrollment.components).every(component => component.version === state.baseline.slice(1)))
     await exec('python3', ['-I', '-B', app + '/scripts/enroll-gateway-controller.py', '--verify'])
     await exec('systemctl', ['is-active', '--quiet', 'incudal-backend'])
+    await verifyLegacyHostCredentials(state,true)
     console.log('PASS actual old worker recovered after post-install failure: old runtime and component enrollment restored, original identities preserved')
   } finally { await client.end() }
 } else {
@@ -302,6 +325,7 @@ if (mode === 'root-rollback-prepare') {
     await exec('systemctl', ['is-enabled', '--quiet', 'incudal-time-sync.timer'])
     const { stdout } = await exec('curl', ['-fsS', '--max-time', '5', 'http://127.0.0.1:3001/api/health'])
     assert.equal(JSON.parse(stdout).status, 'ok')
+    await verifyLegacyHostCredentials(state,true)
     console.log(`PASS genuine ${state.baseline} worker -> new complete archive -> original identities preserved -> migrations/helpers/clock installed -> one healthy backend; candidate HTTP transport was local`)
   } finally { await client.end() }
 }

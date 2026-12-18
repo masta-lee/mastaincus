@@ -1,0 +1,51 @@
+# 2026-12-18 安全审计与换址修复
+
+本批在独立分支 codex/security-audit-20261218 完成源码修改，面板目标 v1.8.28，Agent维持原v1.0.26。起点为main 1c0514852e66f7b20e35e13340dcec8e3b01baeb / 正式v1.8.27。Owner明确要求修好换IP问题、检查安全修复后一起发行，由owner自行在主控更新。本地验证已完成；源码Git/同SHA CI/main、双架构完整候选、正式发行及公开资产尚待，后续在本文件追加真实终态。
+
+原报告 C:/payincus/SECURITY-AUDIT-2026-12-18.md 审计的是旧v1.8.17财务工作区。原材料、旧工作区修改及历史发行证据保留，本批逐项对照最新main。
+
+## 换IP现场与根因
+
+05:43 UTC只读核验主控server v1.8.27，唯一业务后端PID841282/active，Agent26在线；另有独立网关控制台，属于独立角色。chuncheon-amd-8（#254）的受信新IPv4为152.69.239.172，数据库用于确认转发的地址仍为152.67.202.192。客户#111数据库状态running，本次没有通过失联WG取得远端实例实时状态，不能替代客户连接验收。
+
+05:51 UTC原peer仍为152.67.202.192:37574，原AllowedIPs 10.253.240.242/32保持。37574是WG已认证运行端点中的原公网UDP端口，本次未声称已读到宿主本地ListenPort。安装网关文件120744字节/SHA256 7d63680e3c8e097c05f7a79e3c39f17314ba5dfda6291f0227d95095384ab069，与v1.8.27源码完全一致；实际255条peer_status回执全部漏listenPort，却宣告支持端点恢复。主控换址无法取得端口，误报IP_GATEWAY_UPGRADE_REQUIRED。同一新IP周期上报还反复清除失败/退避，使页面在等待与失败间切换。
+
+修复实际返回原端点端口，区分缺字段与暂时无端点；相同候选保留失败与退避。收到合法端口后，对旧升级失败做一次完整安全复核，及时续接，不清门禁。原节点/密钥/管理地址、握手与客户公网SSH身份和转发确认继续强制。真实PG/HMAC/HTTP的重复上报、旧失败立即续接、原peer重连、IPv4冲突/退避和IPv6增删回归通过；生产尚未应用本批源码。
+
+## 原审计逐项处理
+
+| 编号 | 修复及证据 |
+| --- | --- |
+| H-01 | 单图按owner要求2MiB，6张/12MiB，13MiB真实multipart wire、256KiB文本、全局/用户名额；逐块检查，不再toBuffer聚合300MiB。历史图片保留50MiB上限，8全局/6每用户的流式代理及15秒期限，Lsky响应限1MiB。满额/超量/未知字段/声明和chunked字节/后续正常上传、四个工单写入口、真实历史代理及取消通过。 |
+| M-01 | API仅允许服务端面板证书路径；受信历史release路径回退保留，读取禁止设备/链接/异常权限，64KiB上限。普通宿主连接期复核公网地址，已登记管理私网保留。真实schema拒绝、路径/大小/设备/链接守卫、原安装会话/维护/客户保护通过；POSIX权限在Linux CI另核。 |
+| M-02 | 保存、公开返回和前端共享配置同时限制HTTP(S)、无凭据/控制字符；覆盖首页、侧栏和Dashboard的既有消费者。真实配置批次原子拒绝、正常保存、旧恶意值隐藏及前端边界通过。 |
+| M-03 | 日志/财务共享CSV编码，中和公式及控制/空白前缀，保持正常负金额、数字、日期和CSV结构。真实审计和财务CSV导出按独立CSV解析核字面值/负金额，权限负控通过。 |
+| M-04 | 补IPv4-compatible、NAT64、6to4、site-local和保留网段，保留公网IPv6及mapped公网IPv4。预解析/所有DNS记录/连接期复核、真实SDK与DNS rebinding零私网请求通过；不作用于已登记私有Incus/WG管理通道。 |
+| M-05 | Caddy密码和原安装UUID以同ENCRYPTION_KEY AES-GCM保存，安装票据HMAC查找；独立Host v1 seal覆盖凭据、所有者、期限、安装状态和证书下载门禁。Prisma向原消费者投影原值，原grant摘要/票据/身份不换。一次受控迁移/防篡改/错key/缺seal/重启/原安装会话/一千宿主/受保护staging及混合加密恢复通过。旧原worker/实际回退读取另由同来源双架构候选核。 |
+| L-01 | 真实魔数/格式与8192边长、16Mi像素检查，PNG/GIF/WebP、伪造内容/类型错配/尺寸负控通过，不作全图解码。 |
+| L-02 | Origin仅接受HTTP(S)、无凭据、非null源；无有效生产源继续关闭。原及新增CORS守卫通过。 |
+| L-03 | 未购浏览者限制未发布方案与私密托管资料；所有者/管理员方案管理、已购客户的原详情及封禁规则保持。真实公开/私有/未购/已购/owner/admin HTTP与前端类型/路由通过。 |
+| L-04 | install.sh/cert/install-config路径票据统一脱敏，原引导协议保留；默认双端Nginx已有access_log off。原及新增日志守卫通过。 |
+| L-05 | semver 5/6/7各自主版本补丁更新，ali-oss保留。生产audit为0告警（538依赖）；实际S3/WebDAV/连接期DNS传输通过。 |
+| L-06 | 当前script CSP已无unsafe-inline，双端Nginx有HSTS；style inline为Vue/Tailwind正常兼容。短access token/HttpOnly refresh保持，localStorage为剩余纵深限制，不冒充独立确认漏洞，不扩大鉴权重构。三语/深浅/两宽度Chrome与inline script拒绝通过。 |
+
+## 凭据格式与旧版兼容
+
+新250迁移仅添加可空install_token_hash、credential_seal及唯一索引；原认证/金额v1字段集和authentication_integrity_seals格式不改。Host凭据签名在原事务守卫内，保持Host FOR NO KEY UPDATE，客户FK key-share不会阻塞普通Host更新。原Caddy值、原安装UUID和到期在解密投影中保持；数据库只保留密文/查找摘要。
+
+首次迁移需要受信发行安装证明或专用隔离测试授权；先保存HMAC原字段inventory，再事务迁移、写仓库外finance marker。之后未知/缺失seal、损坏密文、错key和安装门禁篡改均拒绝，不重新签未知记录。首次保护不能追溯证明升级前未受保护字段从未被改动。
+
+包内root安装独立完整文件清单/权限保护的兼容runtime，避免旧安装器覆盖原database-compat-runtime影响回退。窄范围只别名数据库客户端、原认证/财务v1库与Prisma类，保留原入口、worker、业务路由和单Node；Node同步/异步hook兼容边界均受约束。真实原旧包worker在两个架构测试正常升级、已迁移状态及后半程故障回退再升级；增v1.8.27八场景，总92面板场景。每阶段保存原Caddy/安装票据fixture，通过实际旧SDK读取及backend unit保护核对原值/密文。候选原worker流程尚未终态，不提前称此项通过。
+
+OSS先认证完整原档、旧seal与原密钥，再在一次性staging迁移凭据/核host seal/补baseline。live DB不能借用staging授权；原管理、Agent、客户和账目不变，未来备份到旧面板仍按manifest版本门槛拒绝。真实云OSS/A整机失联/公网DNS/72小时及原B1/ARM/hold/OCIWorker缺口继续单列。
+
+## 本地结果与失败保留
+
+- 全量270逐项执行，原267通过/3失败，65分44秒。原Windows临时文件原子替换失败未改产品代码，后续同代码补验通过；两个旧结构守卫分别补新可选Host模块的无Host v1夹具和新的2MiB限制来源。四项补验全部通过，原日志不改绿。最后类型、双端/后端构建、三语/路由/边界及lint通过：0 errors/原664 warnings。
+- 独立PG16.14/127.0.0.1:55454/security_audit_pool_test已实际应用250迁移。真实配置/导出/四工单/原安装/鉴权/2FA/OAuth、S3/WebDAV/DNS与客户保护通过。
+- Host加密全流程和一千宿主真实PG：8并发创建14,651ms、更新16,042ms；全部有效sealed/online，客户FK key-share不阻塞，钱包保持。原无字段版本的首次数据门槛与缺seal拒绝不放宽。
+- 混合3.24/Agent25与3.25/Agent26真实pg_dump、GCM档、解密、pg_restore、原密钥、两Agent新进程签名及原客户UUID/网络/配额/价格/期限/余额/WG/SSH记录通过；新增Caddy/安装票据密文与原值核验通过，传输为本地档，不是云OSS。
+- Chrome实际2MiB含/不含边界、12组三语主题/宽度Uploader、禁用/增删/对象URL清理，24组双端CSP/登录/加载/失败恢复通过。
+- 保留开发错误及纠正：multipart替换payload会被插件raw读取绕过，现观察原流、不分流；超大声明正文允许TCP在读到413前关闭，但必须服务端真实拒绝，正常请求不能reset。流式超量在已发送头后取消，测试核真实producer停止/reader释放，不伪造502。内部清理abort与真实超时已区分。新增混合夹具创建finance baseline后未清理导致后续异key被正确拒绝，已收紧空数据门槛并清理夹具baseline。原测试失败与本地日志留在仓库外私密目录/被忽略logs，不提交。
+
+本机数据和原日志：C:/Users/adminuser/.codex/private/payincus/security-audit-20261218。该独立PG收尾必须核PID/目录/端口后正常停止。没有生产OTA、DNS、数据库迁移/恢复、客户/宿主写操作，也没有单独热改网关。正式发行和生产实际生效分别记录。

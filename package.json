@@ -1,6 +1,6 @@
 {
   "name": "payincus",
-  "version": "1.8.27",
+  "version": "1.8.28",
   "description": "PayIncus commercial Incus platform",
   "type": "module",
   "private": true,
@@ -92,6 +92,7 @@
     "pnpm --filter server test:review-locale-messages",
     "pnpm --filter server test:onboarding-gateway-endpoint",
     "pnpm --filter server test:onboarding-peer-allocation",
+    "pnpm --filter server test:onboarding-peer-endpoints",
     "pnpm --filter server test:onboarding-maintenance-errors",
     "pnpm --filter server test:onboarding-ssh-scan",
     "pnpm --filter server test:billing-expiry-enforcement",
@@ -198,6 +199,7 @@
     "pnpm --filter server test:ssh-key-route-id-guards",
     "pnpm --filter server test:transfer-query-guards",
     "pnpm --filter server test:ticket-image-security",
+    "pnpm --filter server test:ticket-attachment-budget",
     "pnpm --filter server test:port-mapping-safety",
     "pnpm --filter server test:nat-ipv4-allocation-guards",
     "pnpm --filter server test:proxy-site-route-id-guards",
@@ -305,6 +307,8 @@
     "pnpm --filter server test:gateway-dns-convergence",
     "pnpm --filter server test:gateway-domain-guards",
     "pnpm --filter server test:security-repair-guards",
+    "pnpm --filter server test:security-audit-boundaries",
+    "pnpm --filter server test:host-credential-runtime",
     "pnpm --filter server test:ci-artifact-download",
     "pnpm --filter server test:publisher-installer-signatures",
     "pnpm --filter server test:system-security-planner",
@@ -368,7 +372,10 @@
       "source-map-js": "1.2.2",
       "fast-copy": "4.1.0",
       "bn.js@4": "4.12.3",
-      "@hono/node-server": "2.1.11"
+      "@hono/node-server": "2.1.11",
+      "semver@5": "5.7.3",
+      "semver@6": "6.3.2",
+      "semver@7": "7.8.6"
     },
     "patchedDependencies": {
       "@prisma/client@7.1.0": "patches/@prisma__client@7.1.0.patch",

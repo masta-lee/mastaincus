@@ -29,7 +29,7 @@ const ACCEPTED_IMAGE_TYPES = new Set([
   'image/gif',
   'image/avif'
 ])
-const MAX_FILE_SIZE = 50 * 1024 * 1024
+const MAX_FILE_SIZE = 2 * 1024 * 1024
 
 function revokePreviewUrls(): void {
   for (const url of previewUrls.value) {
@@ -89,7 +89,7 @@ function handleFileChange(event: Event): void {
       continue
     }
     if (file.size > MAX_FILE_SIZE) {
-      toast.error(t('tickets.images.fileTooLarge', { size: 50 }))
+      toast.error(t('tickets.images.fileTooLarge', { size: 2 }))
       continue
     }
     nextFiles.push(file)
@@ -107,7 +107,7 @@ function handleFileChange(event: Event): void {
           {{ t('tickets.images.label') }}
         </p>
         <p class="text-xs text-gray-500 dark:text-gray-400">
-          {{ t('tickets.images.hint', { count: props.maxFiles, size: 50 }) }}
+          {{ t('tickets.images.hint', { count: props.maxFiles, size: 2 }) }}
         </p>
       </div>
       <button

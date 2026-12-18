@@ -206,6 +206,20 @@ function harness(input: Data, options: { marker?: string | null; afterPage?: (mo
     if (name === 'node:path') return path
     if (name === 'pg') return { Pool }
     if (name === './integrity-batches.js') return batches
+    if (name === './host-credential-integrity.js') return {
+      // These v1 snapshots contain no Host records. Host encryption/seal
+      // migration has its own actual PG guard, including required-host checks.
+      hostCredentialIntegrityEnabled: () => false,
+      hostCredentialBaselineSignature: (key: string) => crypto.createHmac('sha256',key).update('payincus/host-credentials/baseline/v1').digest('hex'),
+      verifyHostCredentialDatabaseSeals: async (_client: unknown, _key: string, required: boolean) => { assert.equal(required,false) },
+      rewriteHostInstallTokenWhere: (where: unknown) => where,
+      projectHostCredentials: (row: unknown) => row,
+      verifyHostCredentials: () => { throw Error('unexpected Host in v1 batching fixture') },
+      hostCredentialSignature: () => { throw Error('unexpected Host in v1 batching fixture') },
+      protectRestoredHostCredentials: () => { throw Error('unexpected restore in v1 batching fixture') },
+      protectHostCredentialWrite: (data: unknown) => data,
+      HOST_CREDENTIAL_FIELDS: []
+    }
     if (name === './financial-integrity.js') return finance
     if (name === './authentication-integrity.js') return authentication
     throw Error('unexpected isolated integrity import')

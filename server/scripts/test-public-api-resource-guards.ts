@@ -13,6 +13,7 @@ const auth = read('server/src/lib/public-api-auth.ts')
 const route = read('server/src/routes/public-api.ts')
 const rateLimitConfig = read('server/src/config/rate-limit.ts')
 const ticketAttachments = read('server/src/lib/ticket-attachments.ts')
+const ticketLimits = read('server/src/lib/ticket-image-limits.ts')
 const openapiSource = read('server/src/lib/public-api-openapi.ts')
 const clientTypes = read('client/src/types/api.ts')
 const serverPackage = read('server/package.json')
@@ -425,13 +426,16 @@ assert.ok(
 )
 
 assert.ok(
-  ticketAttachments.includes('export const MAX_TICKET_IMAGES = 6') &&
-    ticketAttachments.includes('export const MAX_TICKET_IMAGE_SIZE = 50 * 1024 * 1024') &&
-    ticketAttachments.includes("'image/jpeg'") &&
-    ticketAttachments.includes("'image/png'") &&
-    ticketAttachments.includes("'image/webp'") &&
-    ticketAttachments.includes("'image/gif'") &&
-    ticketAttachments.includes("'image/avif'") &&
+  ticketLimits.includes('export const MAX_TICKET_IMAGES = 6') &&
+    ticketLimits.includes('export const MAX_TICKET_IMAGE_SIZE = 2 * 1024 * 1024') &&
+    ticketLimits.includes('export const MAX_TICKET_IMAGES_TOTAL_SIZE = 12 * 1024 * 1024') &&
+    ticketLimits.includes("'image/jpeg'") &&
+    ticketLimits.includes("'image/png'") &&
+    ticketLimits.includes("'image/webp'") &&
+    ticketLimits.includes("'image/gif'") &&
+    ticketLimits.includes("'image/avif'") &&
+    ticketAttachments.includes("from './ticket-image-limits.js'") &&
+    !ticketAttachments.includes('part.toBuffer()') &&
     ticketAttachments.includes("part.fieldname !== 'images'") &&
     ticketAttachments.includes('uploadTicketImageToLsky(image)') &&
     ticketAttachments.includes('deleteTicketImageFromLsky') &&

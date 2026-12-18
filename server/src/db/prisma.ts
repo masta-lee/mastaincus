@@ -11,6 +11,7 @@ import { Pool } from 'pg'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { protectFinancialClient, initializeFinancialIntegrity } from '../lib/financial-integrity.js'
 import { protectAuthenticationClient, initializeAuthenticationIntegrity } from '../lib/authentication-integrity.js'
+import { initializeHostCredentialIntegrity } from '../lib/host-credential-integrity.js'
 import { waitForStartupDatabase } from '../lib/database-startup.js'
 import { utcPostgresPoolConfig } from '../lib/postgres-utc.js'
 
@@ -197,6 +198,7 @@ export const initializeFinancialDatabaseIntegrity = async () => {
   const { migrateSensitiveConfiguration } = await import('./system-config.js')
   await migrateSensitiveConfiguration(rawPrisma)
   await initializeAuthenticationIntegrity(rawPrisma)
+  await initializeHostCredentialIntegrity(rawPrisma)
 }
 
 if (process.env.NODE_ENV !== 'production') {

@@ -9,13 +9,19 @@ import { Client } from 'pg'
 import { encryptBackup, decryptBackup, hashFile } from '../src/services/platform-backup-archive.js'
 import { readHostKernelInspection, type HostKernelInspection } from '../src/lib/host-kernel-maintenance-plan.js'
 const exec = promisify(execFile), url = new URL(process.env.DATABASE_URL || '')
-assert.equal(url.hostname, '127.0.0.1');assert.equal(url.port, '55453');assert.ok(url.pathname.endsWith('_pool_test'))
+assert.equal(url.hostname, '127.0.0.1');assert.ok(['55453','55454'].includes(url.port));assert.ok(url.pathname.endsWith('_pool_test'))
+assert.notEqual(process.env.NODE_ENV,'production');process.env.NODE_ENV='test'
+process.env.FINANCIAL_INTEGRITY_STATE_DIR=resolve('..','logs','host-ip-finance-'+randomUUID())
 const toolRoot = process.env.HOST_IP_PG_TOOLS;assert.ok(toolRoot, 'Supply the existing local PG tools directory')
 const pgTool = (name:string) => join(toolRoot, name + (process.platform === 'win32' ? '.exe' : ''))
 const originalEncryptionKey=process.env.ENCRYPTION_KEY||randomBytes(32).toString('hex');process.env.ENCRYPTION_KEY=originalEncryptionKey
 const { encryptSensitiveData } = await import('../src/lib/security.js')
 const { generateAgentId, generateAgentSecret, hashAgentSecret, createAgentBodyHash, createAgentSignature } = await import('../src/lib/agent-auth.js')
-const { prisma, closePrismaDatabase } = await import('../src/db/prisma.js')
+const { prisma, closePrismaDatabase, initializeFinancialDatabaseIntegrity } = await import('../src/db/prisma.js')
+const { financialIntegrityStatePath } = await import('../src/lib/financial-integrity.js')
+const { verifyHostCredentialDatabaseSeals, projectHostCredentials } = await import('../src/lib/host-credential-integrity.js')
+const isolation = await prisma.$queryRaw<Array<{count:bigint}>>`SELECT COUNT(*) AS count FROM users`
+assert.equal(Number(isolation[0].count),0,'roundtrip requires an empty disposable source database')
 const id = randomUUID(), prefix = 'ip-backup-' + id, database = 'ip_roundtrip_' + id.replaceAll('-', '')
 const dir = resolve('..', 'logs', 'host-ip-fix-backup-roundtrip', id);await mkdir(dir,{recursive:true})
 const adminUrl = new URL(url);adminUrl.pathname='/postgres';const admin = new Client({connectionString:adminUrl.href});await admin.connect()
@@ -54,9 +60,15 @@ try {
   snapshottedSpecs:{managedCleanup:{uuid:randomUUID(),attempt:randomUUID()},originalCustomerData:'preserved'}}})
  }
  await prisma.host.update({where:{id:host.id},data:{publicIpSyncBlocked:true}})
+ const originalHostTokens = new Map<number,string>()
+ for(const [targetHost,branch]of [[host,'3.25'],[secondHost,'3.24']] as const){
+  const token=randomUUID();originalHostTokens.set(targetHost.id,token)
+  await prisma.host.update({where:{id:targetHost.id},data:{caddyUsername:'roundtrip-caddy',caddyPassword:'synthetic-roundtrip-'+branch,caddyPort:8444,caddyEnabled:true,installToken:token,installTokenExpire:new Date('2030-01-01T00:00:00Z')}})
+ }
+ await initializeFinancialDatabaseIntegrity()
  const customerSql='SELECT id,user_id,host_id,name,image,status,ipv4,ipv6,cpu,memory,disk,billing_price::text,expires_at::text,root_password,snapshotted_specs FROM instances WHERE user_id=$1 ORDER BY id'
  const originalCustomers=await prisma.$queryRawUnsafe(customerSql,actor.id)
- const dump=join(dir,'database.dump'), runtime=join(dir,'runtime.env'), encrypted=join(dir,'fixture.picbkp'), metadata={format:1 as const,id,installationId:randomUUID(),version:'1.8.27',createdAt:new Date().toISOString(),migrationHash:'a'.repeat(64),postgresMajor:16,databaseBytes:10000000}
+ const dump=join(dir,'database.dump'), runtime=join(dir,'runtime.env'), encrypted=join(dir,'fixture.picbkp'), metadata={format:1 as const,id,installationId:randomUUID(),version:'1.8.28',createdAt:new Date().toISOString(),migrationHash:'a'.repeat(64),postgresMajor:16,databaseBytes:10000000}
  await exec(pgTool('pg_dump'),['--format=custom','--create','--large-objects','--file',dump,'--dbname',url.pathname.slice(1)],{env,maxBuffer:1000000})
  metadata.databaseBytes=(await stat(dump)).size
  await writeFile(runtime,'FIXTURE_ISOLATED=true\nENCRYPTION_KEY='+originalEncryptionKey+'\n')
@@ -65,7 +77,7 @@ try {
  await writeFile(gateway,'[Interface]\nAddress = 10.253.240.1/20\nPrivateKey = '+randomBytes(32).toString('base64')+'\n')
  await writeFile(peer,JSON.stringify({nodeId:host.onboardingNode!.id,managementIp:'10.253.241.1',nodePublicKey:originalPeerKey,sshFingerprint:originalSshFingerprint}))
  const identitySources=[{name:'management.key',path:management},{name:'gateway.conf',path:gateway},{name:'peers/'+host.onboardingNode!.id+'.json',path:peer}]
- await encryptBackup([{name:'database.dump',path:dump},{name:'runtime.env',path:runtime},...identitySources],metadata,'isolated-fixture-password',encrypted)
+ await encryptBackup([{name:'database.dump',path:dump},{name:'runtime.env',path:runtime},{name:'finance-baseline.json',path:financialIntegrityStatePath()},...identitySources],metadata,'isolated-fixture-password',encrypted)
  const decoded=await decryptBackup(encrypted,'isolated-fixture-password',join(dir,id))
  assert.equal(await hashFile(decoded.files.get('database.dump')!),await hashFile(dump))
  for(const identity of identitySources) assert.equal(await hashFile(decoded.files.get(identity.name)!),await hashFile(identity.path),'original management identity preserved by authenticated archive')
@@ -74,6 +86,12 @@ try {
  const targetUrl=new URL(url);targetUrl.pathname='/'+database;target=new Client({connectionString:targetUrl.href});await target.connect()
  const restoredRuntime=await readFile(decoded.files.get('runtime.env')!,'utf8')
  const restoredKey=/^ENCRYPTION_KEY=(.+)$/m.exec(restoredRuntime)?.[1];assert.ok(restoredKey,'original runtime key is included in the authenticated backup')
+ await verifyHostCredentialDatabaseSeals(target,restoredKey,true)
+ await assert.rejects(verifyHostCredentialDatabaseSeals(target,restoredKey+'changed',true))
+ for(const [targetHost,branch]of [[host,'3.25'],[secondHost,'3.24']] as const){
+  const row=(await target.query('SELECT id,user_id AS "userId",caddy_enabled AS "caddyEnabled",caddy_username AS "caddyUsername",caddy_password AS "caddyPassword",caddy_port AS "caddyPort",install_token AS "installToken",install_token_hash AS "installTokenHash",install_token_expire AT TIME ZONE \'UTC\' AS "installTokenExpire",credential_seal AS "credentialSeal" FROM hosts WHERE id=$1',[targetHost.id])).rows[0]
+  assert.notEqual(row.caddyPassword,'synthetic-roundtrip-'+branch);assert.equal(projectHostCredentials(row).caddyPassword,'synthetic-roundtrip-'+branch);assert.equal(projectHostCredentials(row).installToken,originalHostTokens.get(targetHost.id))
+ }
  const child=spawn(process.execPath,['--import','tsx',fileURLToPath(new URL('./fixtures/check-restored-alpine-agents.ts',import.meta.url))],
   {env:{...process.env,DATABASE_URL:targetUrl.href,ENCRYPTION_KEY:restoredKey},stdio:['pipe','pipe','pipe'],timeout:60000})
  let childOutput='',childErrors='';child.stdout.on('data',chunk=>{childOutput=(childOutput+chunk).slice(-65536)});child.stderr.on('data',chunk=>{childErrors=(childErrors+chunk).slice(-65536)})
@@ -130,4 +148,6 @@ try {
 }finally{
  await target?.end();if(created)await admin.query('DROP DATABASE "'+database+'"');await admin.end()
  await prisma.instance.deleteMany({where:{userId:actor.id}});await prisma.host.deleteMany({where:{userId:actor.id}});await prisma.hostOnboardingBatch.delete({where:{id:batch.id}});await prisma.user.delete({where:{id:actor.id}});await closePrismaDatabase()
+ const cleanup=new Client({connectionString:url.href});await cleanup.connect()
+ try {await cleanup.query('TRUNCATE financial_integrity_seals,authentication_integrity_seals')}finally{await cleanup.end()}
 }

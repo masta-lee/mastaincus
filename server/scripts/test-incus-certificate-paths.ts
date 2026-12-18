@@ -1,8 +1,8 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync, chmodSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import assert from 'assert'
-import { resolveCertificatePair, resolveCertificatePath } from '../src/lib/incus/certificate-paths.js'
+import { resolveCertificatePair, resolveCertificatePath, readCertificateFile, CertificatePathError } from '../src/lib/incus/certificate-paths.js'
 
 const tmpRoot = mkdtempSync(join(tmpdir(), 'payincus-cert-paths-'))
 const previousInstallDir = process.env.INCUDAL_INSTALL_DIR
@@ -33,6 +33,26 @@ try {
 
   assert.strictEqual(resolveCertificatePath(null), null)
   assert.strictEqual(resolveCertificatePath(stableCert), stableCert)
+  assert.deepEqual(readCertificateFile(stableCert), Buffer.from('cert'))
+  const untrusted = join(tmpRoot, 'outside', 'client.crt')
+  mkdirSync(join(tmpRoot, 'outside'))
+  writeFileSync(untrusted, 'must-not-be-read')
+  for (const path of [untrusted, join(tmpRoot, 'outside', 'private.txt'), '/dev/zero', '/dev/random']) {
+    assert.throws(() => resolveCertificatePath(path), CertificatePathError, 'arbitrary files/devices never reach a file read')
+  }
+  const oversized = join(tmpRoot, 'oversized.crt')
+  writeFileSync(oversized, Buffer.alloc(65537))
+  process.env.PANEL_CRT_PATH = oversized
+  assert.throws(() => readCertificateFile(oversized), CertificatePathError, 'configured paths still have a strict byte budget')
+  if (process.platform !== 'win32') {
+    const linked = join(tmpRoot, 'linked.crt')
+    symlinkSync(stableCert, linked); process.env.PANEL_CRT_PATH = linked
+    assert.throws(() => readCertificateFile(linked), CertificatePathError)
+    process.env.PANEL_CRT_PATH = '/dev/zero'
+    assert.throws(() => readCertificateFile('/dev/zero'), CertificatePathError, 'a configured device cannot allocate or block')
+    process.env.PANEL_CRT_PATH = stableCert; chmodSync(stableCert, 0o666)
+    assert.throws(() => readCertificateFile(stableCert), CertificatePathError);chmodSync(stableCert, 0o644)
+  }
   console.log('incus certificate path checks passed')
 } finally {
   if (previousInstallDir === undefined) delete process.env.INCUDAL_INSTALL_DIR

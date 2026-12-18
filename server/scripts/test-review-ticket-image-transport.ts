@@ -15,7 +15,7 @@ assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(database.hostname) && dat
 process.env.NODE_ENV = 'test'
 const { prisma, closePrismaDatabase } = await import('../src/db/prisma.js')
 const { default: routes } = await import('../src/routes/tickets.js')
-const { MAX_TICKET_IMAGE_SIZE: limit } = await import('../src/lib/ticket-attachments.js')
+const { MAX_TICKET_PROXY_IMAGE_SIZE: limit } = await import('../src/lib/ticket-attachments.js')
 const { safeOutboundDispatcher } = await import('../src/lib/outbound-security.js')
 const tag = 'ticket-wire-' + randomUUID(), rebind = tag + '.example'
 const originalFetch = globalThis.fetch, dispatcher = new Agent()
@@ -90,6 +90,7 @@ try {
     sizeBytes: 3, url: 'https://8.8.8.8/ok'
   } })
   await app.register(routes, { prefix: '/tickets' })
+  const origin = await app.listen({host:'127.0.0.1',port:0})
   const get = () => app.inject({ method: 'GET', url: `/tickets/attachments/${attachment.id}/content` })
   const target = async (url: string) => prisma.ticketMessageAttachment.update({ where: { id: attachment.id }, data: { url } })
   const failed = async (detail = 'Failed to load remote image') => {
@@ -121,14 +122,18 @@ try {
   console.log('PASS real image route rejects foreign owners, twelve private/invalid URLs, four connection-time DNS rebinding results and redirects with zero private requests')
 
   await target('https://8.8.8.8/oversize-header'); await failed('Remote image is too large')
-  await target('https://8.8.8.8/overflow'); await failed('Remote image is too large')
+  await target('https://8.8.8.8/overflow')
+  const partial = await originalFetch(origin+`/tickets/attachments/${attachment.id}/content`,{headers:{connection:'close'}})
+  assert.equal(partial.status,200,'an unknown-length body can exceed the limit after its permitted prefix and headers')
+  await assert.rejects(partial.arrayBuffer(),TypeError,'over-limit streamed bodies terminate instead of returning a complete image')
+  await drained()
   assert.ok(streamedBytes < limit * 4, 'oversize streaming must stop the producer before all 200 MiB are sent')
   const stoppedBytes = streamedBytes; await delay(100); assert.equal(streamedBytes, stoppedBytes)
   await target('https://8.8.8.8/exact-limit')
   const exact = await get(); assert.equal(exact.statusCode, 200); assert.equal(exact.rawPayload.length, limit)
   assert.ok(exact.rawPayload.every(byte => byte === 7)); await drained()
   assert.equal(exact.headers['cache-control'], 'private, max-age=300'); assert.equal(exact.headers['x-content-type-options'], 'nosniff')
-  console.log('PASS declared and streamed oversize responses cancel the real producer; exact 50 MiB remains valid despite smaller stored attachment size')
+  console.log('PASS header rejection and streamed cancellation stop the real producer; exact 50 MiB remains valid despite smaller stored attachment size')
   for (const path of ['/headers', '/body']) {
     await target('https://8.8.8.8' + path)
     const started = Date.now(); await failed('Remote image request timed out'); const elapsed = Date.now() - started

@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import api from '@/api'
+import { normalizeExternalHttpUrl } from '@/utils/external-http-url'
 
 type PopupPromoPackage = {
     id: number
@@ -67,7 +68,7 @@ export const useConfigStore = defineStore('config', () => {
                 brandLogoUrl.value = config.brandLogoUrl?.trim() || '/incudal_logo.webp'
                 transferFee.value = config.transferFee || 0
                 footerContactEmail.value = config.footerContactEmail ?? null
-                footerTelegramLink.value = config.footerTelegramLink ?? null
+                footerTelegramLink.value = normalizeExternalHttpUrl(config.footerTelegramLink)
                 hostingMarketEntryEnabled.value = config.hostingMarketEntryEnabled ?? true
                 hostingNotice.value = config.hostingNotice ?? null
                 popupAnnouncement.value = config.popupAnnouncement ?? null

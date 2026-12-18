@@ -2,6 +2,7 @@ import { lookup as dnsLookup } from 'dns/promises'
 import { lookup as dnsLookupCb } from 'dns'
 import { isIP, type LookupFunction } from 'net'
 import { Agent } from 'undici'
+import { Address6 } from 'ip-address'
 
 export class OutboundTargetValidationError extends Error {
   constructor(message: string) {
@@ -69,7 +70,9 @@ function isIpv6PrivateOrReserved(ip: string): boolean {
     return isIpPrivateOrReserved(`${high >>> 8}.${high & 255}.${low >>> 8}.${low & 255}`)
   }
 
-  return false
+  const address = new Address6(normalized)
+  return !address.isInSubnet(new Address6('2000::/3')) ||
+    ['2001::/23', '2002::/16', '3fff::/20'].some(range => address.isInSubnet(new Address6(range)))
 }
 
 export function isIpPrivateOrReserved(ip: string): boolean {
@@ -108,7 +111,7 @@ export interface PublicResolvedAddress {
 }
 
 export async function resolvePublicHostname(hostname: string): Promise<PublicResolvedAddress[]> {
-  const normalizedHost = hostname.trim().toLowerCase().replace(/\.$/, '')
+  const normalizedHost = hostname.trim().toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '')
   if (!normalizedHost) {
     throw new OutboundTargetValidationError('Hostname cannot be empty')
   }

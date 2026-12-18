@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
 import { financialIntegrityStatePath } from './financial-integrity.js'
 import { Pool, type PoolClient } from 'pg'
+import { HOST_CREDENTIAL_FIELDS, hostCredentialIntegrityEnabled, verifyHostCredentials, hostCredentialSignature,
+  projectHostCredentials, protectHostCredentialWrite, rewriteHostInstallTokenWhere, verifyHostCredentialDatabaseSeals, protectRestoredHostCredentials } from './host-credential-integrity.js'
 import { integrityIdentifier, integrityPrimaryKeys, integritySqlKeys, integritySqlProjection,
   prismaIntegrityBatches, sqlIntegrityBatches, sqlIntegrityRowsByIdentity, type IntegritySqlClient } from './integrity-batches.js'
 
@@ -36,6 +38,7 @@ const fields: Record<string, string[]> = {
 }
 const metadata = new Map(Prisma.dmmf.datamodel.models.map(model => [model.name[0].toLowerCase() + model.name.slice(1), model]))
 let enabled = false
+function activeFields(model: string) { return model === 'host' && hostCredentialIntegrityEnabled() ? HOST_CREDENTIAL_FIELDS : enabled ? fields[model] : undefined }
 export class AuthenticationIntegrityError extends Error { constructor() { super('AUTHENTICATION_INTEGRITY_INVALID') } }
 function canonical(value: any): any {
   if (value instanceof Date) return value.toISOString()
@@ -52,6 +55,7 @@ function matches(actual: unknown, expected: string): boolean {
   return typeof actual === 'string' && /^[a-f0-9]{64}$/.test(actual) && timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'))
 }
 async function verify(db: Db, model: string, row: any) {
+  if (model === 'host') { verifyHostCredentials(row);return }
   const seal = await db.authenticationIntegritySeal.findUnique({ where: { model_recordId: { model, recordId: String(row.id) } } })
   const expected = signature(model, row)
   if (!seal || !/^[a-f0-9]{64}$/.test(seal.signature) || !timingSafeEqual(Buffer.from(seal.signature, 'hex'), Buffer.from(expected, 'hex'))) throw new AuthenticationIntegrityError()
@@ -102,11 +106,17 @@ async function assertNoOrphanSqlSeals(client: IntegritySqlClient, key: string) {
   }
 }
 async function verifyNoDeletedEvidence(db: Db, state: State, model: string) {
+  if (model === 'host') return
   const table=metadata.get(model)!.dbName!
   const lost=await db.$queryRaw<Array<{recordId:string}>>(Prisma.sql`SELECT s.record_id AS "recordId" FROM authentication_integrity_seals s LEFT JOIN ${Prisma.raw('"'+table+'"')} t ON t.id::text=s.record_id WHERE s.model=${model} AND t.id IS NULL`)
   if(lost.some(row=>!state.has(`${model}:${row.recordId}`)))throw new AuthenticationIntegrityError()
 }
 async function seal(db: Db, model: string, row: any) {
+  if (model === 'host') {
+    const signature = hostCredentialSignature(row)
+    if (row.credentialSeal !== signature) await db.host.update({where:{id:row.id},data:{credentialSeal:signature}})
+    return
+  }
   const data = { model, recordId: String(row.id), signature: signature(model, row) }
   await db.authenticationIntegritySeal.upsert({ where: { model_recordId: { model, recordId: data.recordId } }, create: data, update: { signature: data.signature } })
 }
@@ -155,7 +165,8 @@ function baselineSignature(key = process.env.ENCRYPTION_KEY) {
   if (!key || key.length < 16) throw new AuthenticationIntegrityError()
   return createHmac('sha256', key).update('payincus/authentication-integrity/baseline/v1').digest('hex')
 }
-export async function verifyAuthenticationDatabaseSeals(client: PoolClient, key: string, required = false) {
+export async function verifyAuthenticationDatabaseSeals(client: PoolClient, key: string, required = false, hostRequired = false) {
+  await verifyHostCredentialDatabaseSeals(client,key,hostRequired)
   const exists = (await client.query("SELECT to_regclass('public.authentication_integrity_seals') IS NOT NULL present")).rows[0].present
   if (!exists) { if (required) throw new AuthenticationIntegrityError(); return }
   const [baseline] = (await client.query("SELECT signature FROM authentication_integrity_seals WHERE model='baseline' AND record_id='v1'")).rows
@@ -221,6 +232,7 @@ export async function resealRestoredAuthentication(database: string, key: string
       for (const row of (await client.query('SELECT '+query+' FROM "'+schema.dbName+'"')).rows) await client.query('INSERT INTO authentication_integrity_seals(model,record_id,signature,updated_at) VALUES($1,$2,$3,NOW())', [model,String(row.id),signature(model,row,key)])
     }
     await client.query("INSERT INTO authentication_integrity_seals(model,record_id,signature,updated_at) VALUES('baseline','v1',$1,NOW())",[baselineSignature(key)])
+    await protectRestoredHostCredentials(client,key,taskId)
     await client.query('COMMIT')
   } catch(error) { await client.query('ROLLBACK'); throw error }
   finally { client.release(); await pool.end() }
@@ -247,13 +259,16 @@ function queryFacts(model: string, args: any) {
       query[mode][field.name] = queryFacts(child, chosen === true ? {} : chosen)
     }
   }
-  if (fields[model] && args.select) query.select = { ...query.select, ...Object.fromEntries(fields[model].map(key => [key, true])) }
+  const selected = activeFields(model)
+  if (selected && args.select) query.select = { ...query.select, ...Object.fromEntries(selected.map(key => [key, true])) }
+  if (model === 'host') query.where = rewriteHostInstallTokenWhere(query.where)
   delete query.omit
   return query
 }
 function project(model: string, args: any, result: any): any {
   if (!result) return result
   if (Array.isArray(result)) return result.map(row => project(model, args, row))
+  if (model === 'host') result = projectHostCredentials(result)
   return Object.fromEntries(Object.entries(result).filter(([key]) => args.select ? !!args.select[key] : !args.omit?.[key]).map(([key, value]) => {
     const relation = metadata.get(model)?.fields.find(field => field.name === key && field.kind === 'object'), choice = args.select?.[key] ?? args.include?.[key]
     return [key, relation && choice ? project(relation.type[0].toLowerCase() + relation.type.slice(1), choice === true ? {} : choice, value) : value]
@@ -262,7 +277,7 @@ function project(model: string, args: any, result: any): any {
 async function verifyResult(db: Db, state: State, model: string, result: any): Promise<void> {
   if (!result) return
   if (Array.isArray(result)) { for (const row of result) await verifyResult(db, state, model, row); return }
-  if (fields[model] && !state.has(`${model}:${result.id}`)) await verify(db, model, result)
+  if (activeFields(model) && !state.has(`${model}:${result.id}`)) await verify(db, model, result)
   for (const field of metadata.get(model)?.fields.filter(field => field.kind === 'object') || []) if (result[field.name]) await verifyResult(db, state, field.type[0].toLowerCase() + field.type.slice(1), result[field.name])
 }
 async function rememberCascades(db: Db, state: State, model: string, rows: any[]) {
@@ -281,7 +296,7 @@ async function rememberCascades(db: Db, state: State, model: string, rows: any[]
 function wrappedTransaction(db: Db, state: State): Db {
   return new Proxy(db, { get(target, property) {
     const model = String(property), delegate = (target as any)[property]
-    if (!fields[model]) {
+    if (!activeFields(model)) {
       if(metadata.has(model)&&delegate)return new Proxy(delegate,{get(object,operation){
         const method=object[operation]
         if(typeof method!=='function')return method
@@ -300,7 +315,7 @@ function wrappedTransaction(db: Db, state: State): Db {
       if (typeof method !== 'function') return method
       if (summaries.has(op)) return async (args: any = {}) => {
         await verifyNoDeletedEvidence(db,state,model)
-        await verifyResult(db, state, model, await object.findMany({ where: args.where }))
+        await verifyResult(db, state, model, await object.findMany({ where: args.where, ...(model === 'host' ? { select: Object.fromEntries(HOST_CREDENTIAL_FIELDS.map(field => [field, true])) } : {}) }))
         return method.call(object, args)
       }
       if (reads.has(op)) return async (args: any = {}) => {
@@ -322,6 +337,10 @@ function wrappedTransaction(db: Db, state: State): Db {
       return async (args: any) => {
         if (op === 'createMany' || op === 'createManyAndReturn') throw new AuthenticationIntegrityError()
         assertNoNestedWrites(model,args)
+        if (model === 'host') args = {...args,where:rewriteHostInstallTokenWhere(args.where),
+          ...(args.data ? {data:protectHostCredentialWrite(args.data)} : {}),
+          ...(args.create ? {create:protectHostCredentialWrite(args.create)} : {}),
+          ...(args.update ? {update:protectHostCredentialWrite(args.update)} : {})}
         // Compound unique selectors are accepted by findUnique, not findMany.
         // Serialize creates/upserts so a concurrent insert cannot be promoted
         // to trusted data by the upsert's update branch without verification.
@@ -331,7 +350,7 @@ function wrappedTransaction(db: Db, state: State): Db {
           : await object.findMany({ where: args.where })
         if (rows.length) {
           const table = metadata.get(model)!.dbName!
-          await db.$queryRaw(Prisma.sql`SELECT id FROM ${Prisma.raw('"'+table+'"')} WHERE id IN (${Prisma.join(rows.map((row: any) => row.id))}) ORDER BY id FOR UPDATE`)
+          await db.$queryRaw(Prisma.sql`SELECT id FROM ${Prisma.raw('"'+table+'"')} WHERE id IN (${Prisma.join(rows.map((row: any) => row.id))}) ORDER BY id ${Prisma.raw(model === 'host' ? 'FOR NO KEY UPDATE' : 'FOR UPDATE')}`)
           for (const row of rows) {
             const current = await object.findUnique({ where: { id: row.id } })
             if (current && !state.has(`${model}:${row.id}`)) await verify(db, model, current)
@@ -360,12 +379,12 @@ function wrappedTransaction(db: Db, state: State): Db {
 function assertNoNestedWrites(model: string, args: any) {
   for (const data of [args.data,args.create,args.update]) for (const field of metadata.get(model)?.fields.filter(field => field.kind === 'object') || []) {
     const child = field.type[0].toLowerCase() + field.type.slice(1), nested = data?.[field.name]
-    if (fields[child] && nested && ['create','createMany','update','updateMany','delete','deleteMany','upsert','connectOrCreate'].some(key => Object.hasOwn(nested, key))) throw new AuthenticationIntegrityError()
+    if (activeFields(child) && nested && ['create','createMany','update','updateMany','delete','deleteMany','upsert','connectOrCreate'].some(key => Object.hasOwn(nested, key))) throw new AuthenticationIntegrityError()
     for (const key of ['create','update','upsert','connectOrCreate']) if (nested?.[key]) for (const value of Array.isArray(nested[key]) ? nested[key] : [nested[key]]) assertNoNestedWrites(child,value.data?value:{data:value})
   }
 }
 function includesAuthentication(model: string, args: any): boolean {
-  if (fields[model]) return true
+  if (activeFields(model)) return true
   return (metadata.get(model)?.fields.filter(field => field.kind === 'object') || []).some(field => {
     const choice = args.select?.[field.name] ?? args.include?.[field.name]
     return choice && includesAuthentication(field.type[0].toLowerCase() + field.type.slice(1), choice === true ? {} : choice)
@@ -379,14 +398,14 @@ export function protectAuthenticationClient(raw: PrismaClient): PrismaClient {
     for (const { model, id } of state.values()) {
       const row = await (db as any)[model].findUnique({ where: { id } })
       if (row) await seal(db, model, row)
-      else await db.authenticationIntegritySeal.deleteMany({ where: { model, recordId: String(id) } })
+      else if (model !== 'host') await db.authenticationIntegritySeal.deleteMany({ where: { model, recordId: String(id) } })
     }
     return result
   }, {maxWait:5000,timeout:30000,...options})
   return new Proxy(raw, { get(target, property) {
     if(overrides.has(property))return overrides.get(property)
     if (property === '$transaction') return (action: any, options?: any) => {
-      if (!enabled) return (nativeTransaction as any)(action, options)
+      if (!enabled && !hostCredentialIntegrityEnabled()) return (nativeTransaction as any)(action, options)
       if (Array.isArray(action)) {
         if (action.some(value => value?.authenticationOperation)) throw new AuthenticationIntegrityError()
         return (nativeTransaction as any)(action, options)
@@ -395,17 +414,17 @@ export function protectAuthenticationClient(raw: PrismaClient): PrismaClient {
     }
     const delegate = (target as any)[property]
     if(!delegate || typeof delegate!=='object'&&typeof delegate!=='function')return delegate
-    if (!fields[String(property)]) {
+    if (!activeFields(String(property))) {
       if (metadata.has(String(property)) && delegate) return new Proxy(delegate,{get(object,operation){
         const method=object[operation]
         if(typeof method!=='function')return method
         if(reads.has(String(operation)))return (...args:any[])=>{
-          if(!enabled || !includesAuthentication(String(property),args[0]||{}))return method.apply(object,args)
+          if(!enabled && !hostCredentialIntegrityEnabled() || !includesAuthentication(String(property),args[0]||{}))return method.apply(object,args)
           return transaction(db=>(db as any)[property][operation](args[0]||{}), {isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead})
         }
         if(writes.has(String(operation)))return (args:any)=>{
-          if(enabled)assertNoNestedWrites(String(property),args)
-          if(enabled&&['host','lottery'].includes(String(property))&&['delete','deleteMany'].includes(String(operation)))return transaction(db=>(db as any)[property][operation](args))
+          if(enabled || hostCredentialIntegrityEnabled())assertNoNestedWrites(String(property),args)
+          if((enabled || hostCredentialIntegrityEnabled())&&['host','lottery'].includes(String(property))&&['delete','deleteMany'].includes(String(operation)))return transaction(db=>(db as any)[property][operation](args))
           return method.call(object,args)
         }
         return method.bind(object)
@@ -416,7 +435,7 @@ export function protectAuthenticationClient(raw: PrismaClient): PrismaClient {
       const method = object[operation], op = String(operation)
       if (typeof method !== 'function') return method
       return (...args: any[]) => {
-        if (!enabled || !reads.has(op) && !writes.has(op) && !summaries.has(op)) return method.apply(object, args)
+        if (!enabled && !hostCredentialIntegrityEnabled() || !reads.has(op) && !writes.has(op) && !summaries.has(op)) return method.apply(object, args)
         let pending: Promise<any> | undefined
         const run = () => pending ??= transaction(db => (db as any)[property][operation](...args), { isolationLevel: writes.has(op) ? Prisma.TransactionIsolationLevel.ReadCommitted : Prisma.TransactionIsolationLevel.RepeatableRead })
         return { authenticationOperation: true, [Symbol.toStringTag]: 'PrismaPromise', then: (ok: any, fail: any) => run().then(ok, fail), catch: (fail: any) => run().catch(fail), finally: (action: any) => run().finally(action) }

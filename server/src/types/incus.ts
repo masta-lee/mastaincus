@@ -6,6 +6,7 @@ export interface IncusClientOptions {
   id?: number
   serverCertificate?: string | null
   serverFingerprint?: string | null
+  enforcePublicTarget?: boolean
   url: string
   certPath: string | null
   keyPath: string | null

@@ -197,6 +197,7 @@ jobs:
           cp scripts/system-security-inventory.py release/scripts/
           cp scripts/harden-nginx-logging.py release/scripts/
           cp scripts/legacy-database-startup.mjs release/scripts/
+          cp scripts/install-host-credentials-runtime.sh scripts/host-credentials-startup.mjs scripts/host-credentials-loader.mjs release/scripts/
           cp scripts/prepare-legacy-agent-supervised-upgrade.mjs scripts/agent-package-signature.mjs release/scripts/
           cp scripts/install-local-gateway-worker.sh release/scripts/
           cp scripts/platform-backup-recovery.py scripts/platform-backup-recovery-guide.md release/scripts/
@@ -826,6 +827,40 @@ jobs:
             baseline_version: v1.8.26
             scenario: clean
             installer_source: current
+          - arch: amd64
+            runner: ubuntu-24.04
+            baseline_version: v1.8.27
+            scenario: clean
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.27
+            scenario: clean
+          - arch: amd64
+            runner: ubuntu-24.04
+            baseline_version: v1.8.27
+            scenario: migrated-atomic
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.27
+            scenario: migrated-atomic
+          - arch: amd64
+            runner: ubuntu-24.04
+            baseline_version: v1.8.27
+            scenario: rollback
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.27
+            scenario: rollback
+          - arch: amd64
+            runner: ubuntu-24.04
+            baseline_version: v1.8.27
+            scenario: clean
+            installer_source: current
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            baseline_version: v1.8.27
+            scenario: clean
+            installer_source: current
     permissions:
       contents: read
     steps:
@@ -845,7 +880,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           baseline_version='${{ matrix.baseline_version }}'
-          case "$baseline_version" in v1.8.14|v1.8.15|v1.8.16|v1.8.17|v1.8.18|v1.8.19|v1.8.20|v1.8.21|v1.8.22|v1.8.23|v1.8.24|v1.8.25|v1.8.26) ;; *) exit 1 ;; esac
+          case "$baseline_version" in v1.8.14|v1.8.15|v1.8.16|v1.8.17|v1.8.18|v1.8.19|v1.8.20|v1.8.21|v1.8.22|v1.8.23|v1.8.24|v1.8.25|v1.8.26|v1.8.27) ;; *) exit 1 ;; esac
           legacy_archive="incudal-${baseline_version}-linux-${{ matrix.arch }}.tar.gz"
           legacy_patterns=(--pattern "$legacy_archive" --pattern "$legacy_archive.sha256")
           if [[ "$baseline_version" != v1.8.14 ]]; then legacy_patterns+=(--pattern "$legacy_archive.sig"); fi

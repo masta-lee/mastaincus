@@ -298,7 +298,7 @@ Public API 不开放直接支付建单、支付回调、退款、直接余额写
   <table><tbody>
     <tr><th>Scope</th><td><code>tickets:write</code></td></tr>
     <tr><th>Body</th><td>JSON 文本工单，或 <code>multipart/form-data</code> 上传最多 6 张图片。</td></tr>
-    <tr><th>限制</th><td>附件支持 JPG、PNG、WebP、GIF、AVIF，单张最大 50MB。</td></tr>
+    <tr><th>限制</th><td>附件支持 JPG、PNG、WebP、GIF、AVIF，最多 6 张，单张最大 2MiB，每条消息最多 12MiB。</td></tr>
     <tr><th>边界</th><td>不允许内部备注、任意状态覆盖、目标用户覆盖、任意文件或存储 provider ID。</td></tr>
   </tbody></table>
 </div>

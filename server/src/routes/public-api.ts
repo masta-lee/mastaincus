@@ -18,6 +18,7 @@ import { cancelInstanceTask, createInstanceTask, getTaskQueuePosition, InstanceT
 import {
   cleanupUploadedTicketImages,
   isHandledTicketPayloadError,
+  ticketPayloadStatusCode,
   readTicketPayload,
   TICKET_UPLOAD_BODY_LIMIT,
   uploadTicketImages
@@ -2193,7 +2194,7 @@ export default async function publicApiRoutes(fastify: FastifyInstance) {
       if (!isHandledTicketPayloadError(error)) {
         throw error
       }
-      return reply.code(400).send({ error: error.message, code: 'INVALID_TICKET_ATTACHMENT' })
+      return reply.code(ticketPayloadStatusCode(error)).send({ error: error.message, code: 'INVALID_TICKET_ATTACHMENT' })
     } finally {
       completeTicketUploadProcessing(request)
     }
@@ -2426,7 +2427,7 @@ export default async function publicApiRoutes(fastify: FastifyInstance) {
       if (!isHandledTicketPayloadError(error)) {
         throw error
       }
-      return reply.code(400).send({ error: error.message, code: 'INVALID_TICKET_ATTACHMENT' })
+      return reply.code(ticketPayloadStatusCode(error)).send({ error: error.message, code: 'INVALID_TICKET_ATTACHMENT' })
     } finally {
       completeTicketUploadProcessing(request)
     }

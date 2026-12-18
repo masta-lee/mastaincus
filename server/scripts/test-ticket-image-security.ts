@@ -13,6 +13,8 @@ assert.ok(
   ticketsSource.includes('function normalizeAllowedImageMimeType'),
   'ticket attachment proxy must normalize MIME types through an image allowlist'
 )
+assert.ok(ticketsSource.includes('Readable.from((async function*') && !ticketsSource.includes('return Buffer.concat(chunks, totalBytes)'),
+  'legacy image proxy must retain bounded backpressure without a whole-image Buffer')
 assert.ok(
   ticketsSource.includes("redirect: 'manual'"),
   'ticket attachment proxy must not automatically follow redirects after URL validation'

@@ -44,6 +44,7 @@ const dependencies: PublicIpSyncDependencies = {
 }
 const pending = ['PENDING', 'PROCESSING'] as const
 const inflight = new Map<number, Promise<PublicIpView>>()
+const upgradedGatewayRechecks = new Set<number>()
 let timer: ReturnType<typeof setTimeout> | undefined
 let scan: Promise<void> | undefined
 let stopped = true
@@ -139,7 +140,9 @@ async function reconcile(hostId: number, settings: PublicIpSettings | undefined,
       let peer = peers?.find(peer => peer.nodeId === node.id && peer.managementIp === node.managementIp)
       if (automaticObservation?.ipv4 && peer && (peer.publicIp !== automaticObservation.ipv4 || peer.lastHandshakeAt < Date.now() / 1000 - 180)) {
         if (Date.parse(automaticObservation.ipv4CheckedAt || '') < Date.now() - 120000) throw new PublicIpSyncError('IP_ADDRESS_REFRESH_REQUIRED')
-        if (!deps.seed || !node.nodePublicKey || !Number.isInteger(peer.listenPort) || !peer.listenPort || peer.listenPort < 1 || peer.listenPort > 65535) throw new PublicIpSyncError('IP_GATEWAY_UPGRADE_REQUIRED')
+        if (!deps.seed || peer.listenPort === undefined) throw new PublicIpSyncError('IP_GATEWAY_UPGRADE_REQUIRED')
+        if (!node.nodePublicKey) throw new PublicIpSyncError('IP_IDENTITY_UNAVAILABLE')
+        if (!Number.isInteger(peer.listenPort) || !peer.listenPort || peer.listenPort < 1 || peer.listenPort > 65535) throw new PublicIpSyncError('IP_MANAGEMENT_OFFLINE')
         await boundedRead(deps.seed(node.id, { nodePublicKey: node.nodePublicKey, managementIp: node.managementIp!, publicIp: automaticObservation.ipv4, listenPort: peer.listenPort }, signal), signal)
         const until = Date.now() + 8000
         do {
@@ -287,9 +290,10 @@ export function syncHostPublicIp(hostId: number, options: { settings?: unknown; 
 }
 
 export async function scanHostPublicIps(deps = dependencies, continueScan = () => true): Promise<void> {
-  const all = await prisma.host.findMany({ where: { singleTenant: true, onboardingNode: { is: { status: 'succeeded' } } }, select: { id: true, publicIpSync: true }, orderBy: { id: 'asc' } })
+  const all = await prisma.host.findMany({ where: { singleTenant: true, onboardingNode: { is: { status: 'succeeded' } } }, select: { id: true, publicIpSync: true, onboardingNode: {select:{id:true,managementIp:true}} }, orderBy: { id: 'asc' } })
   const dueAt = (value: unknown) => Date.parse(publicIpState(value).nextCheckAt || '') || 0
-  const hosts = all.filter(host => dueAt(host.publicIpSync) <= Date.now()).sort((a, b) => dueAt(a.publicIpSync) - dueAt(b.publicIpSync))
+  const hosts = all.filter(host => dueAt(host.publicIpSync) <= Date.now() ||
+    publicIpState(host.publicIpSync).error === 'IP_GATEWAY_UPGRADE_REQUIRED' && !upgradedGatewayRechecks.has(host.id)).sort((a, b) => dueAt(a.publicIpSync) - dueAt(b.publicIpSync))
   if (!hosts.length) return
   let index = 0, snapshot: GatewayPeer[] | undefined, readAt = 0, reading: Promise<GatewayPeer[]> | undefined
   const scanDeps = { ...deps, peers: async () => {
@@ -300,7 +304,15 @@ export async function scanHostPublicIps(deps = dependencies, continueScan = () =
   await Promise.all(Array.from({ length: Math.min(4, hosts.length) }, async () => {
     while (index < hosts.length && continueScan()) {
       const host = hosts[index++]!
-      try { await syncHostPublicIp(host.id, {}, scanDeps) }
+      try {
+        let force = false
+        if (dueAt(host.publicIpSync) > Date.now()) {
+          const peer = (await scanDeps.peers()).find(row => row.nodeId === host.onboardingNode?.id && row.managementIp === host.onboardingNode.managementIp)
+          if (!peer || !Number.isInteger(peer.listenPort) || !peer.listenPort || peer.listenPort < 1 || peer.listenPort > 65535) continue
+          upgradedGatewayRechecks.add(host.id); force = true
+        }
+        await syncHostPublicIp(host.id, {force}, scanDeps)
+      }
       catch { console.warn(`[HostPublicIp] Check failed for host #${host.id}; will retry`) }
     }
   }))
@@ -322,4 +334,5 @@ export async function stopHostPublicIpSync(): Promise<void> {
   stopped = true; clearTimeout(timer)
   await scan
   await Promise.allSettled([...inflight.values()])
+  upgradedGatewayRechecks.clear()
 }

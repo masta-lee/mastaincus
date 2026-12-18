@@ -7,6 +7,7 @@ import { createLog, getLogsForAuditExport, getLogsPaginated, getLogModules, LogM
 import { ErrorCode, apiError } from '../lib/errors.js'
 import { getRiskOperationDefinitions } from '../lib/risk-audit.js'
 import { customerLogContent } from '../lib/customer-log-view.js'
+import { csvEscape } from '../lib/csv-cell.js'
 
 const POSITIVE_INTEGER_PATTERN = /^[1-9]\d*$/
 const LOG_MODULE_FILTER_MAX_LENGTH = 64
@@ -33,11 +34,6 @@ function normalizeLogFilter(value: string | null | undefined, maxLength: number)
   return trimmed ? trimmed.slice(0, maxLength) : undefined
 }
 
-function csvEscape(value: unknown): string {
-  const text = String(value ?? '')
-  if (!/[",\n\r]/.test(text)) return text
-  return `"${text.replace(/"/g, '""')}"`
-}
 
 function buildAuditCsv(rows: Awaited<ReturnType<typeof getLogsForAuditExport>>): string {
   const header = [

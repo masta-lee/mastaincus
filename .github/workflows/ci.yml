@@ -324,7 +324,7 @@ jobs:
         run: |
           set -euo pipefail
           command -v createdb >/dev/null || { sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update -qq; sudo apt-get install -y -qq postgresql-client; }
-          for guard in authentication-integrity oauth-integrity authentication-functional; do
+          for guard in authentication-integrity oauth-integrity authentication-functional host-credential-integrity security-audit-http; do
             database="security_${guard//-/_}_pool_test"
             createdb -h 127.0.0.1 -p 55449 -U recovery_test "$database"
             export DATABASE_URL="postgresql://recovery_test:recovery_test@127.0.0.1:55449/$database"

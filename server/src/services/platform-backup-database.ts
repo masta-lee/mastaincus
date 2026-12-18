@@ -9,7 +9,7 @@ import { Pool, types, type CustomTypesConfig, type PoolClient } from 'pg'
 import { BackupError, ensure } from './platform-backup-core.js'
 import type { BackupMigration } from './platform-backup-compatibility.js'
 import { ensureBackupLocales } from './platform-backup-locale.js'
-import { verifyFinancialDatabaseSeals } from '../lib/financial-integrity.js'
+import { verifyFinancialDatabaseSeals, financialIntegrityStatePath } from '../lib/financial-integrity.js'
 import { retainedMigrationIdentity } from '../lib/database-migration-identity.js'
 import { utcPostgresPoolConfig } from '../lib/postgres-utc.js'
 
@@ -580,7 +580,8 @@ export async function verifyDatabaseBackup(source: string, expected: DatabaseInt
     const authentication=expected.tables.find(table=>table.schema==='public'&&table.name==='authentication_integrity_seals')
     // Historical unsealed archives retain their exact signed row fingerprints.
     // Never treat a nonempty authenticated seal table as a legacy archive.
-    await verifyFinancialDatabaseSeals(staging, process.env.ENCRYPTION_KEY || '', allowLegacy, !allowLegacy||!!authentication&&authentication.rows!=='0')
+    const hostMarker = await readFile(financialIntegrityStatePath(),'utf8').catch((error:NodeJS.ErrnoException)=>{if(error.code==='ENOENT')return '{}';throw error})
+    await verifyFinancialDatabaseSeals(staging, process.env.ENCRYPTION_KEY || '', allowLegacy, !allowLegacy||!!authentication&&authentication.rows!=='0',Boolean(JSON.parse(hostMarker).hostCredentialSignature))
   }
   finally { await localDatabaseAdmin(`DROP DATABASE ${quoteIdentifier(staging)} WITH (FORCE);`) }
 }

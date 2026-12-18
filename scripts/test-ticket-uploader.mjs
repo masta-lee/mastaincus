@@ -65,10 +65,20 @@ try {
   await run(() => { window.uploaderHarness.state.files.push(window.uploaderHarness.file('in-place.png')) }); assert.equal(await urls(), 2)
   await run(() => { window.uploaderHarness.state.files.splice(0, 1) }); assert.equal(await urls(), 1)
   console.log('PASS disabled button/functions/late file events, normal add/remove, indices/capacity/type and preview URL lifecycle')
-  for (const [locale, width, dark, mobile] of [['zh-CN', 1440, false, false], ['en', 390, true, true]]) {
+  for (const size of [2*1024*1024+1,2*1024*1024]) {
+    await run(async size => {
+      const input=document.querySelector('input[type="file"]'),transfer=new DataTransfer(),bytes=new Uint8Array(size)
+      bytes.set(new Uint8Array(await window.uploaderHarness.file().arrayBuffer()))
+      transfer.items.add(new File([bytes],'limit.png',{type:'image/png'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}))
+    },size)
+    assert.equal(await length(),size===2*1024*1024?2:1,'actual file input enforces inclusive 2MiB')
+  }
+  await run(()=>window.uploaderHarness.view().removeFile(1));assert.equal(await urls(),1)
+  for (const [locale, width, dark, mobile] of ['zh-CN','zh-TW','en'].flatMap(locale=>[1440,390].flatMap(width=>[false,true].map(dark=>[locale,width,dark,width===390])))) {
     await page.setViewport({ width, height: 700, mobile })
     await run(({ locale, dark }) => { window.uploaderHarness.setLocale(locale); window.uploaderHarness.theme.setTheme(dark ? 'dark' : 'light') }, { locale, dark })
     assert.equal(await page.eval(() => document.documentElement.scrollWidth <= innerWidth), true)
+    assert.ok((await page.eval(()=>document.body.innerText)).includes('2MiB'),'all locales display the actual binary size limit')
     await run(() => document.querySelector('button[title]').focus())
     await sleep(200)
     assert.equal(await page.eval(() => getComputedStyle(document.querySelector('button[title]')).opacity), '1', 'keyboard focus must reveal removal control')

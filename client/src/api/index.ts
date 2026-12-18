@@ -1484,8 +1484,8 @@ poolOrder: (data: {
       email: string
       avatarStyle: string
       avatarBadgeId?: string | null
-      hostCount: number
-      instanceCount: number
+      hostCount: number | null
+      instanceCount: number | null
       registeredDays: number
       vipLevel: number
       vipBadgeStyle?: VipBadgeStyle | null

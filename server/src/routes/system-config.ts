@@ -11,6 +11,7 @@ import { testSmtpConnection, sendTestEmail, clearTransporterCache } from '../lib
 import { logAdminAction } from '../lib/security.js'
 import { isSupportedInviteCostResource, serializeInviteCostOptions, type InviteCostOption } from '../lib/invite-pricing.js'
 import { assertSafeHttpUrl } from '../lib/outbound-security.js'
+import { normalizeExternalHttpUrl } from '../lib/external-http-url.js'
 import { getTurnstileConfig } from '../lib/turnstile.js'
 import {
     DEFAULT_VIP_BENEFITS_CONFIG_JSON,
@@ -247,7 +248,7 @@ export default async function systemConfigRoutes(fastify: FastifyInstance) {
             allowedEmailDomains: allowedDomains,
             transferFee,
             footerContactEmail,
-            footerTelegramLink,
+            footerTelegramLink: normalizeExternalHttpUrl(footerTelegramLink),
             hostingMarketEntryEnabled,
             hostingNotice,
             brandName: brandName || 'Incudal',
@@ -526,6 +527,12 @@ export default async function systemConfigRoutes(fastify: FastifyInstance) {
             }
             // 字符串类型配置（允许空值）
             if (stringKeys.includes(config.key)) {
+                if (config.key === 'footer_telegram_link') {
+                    config.value = config.value.trim()
+                    if (config.value && !normalizeExternalHttpUrl(config.value)) {
+                        return reply.code(400).send(apiError(ErrorCode.CONFIG_INVALID_VALUE, config.key))
+                    }
+                }
                 if (config.key === TRAFFIC_OVERAGE_THROTTLE_CONFIG_KEY) {
                     config.value = config.value.trim()
                     const bandwidthMatch = config.value.match(trafficBandwidthPattern)

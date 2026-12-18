@@ -192,8 +192,8 @@ const hostOwnerInfo = ref<{
   email: string
   avatarStyle: string
   avatarBadgeId?: string | null
-  hostCount: number
-  instanceCount: number
+  hostCount: number | null
+  instanceCount: number | null
   registeredDays: number
   vipLevel: number
   vipBadgeStyle?: VipBadgeStyle | null
@@ -1570,7 +1570,7 @@ async function handleSubmit(): Promise<void> {
               </div>
               <!-- 详细信息 -->
               <div class="space-y-3">
-                <div class="flex items-center justify-between p-3 rounded-xl bg-themed-tertiary">
+                <div v-if="hostOwnerInfo.hostCount !== null" class="flex items-center justify-between p-3 rounded-xl bg-themed-tertiary">
                   <span class="text-sm text-themed-muted flex items-center gap-2">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01" />
@@ -1581,7 +1581,7 @@ async function handleSubmit(): Promise<void> {
                     {{ hostOwnerInfo.hostCount }}
                   </span>
                 </div>
-                <div class="flex items-center justify-between p-3 rounded-xl bg-themed-tertiary">
+                <div v-if="hostOwnerInfo.instanceCount !== null" class="flex items-center justify-between p-3 rounded-xl bg-themed-tertiary">
                   <span class="text-sm text-themed-muted flex items-center gap-2">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />

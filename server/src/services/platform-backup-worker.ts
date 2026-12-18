@@ -9,6 +9,7 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { financialIntegrityStatePath, verifyFinancialDatabaseSeals, legacyFinancialBaseline, sealRecoveryOperatorWallet, verifyFinancialBaseline, prepareRecoveryCheckoutStatuses, changeRecoveryOperatorRole } from '../lib/financial-integrity.js'
 import { resealRestoredAuthentication } from '../lib/authentication-integrity.js'
+import { hostCredentialBaselineSignature } from '../lib/host-credential-integrity.js'
 import { promisify } from 'node:util'
 import { existsSync } from 'node:fs'
 import { chmod, chown, copyFile, lstat, mkdir, readdir, readFile, rm, stat, statfs, unlink, writeFile } from 'node:fs/promises'
@@ -425,7 +426,8 @@ export async function runPlatformBackupTask(request: BackupTaskRequest): Promise
         const financeKey = parseEnv(await readFile(archive.files.get('runtime.env')!, 'utf8')).ENCRYPTION_KEY
         if (archive.files.has('finance-baseline.json')) verifyFinancialBaseline(await readFile(archive.files.get('finance-baseline.json')!, 'utf8'), financeKey)
         const authRequired = archive.files.has('finance-baseline.json') && Boolean(JSON.parse(await readFile(archive.files.get('finance-baseline.json')!, 'utf8')).authenticationSignature)
-        await verifyFinancialDatabaseSeals(staging, financeKey, !archive.files.has('finance-baseline.json'), authRequired)
+        const hostRequired = archive.files.has('finance-baseline.json') && Boolean(JSON.parse(await readFile(archive.files.get('finance-baseline.json')!, 'utf8')).hostCredentialSignature)
+        await verifyFinancialDatabaseSeals(staging, financeKey, !archive.files.has('finance-baseline.json'), authRequired,hostRequired)
         await archivedGatewayForSnapshot(archive.files,staging)
         const [endpoint]=await pgQuery<{value:string}>("SELECT value FROM system_configs WHERE key='onboarding_gateway_dns_endpoint'",[],staging)
         if(endpoint)gatewayEndpoint=stableGatewayEndpointText(readGatewayEndpointPlan(endpoint.value))
@@ -528,7 +530,8 @@ export async function runPlatformBackupTask(request: BackupTaskRequest): Promise
       const restoredKey = parseEnv(await readFile(files.get('runtime.env')!, 'utf8')).ENCRYPTION_KEY
       if (files.has('finance-baseline.json')) verifyFinancialBaseline(await readFile(files.get('finance-baseline.json')!, 'utf8'), restoredKey)
       const authRequired = files.has('finance-baseline.json') && Boolean(JSON.parse(await readFile(files.get('finance-baseline.json')!, 'utf8')).authenticationSignature)
-      await verifyFinancialDatabaseSeals(staging, restoredKey, !files.has('finance-baseline.json'), authRequired)
+      const hostRequired = files.has('finance-baseline.json') && Boolean(JSON.parse(await readFile(files.get('finance-baseline.json')!, 'utf8')).hostCredentialSignature)
+      await verifyFinancialDatabaseSeals(staging, restoredKey, !files.has('finance-baseline.json'), authRequired,hostRequired)
       if(request.restorePolicy==='snapshot-v1' && preparedGateway){
         const gateway=await archivedGatewayForSnapshot(files,staging)
         ensure(gateway,'OSS_REQUIRED_ASSET_MISSING')
@@ -550,6 +553,11 @@ export async function runPlatformBackupTask(request: BackupTaskRequest): Promise
       await pgQuery('DELETE FROM telegram_bind_tokens', [], staging)
       await pgQuery(`INSERT INTO token_invalidations (user_id, session_id, invalidated_at, created_at) SELECT id, '__USER_LEVEL__', EXTRACT(EPOCH FROM NOW())::integer, NOW() FROM users ON CONFLICT (user_id, session_id) DO UPDATE SET invalidated_at=EXCLUDED.invalidated_at`, [], staging)
       await resealRestoredAuthentication(staging, restoredKey, id)
+      const financeAction = actions.find(action => action.target === financialIntegrityStatePath())
+      ensure(financeAction, 'OSS_REQUIRED_ASSET_MISSING')
+      const hostBaseline = join(directory,'prepared-host-finance-baseline.json')
+      await writeJson(hostBaseline,{...JSON.parse(await readFile(financeAction.source,'utf8')),hostCredentialSignature:hostCredentialBaselineSignature(restoredKey)},0o600)
+      financeAction.source = hostBaseline
       if(request.restorePolicy!=='snapshot-v1')await prepareRecoveryCheckoutStatuses(staging, restoredKey, !files.has('finance-baseline.json'))
       // Historical queue items must not execute again after a database rewind.
       // Existing workers use several enum/status shapes, so enumerate only task

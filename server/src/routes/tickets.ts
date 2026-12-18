@@ -8,8 +8,9 @@
  */
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
+import { Readable } from 'node:stream'
 import * as ticketDb from '../db/tickets.js'
-import { ticketUploadBudget, beginTicketUploadProcessing, completeTicketUploadProcessing, limitTicketPayload } from '../lib/request-budget.js'
+import { ticketUploadBudget, beginTicketUploadProcessing, completeTicketUploadProcessing, limitTicketPayload, reserveTicketImageProxy } from '../lib/request-budget.js'
 import * as db from '../db/index.js'
 import { prisma } from '../db/prisma.js'
 import { getAllAdminUserIds } from '../db/users.js'
@@ -21,10 +22,11 @@ import {
   ALLOWED_IMAGE_MIME_TYPES,
   cleanupUploadedTicketImages,
   isHandledTicketPayloadError,
+  ticketPayloadStatusCode,
   readTicketPayload,
   TICKET_UPLOAD_BODY_LIMIT,
   uploadTicketImages,
-  MAX_TICKET_IMAGE_SIZE
+  MAX_TICKET_PROXY_IMAGE_SIZE
 } from '../lib/ticket-attachments.js'
 // 工单状态类型
 type TicketStatus = 'open' | 'in_progress' | 'resolved' | 'closed'
@@ -118,43 +120,49 @@ function normalizeTicketStatusBody(body: unknown): TicketStatus | null {
 
 class RemoteImageTooLargeError extends Error {}
 
-async function readRemoteImageBody(response: Response): Promise<Buffer> {
+async function readRemoteImageBody(response: Response, controller: AbortController, signal: AbortSignal): Promise<Readable> {
   const contentLength = Number(response.headers.get('content-length') || '0')
-  if (Number.isFinite(contentLength) && contentLength > MAX_TICKET_IMAGE_SIZE) {
-    throw new RemoteImageTooLargeError('Remote image is too large')
-  }
-
-  if (!response.body) {
-    const buffer = Buffer.from(await response.arrayBuffer())
-    if (buffer.length > MAX_TICKET_IMAGE_SIZE) {
-      throw new RemoteImageTooLargeError('Remote image is too large')
-    }
-    return buffer
-  }
+  if (Number.isFinite(contentLength) && contentLength > MAX_TICKET_PROXY_IMAGE_SIZE) throw new RemoteImageTooLargeError('Remote image is too large')
+  if (!response.body) return Readable.from([])
 
   const reader = response.body.getReader()
-  const chunks: Buffer[] = []
-  let totalBytes = 0
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      const chunk = Buffer.from(value)
-      totalBytes += chunk.length
-      if (totalBytes > MAX_TICKET_IMAGE_SIZE) {
-        throw new RemoteImageTooLargeError('Remote image is too large')
-      }
-      chunks.push(chunk)
-    }
-  } catch(error) {
-    await reader.cancel().catch(()=>{})
-    throw error
-  } finally {
+  let totalBytes = 0, done = false
+  let finishing: Promise<void> | undefined
+  const finish = () => finishing ??= (async () => {
+    await reader.cancel().catch(() => undefined)
     reader.releaseLock()
+    controller.abort()
+  })()
+  const read = async (): Promise<Buffer | null> => {
+    const result = await reader.read()
+    if (result.done) { done = true; return null }
+    const value = result.value
+    totalBytes += value.byteLength
+    if (totalBytes > MAX_TICKET_PROXY_IMAGE_SIZE) throw new RemoteImageTooLargeError('Remote image is too large')
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength)
   }
-
-  return Buffer.concat(chunks, totalBytes)
+  try {
+    // Check an initial bounded portion before sending headers. Later bytes
+    // follow downstream backpressure and never accumulate as a complete image.
+    const prefix: Buffer[] = []
+    while (!done && totalBytes < 64 * 1024) {
+      const chunk = await read()
+      if (chunk) prefix.push(chunk)
+    }
+    const stream = Readable.from((async function* () {
+      try {
+        for (const chunk of prefix) yield chunk
+        while (!done) {
+          const chunk = await read()
+          if (chunk) yield chunk
+        }
+      } catch (error) {
+        throw error instanceof RemoteImageTooLargeError ? error : new Error(signal.aborted ? 'Remote image request timed out' : 'Failed to load remote image')
+      } finally { await finish() }
+    })(), { objectMode: false, highWaterMark: 64 * 1024 })
+    stream.once('close', () => { void finish().catch(() => controller.abort()) })
+    return stream
+  } catch (error) { await finish(); throw error }
 }
 
 export default async function ticketsRoutes(fastify: FastifyInstance) {
@@ -299,7 +307,7 @@ export default async function ticketsRoutes(fastify: FastifyInstance) {
       if (!isHandledTicketPayloadError(error)) {
         throw error
       }
-      return reply.code(400).send(apiError(ErrorCode.INVALID_PARAMS, error?.message || 'Invalid ticket payload'))
+      return reply.code(ticketPayloadStatusCode(error)).send(apiError(ErrorCode.INVALID_PARAMS, error?.message || 'Invalid ticket payload'))
     } finally {
       completeTicketUploadProcessing(request)
     }
@@ -374,8 +382,17 @@ export default async function ticketsRoutes(fastify: FastifyInstance) {
     }
 
     const controller = new AbortController()
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(TICKET_PROXY_FETCH_TIMEOUT_MS)])
+    const deadline = AbortSignal.timeout(TICKET_PROXY_FETCH_TIMEOUT_MS)
+    const signal = AbortSignal.any([controller.signal, deadline])
     let upstream: Response | undefined
+    let imageStream: Readable | undefined
+    const releaseProxy = reserveTicketImageProxy(user.id)
+    if (!releaseProxy) return reply.code(429).send({ error: '图片加载正在处理，请稍后重试', code: 'IMAGE_PROXY_BUSY' })
+    const expired = () => { imageStream?.destroy(new Error('Remote image request timed out')); controller.abort() }
+    deadline.addEventListener('abort', expired, {once:true})
+    const finished = () => { releaseProxy(); deadline.removeEventListener('abort', expired); reply.raw.off('close', disconnected) }
+    const disconnected = () => { controller.abort(); imageStream?.destroy(); finished() }
+    reply.raw.once('finish', finished); reply.raw.once('close', disconnected)
     try {
       const safeImageUrl = await assertSafeHttpUrl(attachment.url, 'Ticket attachment image URL')
       upstream = await safeFetch(safeImageUrl.toString(), {
@@ -397,21 +414,23 @@ export default async function ticketsRoutes(fastify: FastifyInstance) {
         return reply.code(502).send(apiError(ErrorCode.UPSTREAM_ERROR, 'Attachment image type is not allowed'))
       }
 
-      const imageBuffer = await readRemoteImageBody(upstream)
+      imageStream = await readRemoteImageBody(upstream, controller, signal)
 
       reply.header('Cache-Control', 'private, max-age=300')
       reply.header('X-Content-Type-Options', 'nosniff')
       reply.header('Content-Type', responseMimeType)
-      return reply.send(imageBuffer)
+      return reply.send(imageStream)
     } catch (error) {
       const message = error instanceof RemoteImageTooLargeError ? 'Remote image is too large'
-        : signal.aborted || (error instanceof Error && error.name === 'TimeoutError') ? 'Remote image request timed out'
+        : deadline.aborted || (error instanceof Error && error.name === 'TimeoutError') ? 'Remote image request timed out'
           : 'Failed to load remote image'
       return reply.code(502).send(apiError(ErrorCode.UPSTREAM_ERROR, message))
     } finally {
       // Stop unread HTTP/MIME/size-rejected bodies as well as timed-out streams.
-      controller.abort()
-      if (upstream?.body && !upstream.body.locked) await upstream.body.cancel().catch(() => undefined)
+      if (!imageStream) {
+        controller.abort(); releaseProxy()
+        if (upstream?.body && !upstream.body.locked) await upstream.body.cancel().catch(() => undefined)
+      }
     }
   })
 
@@ -755,7 +774,7 @@ export default async function ticketsRoutes(fastify: FastifyInstance) {
       if (!isHandledTicketPayloadError(error)) {
         throw error
       }
-      return reply.code(400).send(apiError(ErrorCode.INVALID_PARAMS, error?.message || 'Invalid ticket reply payload'))
+      return reply.code(ticketPayloadStatusCode(error)).send(apiError(ErrorCode.INVALID_PARAMS, error?.message || 'Invalid ticket reply payload'))
     } finally {
       completeTicketUploadProcessing(request)
     }

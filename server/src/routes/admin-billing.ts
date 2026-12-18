@@ -39,6 +39,7 @@ import { resolveAuditedRechargeProviderConfig, type RechargeSnapshotAudit } from
 import { createInboxMessage } from '../db/inbox.js'
 import { getDateStringInTimezone, getTodayRange, getThisMonthStart, getLastMonthRange } from '../lib/timezone.js'
 import { validateName, encryptSensitiveData } from '../lib/security.js'
+import { csvEscape } from '../lib/csv-cell.js'
 import { generateIncusConfig, generateRandomPassword } from '../lib/incus-config-generator.js'
 import { apiError, ErrorCode } from '../lib/errors.js'
 import { isPaymentAmountWithinTolerance, parsePositivePaymentMoney } from '../lib/payment-money.js'
@@ -182,11 +183,6 @@ function maskExportIdentifier(value: string | null | undefined): string {
   return `${value.slice(0, 4)}***${value.slice(-4)}`
 }
 
-function csvEscape(value: unknown): string {
-  if (value === null || value === undefined) return ''
-  const text = value instanceof Date ? value.toISOString() : String(value)
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
-}
 
 function buildCsv(rows: unknown[][]): string {
   return `${rows.map(row => row.map(csvEscape).join(',')).join('\n')}\n`

@@ -1866,7 +1866,7 @@ export function buildPublicApiOpenApiDocument() {
               type: 'array',
               maxItems: 6,
               items: { type: 'string', format: 'binary' },
-              description: 'Optional JPG, PNG, WebP, GIF, or AVIF images. Each image must be no larger than 50MB.'
+              description: 'Optional JPG, PNG, WebP, GIF, or AVIF images. Up to 6 images, 2MiB per image and 12MiB per message.'
             }
           }
         },
@@ -1896,7 +1896,7 @@ export function buildPublicApiOpenApiDocument() {
               type: 'array',
               maxItems: 6,
               items: { type: 'string', format: 'binary' },
-              description: 'Optional JPG, PNG, WebP, GIF, or AVIF images. Each image must be no larger than 50MB.'
+              description: 'Optional JPG, PNG, WebP, GIF, or AVIF images. Up to 6 images, 2MiB per image and 12MiB per message.'
             }
           }
         },

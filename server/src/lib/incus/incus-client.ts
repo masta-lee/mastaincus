@@ -5,13 +5,14 @@
 
 import { Agent, request } from 'undici'
 import { X509Certificate } from 'node:crypto'
-import { readFileSync } from 'fs'
+import { isIP } from 'node:net'
+import { isIpPrivateOrReserved, revalidatingLookup } from '../outbound-security.js'
 import type {
   IncusClientOptions,
   IncusApiResponse
 } from '../../types/incus.js'
 import { waitForOperation } from './incus-utils.js'
-import { resolveCertificatePair } from './certificate-paths.js'
+import { readCertificateFile, resolveCertificatePair } from './certificate-paths.js'
 import { assertHostNotMaintaining } from '../host-maintenance-gate.js'
 import type { Prisma } from '@prisma/client'
 import { beginHostMutation } from '../host-operation-lane.js'
@@ -44,6 +45,7 @@ export interface IncusRequestConditions {
 
 export class IncusClient {
   private hostId?: number
+  private enforcePublicTarget: boolean
   private maintenanceDatabase?: Pick<Prisma.TransactionClient,'host'>
   private maintenanceStart?: {path:string;allowed:()=>Promise<void>}
   private maintenanceStop?: {path:string;allowed:()=>Promise<void>}
@@ -65,6 +67,7 @@ export class IncusClient {
     // only DB connection. Keep the final mutation gate on that same connection.
     this.maintenanceDatabase = maintenanceDatabase
     this.hostId = options.id
+    this.enforcePublicTarget = options.enforcePublicTarget === true
     this.serverCertificate = options.serverCertificate || null
     this.serverFingerprint = options.serverFingerprint || null
     if (this.serverCertificate && new X509Certificate(this.serverCertificate).fingerprint256 !== this.serverFingerprint) {
@@ -115,6 +118,11 @@ export class IncusClient {
    * requests, even when they need their own connection and timeout settings.
    */
   createTransport(options: { connectTimeout?: number; headersTimeout?: number; bodyTimeout?: number } = {}): Agent {
+    if (this.enforcePublicTarget) {
+      const target = new URL(this.baseUrl), hostname = target.hostname.replace(/^\[|\]$/g, '')
+      if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password ||
+          isIP(hostname) && isIpPrivateOrReserved(hostname)) throw new Error('INCUS_PUBLIC_TARGET_REQUIRED')
+    }
     if (process.env.NODE_ENV === 'production' && (!this.serverCertificate || !this.serverFingerprint || !this.baseUrl.startsWith('https://'))) {
       throw Object.assign(new Error('Incus registered server identity is required'), { code: 'INCUS_SERVER_IDENTITY_REQUIRED' })
     }
@@ -123,9 +131,10 @@ export class IncusClient {
     }
     return new Agent({
       connect: {
-        cert: readFileSync(this.certPath),
-        key: readFileSync(this.keyPath),
+        cert: readCertificateFile(this.certPath),
+        key: readCertificateFile(this.keyPath),
         timeout: options.connectTimeout,
+        ...(this.enforcePublicTarget ? { lookup: revalidatingLookup } : {}),
         ...(this.serverCertificate ? {
           ca: this.serverCertificate,
           rejectUnauthorized: true,

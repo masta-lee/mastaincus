@@ -90,7 +90,8 @@ export async function getIncusClient(host: Host, database: Pick<Prisma.Transacti
   const globalGeneration = poolGeneration
   const sequence = ++lookupSequence
   const options = await database.host.findUnique({ where: { id: host.id }, select: {
-    url: true, certPath: true, keyPath: true, serverCertificate: true, serverFingerprint: true
+    url: true, certPath: true, keyPath: true, serverCertificate: true, serverFingerprint: true,
+    user: { select: { role: true } }, onboardingNode: { select: { status: true, managementIp: true, deletedAt: true } }
   } })
   if (!options) throw new Error('Incus host no longer exists')
   if (invalidation !== (invalidations.get(key) ?? 0) || globalGeneration !== poolGeneration) {
@@ -122,11 +123,15 @@ export async function getIncusClient(host: Host, database: Pick<Prisma.Transacti
     try {
       if (pooled) await pooled.client.close()
       if (!current()) throw new Error('Incus connection configuration changed')
-      client = new Client({ ...options, id: host.id })
+      const target = new URL(Client.normalizeUrl(options.url))
+      const managementTarget = options.onboardingNode?.status === 'succeeded' && !options.onboardingNode.deletedAt &&
+        target.protocol === 'https:' && target.hostname === options.onboardingNode.managementIp && target.port === '8443'
+      client = new Client({ ...options, id: host.id, enforcePublicTarget: Boolean(options.user && options.user.role !== 'admin' && !managementTarget) })
       await client.connect(connectTimeout)
       if (!current()) throw new Error('Incus connection invalidated while connecting')
       const confirmed = await database.host.findUnique({ where: { id: host.id }, select: {
-        url: true, certPath: true, keyPath: true, serverCertificate: true, serverFingerprint: true
+        url: true, certPath: true, keyPath: true, serverCertificate: true, serverFingerprint: true,
+        user: { select: { role: true } }, onboardingNode: { select: { status: true, managementIp: true, deletedAt: true } }
       } })
       if (!current() || JSON.stringify(confirmed) !== configuration) {
         throw new Error('Incus connection configuration changed while connecting')

@@ -107,6 +107,7 @@ import {
   parseStartupItems
 } from '../lib/instance-audit.js'
 import { OutboundTargetValidationError, assertSafeHttpUrl, revalidatingLookup } from '../lib/outbound-security.js'
+import { readCertificateFile } from '../lib/incus/certificate-paths.js'
 import { AuditComputationError } from '../lib/audit-worker.js'
 import { registeredHostVerificationTls } from '../lib/host-verification-identity.js'
 import { provisionManagedInstanceAsync } from '../lib/managed-instance-provision.js'
@@ -976,8 +977,8 @@ export default async function hostRoutes(fastify: FastifyInstance) {
           location: { type: 'string' },
           countryCode: { type: 'string', minLength: 2, maxLength: 2 },
           tags: { type: 'array', items: { type: 'string' } },
-          certPath: { type: 'string' },
-          keyPath: { type: 'string' },
+          certPath: { type: 'string', enum: [getPanelCertificatePaths().certPath] },
+          keyPath: { type: 'string', enum: [getPanelCertificatePaths().keyPath] },
           natConfig: {
             type: 'object',
             properties: {
@@ -1275,7 +1276,8 @@ export default async function hostRoutes(fastify: FastifyInstance) {
         const client = new IncusClient({
           url,
           certPath,
-          keyPath
+          keyPath,
+          enforcePublicTarget: request.user.role !== 'admin'
         })
 
         const serverInfo = await client.connect() as {
@@ -1606,7 +1608,7 @@ export default async function hostRoutes(fastify: FastifyInstance) {
       const { certPath } = getPanelCertificatePaths()
       let certContent: string
       try {
-        certContent = readFileSync(certPath, 'utf-8')
+        certContent = readCertificateFile(certPath).toString('utf-8')
       } catch (err) {
         request.log.error(err, 'Failed to read certificate file')
         return reply.code(500).send('# Error: Certificate file not found')
@@ -1703,7 +1705,7 @@ export default async function hostRoutes(fastify: FastifyInstance) {
     const certPath = fullHost.certPath || defaults.certPath
     const keyPath = fullHost.keyPath || defaults.keyPath
     let cert: Buffer, key: Buffer
-    try { cert = readFileSync(certPath); key = readFileSync(keyPath) }
+    try { cert = readCertificateFile(certPath); key = readCertificateFile(keyPath) }
     catch (err) {
       request.log.error(err, 'Failed to read panel certificate files')
       return reply.code(500).send({ error: '面板证书文件读取失败，请检查服务器配置' })
@@ -2324,8 +2326,8 @@ export default async function hostRoutes(fastify: FastifyInstance) {
           url: { type: 'string' },
           location: { type: 'string' },
           countryCode: { type: 'string', minLength: 2, maxLength: 2 },
-          certPath: { type: 'string' },
-          keyPath: { type: 'string' },
+          certPath: { type: 'string', enum: [getPanelCertificatePaths().certPath] },
+          keyPath: { type: 'string', enum: [getPanelCertificatePaths().keyPath] },
           natConfig: { type: 'object' },
           cpuAllowanceMax: { type: 'integer' },
           memoryMax: { type: 'integer' },

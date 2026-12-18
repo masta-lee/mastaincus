@@ -7,7 +7,7 @@ assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(database.hostname) && dat
   'Use isolated local *_pool_test PostgreSQL')
 const { prisma, closePrismaDatabase } = await import('../src/db/prisma.js')
 const { default: routes } = await import('../src/routes/tickets.js')
-const { MAX_TICKET_IMAGE_SIZE } = await import('../src/lib/ticket-attachments.js')
+const { MAX_TICKET_PROXY_IMAGE_SIZE: MAX_TICKET_IMAGE_SIZE } = await import('../src/lib/ticket-attachments.js')
 const tag = `ticket-image-${randomUUID()}`
 const user = await prisma.user.create({ data: { username: tag, passwordHash: 'unusable-fixture' } })
 const other = await prisma.user.create({ data: { username: tag + '-other', passwordHash: 'unusable-fixture' } })
@@ -84,12 +84,16 @@ try {
   await prisma.ticketMessageAttachment.update({ where: { id: attachment.id }, data: { mimeType: 'image/png' } })
 
   let overflowCancelled = false
+  let overflowBytes = 0
   const megabyte = new Uint8Array(1024 * 1024)
   respond = () => new Response(new ReadableStream({
-    pull(controller) { controller.enqueue(megabyte) },
+    pull(controller) { overflowBytes += megabyte.length; controller.enqueue(megabyte) },
     cancel() { overflowCancelled = true },
   }), { headers: { 'content-type': 'image/png', 'content-length': '3' } })
-  await expectFailure('Remote image is too large')
+  await assert.rejects(getImage(),{code:'LIGHT_ECONNRESET'},'an unknown-length overflow closes the streamed response after headers')
+  assert.equal(signal?.aborted,true);assert.equal(upstream?.body?.locked,false)
+  assert.ok(overflowBytes <= MAX_TICKET_IMAGE_SIZE + 2 * megabyte.length,'the reader cancels within its byte budget and one prefetched chunk')
+  cases++
   assert.equal(overflowCancelled, true, 'actual bytes must be bounded even with a false short content length')
 
   respond = () => new Response(new ReadableStream({

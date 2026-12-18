@@ -1458,13 +1458,17 @@ def peer_status(control):
         endpoint = endpoints.get(key, "")
         match = re.fullmatch(r"([0-9.]+):([0-9]{1,5})", endpoint)
         public_ip = None
+        listen_port = None
         if match and 1 <= int(match[2]) <= 65535:
             parsed = ipaddress.ip_address(match[1])
             if parsed.version == 4 and parsed.is_global and not parsed.is_multicast:
                 public_ip = str(parsed)
+                # The authenticated runtime endpoint is the original public
+                # UDP port to retain when reseeding this peer after an IP change.
+                listen_port = int(match[2])
         handshake = int(handshakes.get(key, "0"))
         result.append({"nodeId": path.stem, "managementIp": str(address), "publicIp": public_ip,
-                       "lastHandshakeAt": handshake if 0 < handshake <= now + 30 else 0})
+                       "lastHandshakeAt": handshake if 0 < handshake <= now + 30 else 0, "listenPort": listen_port})
     return result
 
 

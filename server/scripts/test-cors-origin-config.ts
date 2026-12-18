@@ -27,6 +27,9 @@ try {
   assert.equal(normalizeOrigin('https://panel.example.com/app/'), 'https://panel.example.com')
   assert.equal(normalizeOrigin('https://panel.example.com/'), 'https://panel.example.com')
   assert.equal(normalizeOrigin('not a url'), null)
+  for (const origin of ['null','file:///tmp/panel','data:text/html,panel','javascript:alert(1)','ftp://panel.example.com','https://user:pass@panel.example.com']) {
+    assert.equal(normalizeOrigin(origin),null,'non-HTTP or credential-bearing origins must fail closed')
+  }
 
   process.env.NODE_ENV = 'production'
   process.env.FRONTEND_URL = 'https://panel.example.com/app, https://alt.example.com/'

@@ -124,6 +124,10 @@ const TOKEN_PATTERNS = [
         replacement: `$1${REDACTED}`
     },  // Script download paths are bearer credentials, including invalid tokens.
     {
+        pattern: /(\/(?:install\.sh|cert|install-config)\/)[^/?#\s"'<>]+/gi,
+        replacement: `$1${REDACTED}`
+    },  // Preserve the legacy bootstrap protocol while removing path tickets from logs.
+    {
         pattern: /([?&](?:token|dt|ticket|secret|key|sign|signature|access_token|refresh_token|api_key|apikey|apiKey|password|pwd|assetToken|agentSecret|code)=)[^&#\s]+/gi,
         replacement: `$1${REDACTED}`
     },  // URL query secrets

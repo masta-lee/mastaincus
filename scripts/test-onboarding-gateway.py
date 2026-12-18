@@ -23,6 +23,43 @@ gateway = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gateway)
 
 
+class PeerStatusTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='incudal-peer-status-')
+        self.addCleanup(directory.cleanup)
+        self.state = pathlib.Path(directory.name)
+        patch = mock.patch.object(gateway, 'STATE', self.state)
+        patch.start(); self.addCleanup(patch.stop)
+        self.job = '11111111-1111-4111-8111-111111111111'
+        (self.state / (self.job + '.json')).write_text(json.dumps({'managementIp':'10.253.240.3','nodePublicKey':'new-peer'}))
+        self.control = ipaddress.ip_interface('10.253.240.1/24')
+        self.endpoint = '8.8.4.4:40000'
+        self.allowed = '10.253.240.3/32'
+        patch = mock.patch.object(gateway, 'run', side_effect=self.run_command)
+        self.runner = patch.start(); self.addCleanup(patch.stop)
+
+    def run_command(self, *args):
+        self.assertEqual(args[:3], ('wg','show','incudal-mgmt'))
+        return {'endpoints':'new-peer\t'+self.endpoint+'\nforeign-peer\t1.1.1.1:40000',
+                'latest-handshakes':'new-peer\t1000', 'allowed-ips':'new-peer\t'+self.allowed}[args[-1]]
+
+    def test_public_endpoint_reports_original_port_and_registered_identity(self):
+        with mock.patch.object(gateway.time, 'time', return_value=1100):
+            self.assertEqual(gateway.peer_status(self.control), [{'nodeId':self.job,'managementIp':'10.253.240.3','publicIp':'8.8.4.4','lastHandshakeAt':1000,'listenPort':40000}])
+        self.assertFalse(any(call.args[-1]=='dump' for call in self.runner.call_args_list))
+
+    def test_missing_or_invalid_endpoint_never_guesses_port(self):
+        for endpoint in ['(none)','8.8.4.4:0','8.8.4.4:65536','8.8.4.4:invalid','10.0.0.1:40000','127.0.0.1:22','[::1]:40000']:
+            with self.subTest(endpoint=endpoint):
+                self.endpoint=endpoint
+                peer=gateway.peer_status(self.control)[0]
+                self.assertIsNone(peer['publicIp']); self.assertIsNone(peer['listenPort'])
+
+    def test_foreign_route_never_reports_endpoint(self):
+        self.allowed='10.253.240.99/32'
+        self.assertEqual(gateway.peer_status(self.control), [])
+
+
 class RegisteredSshScanTests(unittest.TestCase):
     def line(self, algorithm, payload):
         return b'10.253.240.2 ' + algorithm.encode() + b' ' + base64.b64encode(payload) + b'\n'
@@ -540,7 +577,7 @@ class GatewayTests(unittest.TestCase):
             "allowed-ips": "new-peer\t10.253.240.3/32"
         }[args[-1]]
         with mock.patch.object(gateway.time, "time", return_value=1100):
-            self.assertEqual(gateway.peer_status(self.control), [{"nodeId": self.job, "managementIp": "10.253.240.3", "publicIp": "8.8.4.4", "lastHandshakeAt": 1000}])
+            self.assertEqual(gateway.peer_status(self.control), [{"nodeId": self.job, "managementIp": "10.253.240.3", "publicIp": "8.8.4.4", "lastHandshakeAt": 1000, "listenPort": 40000}])
         self.assertFalse(any(call.args[-1] == "dump" for call in self.runner.call_args_list), "private keys must never be requested")
 
     def test_foreign_routes_and_nonpublic_endpoints_are_not_candidates(self):
@@ -549,10 +586,24 @@ class GatewayTests(unittest.TestCase):
             "endpoints": "new-peer\t127.0.0.1:22", "latest-handshakes": "new-peer\t1000", "allowed-ips": "new-peer\t10.253.240.3/32"
         }[args[-1]]
         self.assertIsNone(gateway.peer_status(self.control)[0]["publicIp"])
+        self.assertIsNone(gateway.peer_status(self.control)[0]["listenPort"])
         self.runner.side_effect = lambda *args: {
             "endpoints": "new-peer\t8.8.4.4:22", "latest-handshakes": "new-peer\t1000", "allowed-ips": "new-peer\t10.253.240.99/32"
         }[args[-1]]
         self.assertEqual(gateway.peer_status(self.control), [])
+
+    def test_missing_or_invalid_public_endpoint_never_guesses_listen_port(self):
+        self.register()
+        for endpoint in ['(none)', '8.8.4.4:0', '8.8.4.4:65536', '8.8.4.4:invalid', '10.0.0.1:40000', '[::1]:40000']:
+            with self.subTest(endpoint=endpoint):
+                self.runner.side_effect = lambda *args: {
+                    'endpoints': 'new-peer\t' + endpoint,
+                    'latest-handshakes': 'new-peer\t1000',
+                    'allowed-ips': 'new-peer\t10.253.240.3/32'
+                }[args[-1]]
+                peer = gateway.peer_status(self.control)[0]
+                self.assertIsNone(peer['publicIp'])
+                self.assertIsNone(peer['listenPort'])
 
     @unittest.skipUnless(hasattr(gateway.os, 'geteuid') and gateway.os.geteuid() == 0, 'root-owned DNS tool checks require Linux root')
     def test_dns_install_uses_only_reserved_management_ip_and_pinned_ssh(self):

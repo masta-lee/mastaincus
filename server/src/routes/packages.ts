@@ -2364,8 +2364,15 @@ export default async function packageRoutes(fastify: FastifyInstance) {
       return reply.code(404).send(apiError(ErrorCode.NOT_FOUND, '该套餐不是托管套餐'))
     }
 
-    if (pkg.user_id !== user.id && await db.isUserBlockedFromPackage(user.id, packageId)) {
+    const privilegedOwnerView = pkg.user_id === user.id || user.role === 'admin'
+    const existingCustomer = !privilegedOwnerView && Boolean(await prisma.instance.findFirst({
+      where: { userId: user.id, packageId, status: { not: 'deleted' } }, select: { id: true }
+    }))
+    if (!privilegedOwnerView && await db.isUserBlockedFromPackage(user.id, packageId)) {
       return reply.code(403).send(apiError(ErrorCode.FORBIDDEN))
+    }
+    if (!privilegedOwnerView && !existingCustomer && !await packageShares.canUserAccessPackage(user.id, packageId)) {
+      return reply.code(404).send(apiError(ErrorCode.PACKAGE_NOT_FOUND))
     }
 
     const owner = await prisma.user.findUnique({
@@ -2385,8 +2392,9 @@ export default async function packageRoutes(fastify: FastifyInstance) {
       return reply.code(404).send(apiError(ErrorCode.NOT_FOUND, '该套餐不是托管套餐'))
     }
 
-    // 获取所有者详细信息
-    const [hostCount, instanceCount, totalHostingIncome] = await Promise.all([
+    const customerOwnerView = privilegedOwnerView || existingCustomer
+    // Only existing customers and the owner/admin receive private seller details.
+    const [hostCount, instanceCount, totalHostingIncome] = customerOwnerView ? await Promise.all([
       // 该用户持有的托管节点数
       prisma.host.count({
         where: { userId: pkg.user_id }
@@ -2406,7 +2414,7 @@ export default async function packageRoutes(fastify: FastifyInstance) {
         },
         _sum: { amount: true }
       })
-    ])
+    ]) : [null, null, { _sum: { amount: null } }]
 
     // 计算注册天数
     const registeredDays = Math.floor((Date.now() - owner.createdAt.getTime()) / (1000 * 60 * 60 * 24))
@@ -2416,21 +2424,21 @@ export default async function packageRoutes(fastify: FastifyInstance) {
     const vipRules = await getVipRules('hosting')
     const vipLevel = calculateVipLevel('hosting', vipRules, {
       totalHostingIncome: totalIncome,
-      instanceCount
+      instanceCount: instanceCount ?? 0
     })
     const vipBadgeStyle = getVipBadgeStyleForLevel(vipRules, 'hosting', vipLevel)
 
     return {
       id: owner.id,
       username: owner.username,
-      email: owner.email,
+      email: customerOwnerView ? owner.email : '',
       avatarStyle: owner.avatarStyle,
       avatarBadgeId: owner.avatarBadgeId,
       hostCount,
       instanceCount,
       registeredDays,
-      vipLevel,
-      vipBadgeStyle
+      vipLevel: customerOwnerView ? vipLevel : 0,
+      vipBadgeStyle: customerOwnerView ? vipBadgeStyle : null
     }
   })
 
@@ -2584,7 +2592,6 @@ export default async function packageRoutes(fastify: FastifyInstance) {
     const { id } = request.params
     const { user } = request
     const packageId = parsePositiveRouteId(id)
-    const activeOnly = request.query.activeOnly === 'true'
 
     if (!packageId) {
       return reply.code(400).send(apiError(ErrorCode.INVALID_ID))
@@ -2602,6 +2609,7 @@ export default async function packageRoutes(fastify: FastifyInstance) {
       }
     }
 
+    const activeOnly = pkg.user_id === user.id || user.role === 'admin' ? request.query.activeOnly === 'true' : true
     const plans = await db.getPlansByPackageId(packageId, { activeOnly })
 
     return {

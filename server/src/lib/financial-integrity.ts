@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, open, lstat, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { Pool } from 'pg'
+import { hostCredentialBaselineSignature } from './host-credential-integrity.js'
 import { INTEGRITY_BATCH_SIZE, integrityBatches, integrityIdentifier, integrityPrimaryKeys, integritySelect, integritySqlKeys,
   integritySqlProjection, prismaIntegrityBatches, sqlIntegrityBatches, sqlIntegrityRowsByIdentity, type IntegritySqlClient } from './integrity-batches.js'
 
@@ -48,6 +49,7 @@ export function verifyFinancialBaseline(value: string, secret: string) {
   const marker = JSON.parse(value)
   if (marker.version !== 1 || !matches(marker.signature, signature('baseline', 'v1', { version: 1 }, secret))) throw new FinancialIntegrityError()
   if (marker.authenticationSignature !== undefined && !matches(marker.authenticationSignature, createHmac('sha256',secret).update('payincus/authentication-integrity/baseline/v1').digest('hex'))) throw new FinancialIntegrityError()
+  if (marker.hostCredentialSignature !== undefined && !matches(marker.hostCredentialSignature,hostCredentialBaselineSignature(secret))) throw new FinancialIntegrityError()
 }
 let enabled = false
 
@@ -267,7 +269,7 @@ export async function initializeFinancialIntegrity(raw: PrismaClient) {
 
 export function financialIntegrityEnabled() { return enabled }
 export function disableFinancialIntegrityForShutdown() { enabled = false }
-export async function verifyFinancialDatabaseSeals(database: string, secret: string, allowLegacy = false, authenticationRequired = false) {
+export async function verifyFinancialDatabaseSeals(database: string, secret: string, allowLegacy = false, authenticationRequired = false, hostRequired = false) {
   const url = new URL(process.env.DATABASE_URL || '')
   url.pathname = '/' + database
   const pool = new Pool({ connectionString: url.href, max: 1 })
@@ -276,12 +278,12 @@ export async function verifyFinancialDatabaseSeals(database: string, secret: str
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
     if(allowLegacy&&!(await client.query("SELECT to_regclass('public.financial_integrity_seals') IS NOT NULL present")).rows[0].present){
       const {verifyAuthenticationDatabaseSeals}=await import('./authentication-integrity.js')
-      await verifyAuthenticationDatabaseSeals(client,secret,authenticationRequired);return
+      await verifyAuthenticationDatabaseSeals(client,secret,authenticationRequired,hostRequired);return
     }
     const [baseline] = (await client.query("SELECT signature FROM financial_integrity_seals WHERE kind='baseline' AND record_id='v1'")).rows
     if (allowLegacy && !baseline && !(await client.query('SELECT 1 FROM financial_integrity_seals LIMIT 1')).rows.length) {
       const { verifyAuthenticationDatabaseSeals }=await import('./authentication-integrity.js')
-      await verifyAuthenticationDatabaseSeals(client,secret,authenticationRequired)
+      await verifyAuthenticationDatabaseSeals(client,secret,authenticationRequired,hostRequired)
       return
     }
     if (!matches(baseline?.signature, signature('baseline', 'v1', { version: 1 }, secret))) throw new FinancialIntegrityError()
@@ -305,7 +307,7 @@ export async function verifyFinancialDatabaseSeals(database: string, secret: str
     }
     await assertNoOrphanSqlSeals(client, secret)
     const { verifyAuthenticationDatabaseSeals } = await import('./authentication-integrity.js')
-    await verifyAuthenticationDatabaseSeals(client, secret, authenticationRequired)
+    await verifyAuthenticationDatabaseSeals(client, secret, authenticationRequired,hostRequired)
   } finally { await client.query('ROLLBACK'); client.release(); await pool.end() }
 }
 export async function sealRecoveryOperatorWallet(database: string, id: number, secret: string) {

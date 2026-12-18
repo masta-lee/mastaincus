@@ -284,7 +284,7 @@ Public API does not expose direct payment creation, payment callbacks, refunds, 
   <table><tbody>
     <tr><th>Scope</th><td><code>tickets:write</code></td></tr>
     <tr><th>Body</th><td>JSON text ticket or <code>multipart/form-data</code> with up to 6 controlled image attachments.</td></tr>
-    <tr><th>Limit</th><td>JPG, PNG, WebP, GIF or AVIF images, max 50MB per image.</td></tr>
+    <tr><th>Limit</th><td>JPG, PNG, WebP, GIF or AVIF images; up to 6 images, 2MiB per image and 12MiB per message.</td></tr>
     <tr><th>Boundary</th><td>No internal notes, status override, target user override, arbitrary files or provider file IDs.</td></tr>
   </tbody></table>
 </div>

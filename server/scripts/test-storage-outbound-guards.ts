@@ -68,7 +68,9 @@ for (const address of [
   '::ffff:7f00:1', '::ffff:127.0.0.1', '0:0:0:0:0:ffff:7f00:1',
   '::ffff:a00:1', '::ffff:a9fe:a9fe', '::ffff:c0a8:101',
   '::ffff:ac10:1', '::ffff:6440:1', '::ffff:c000:201',
-  '::ffff:c612:1', '::ffff:e000:1', '::ffff:ffff:ffff'
+  '::ffff:c612:1', '::ffff:e000:1', '::ffff:ffff:ffff',
+  '::127.0.0.1', '::8.8.8.8', '64:ff9b::7f00:1', '64:ff9b::808:808', '64:ff9b:1::7f00:1',
+  '2002:7f00:1::', '2002:808:808::', 'fec0::1', '3fff::1', '2001::7f00:1', '2001:2::1', '2001:10::1'
 ]) {
   assert.equal(isIpPrivateOrReserved(address), true, `IPv6 spellings must preserve private/reserved classification: ${address}`)
   await assertThrowsOutbound(() => resolvePublicHostname(address))
